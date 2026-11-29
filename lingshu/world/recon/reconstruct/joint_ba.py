@@ -130,21 +130,24 @@ def joint_reproj_ba(pts1: Array, pts2: Array, pts3: Array, K: Array,
         X = _triangulate_batch(Ps, [p1, p2, p3])
         if not np.isfinite(X).all():
             return float("inf")
+        # ★ 只在**有效点**上归一，且**不要求先有足够内点**：
+        #   初值差时（例如 |t3| 差 2.5 倍）不会出现「一个 Huber 内点都没有 ⇒ 代价 inf」的死锁
+        #   —— v0.40 实测踩过：修复前 cost 一直是 inf，优化器原地不动。
         tot = 0.0
         cnt = 0
         for P, uv in zip(Ps, (p1, p2, p3)):
             proj, z = _project_batch(P, X)
-            bad = ~np.isfinite(proj).all(axis=1) | (z <= 0)
-            r = np.linalg.norm(proj - uv, axis=1)
-            r = np.where(bad, np.inf, r)
-            r = np.where(np.isfinite(r), r, 1e6)
+            valid = np.isfinite(proj).all(axis=1) & (z > 0)
+            if not valid.any():
+                continue
+            r = np.linalg.norm(proj[valid] - uv[valid], axis=1)
             small = r <= huber_px
             tot += float(np.sum(0.5 * r[small] ** 2))
             tot += float(np.sum(huber_px * (r[~small] - 0.5 * huber_px)))
-            cnt += int(np.sum(small))
+            cnt += int(valid.sum())
         if cnt < 8:
             return float("inf")
-        return tot / max(cnt, 1)
+        return tot / float(cnt)
 
     p = np.zeros(11)
     c = cost_of(p)
