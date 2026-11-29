@@ -478,10 +478,10 @@ def _json_tags(value) -> list:
 # =============================================================================
 
 def _finite_or(x, default: float) -> float:
-    """有限则返回 `float(x)`，否则（非数 / NaN / ±inf）返回 `default`。见 #185。"""
+    """有限且可转为 float 时返回数值，否则（含溢出）返回 `default`。见 #185。"""
     try:
         v = float(x)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return v if math.isfinite(v) else default
 
@@ -504,10 +504,20 @@ def _require_finite(name: str, x) -> float:
     """
     try:
         v = float(x)
-    except (TypeError, ValueError):
-        raise ValueError(f"{name} 必须是实数，收到 {type(x).__name__}: {x!r}")
+    except (TypeError, ValueError, OverflowError):
+        try:
+            detail = repr(x)
+        except (ValueError, OverflowError):
+            detail = f"<{type(x).__name__} repr unavailable>"
+        raise ValueError(
+            f"{name} 必须是实数，收到 {type(x).__name__}: {detail}")
     if not math.isfinite(v):
-        raise ValueError(f"{name} 必须是有限实数（拒绝 NaN/±inf），收到 {x!r}")
+        try:
+            detail = repr(x)
+        except (ValueError, OverflowError):
+            detail = f"<{type(x).__name__} repr unavailable>"
+        raise ValueError(
+            f"{name} 必须是有限实数（拒绝 NaN/±inf），收到 {detail}")
     return v
 
 
@@ -1296,11 +1306,15 @@ class SelfModel:
             raise ValueError(
                 "#206 t_total 须为归一信任值 [0,1]，收到 %r"
                 % (t_total,))
+        validated_p_trust = (
+            None if p_trust is None else _require_finite("p_trust", p_trust))
+        validated_p_gap = (
+            None if p_gap is None else _require_finite("p_gap", p_gap))
         self.trust_state["t_total"] = t_total
-        if p_trust is not None:
-            self.trust_state["p_trust"] = _require_finite("p_trust", p_trust)
-        if p_gap is not None:
-            self.trust_state["p_gap"] = _require_finite("p_gap", p_gap)
+        if validated_p_trust is not None:
+            self.trust_state["p_trust"] = validated_p_trust
+        if validated_p_gap is not None:
+            self.trust_state["p_gap"] = validated_p_gap
         self.trust_history.append({"round": round_no, "t_total": t_total, "at": time.time()})
         if len(self.trust_history) > self.TRUST_HISTORY_MAX:
             self.trust_history = self.trust_history[-self.TRUST_HISTORY_MAX:]
@@ -2423,6 +2437,7 @@ class LayeredStore:
             self._commit_locked()
             if can_patch and inserted_rowid:
                 self._dedup_patch_add_node_locked(node, existing, inserted_rowid)
+                self._dedup_refresh_versions_locked()
             elif self._dedup_indices:
                 self._dedup_indices.clear()
         # #797：FTS 索引同步写入——`LINGSHU_FTS=1` 时节点写路径不再把索引更新
@@ -2440,16 +2455,17 @@ class LayeredStore:
         # 必须带 warn，此处收窄到 `sqlite3.Error`（`sync` 自身不吞错）。
         fts = getattr(self, "_fts", None)
         if fts is not None:
-            try:
-                fts.sync()
-            except sqlite3.Error as exc:
-                warnings.warn(
-                    "#797 FTS 写路径同步失败（已提交的节点不受影响，索引留待下次"
-                    "检索前增量补齐）：%s: %s" % (type(exc).__name__, exc),
-                    RuntimeWarning, stacklevel=2)
-        if self._dedup_indices:
             with self._lock:
-                self._dedup_refresh_versions_locked()
+                can_refresh = self._dedup_can_patch_locked()
+                try:
+                    fts.sync()
+                except sqlite3.Error as exc:
+                    warnings.warn(
+                        "#797 FTS 写路径同步失败（已提交的节点不受影响，索引留待下次"
+                        "检索前增量补齐）：%s: %s" % (type(exc).__name__, exc),
+                        RuntimeWarning, stacklevel=2)
+                if can_refresh:
+                    self._dedup_refresh_versions_locked()
         return node.id
 
     # ---- 引擎元数据（engine_meta key-value，跨进程持久化） ----
@@ -3557,7 +3573,8 @@ class LayeredStore:
         """仅当缓存非空、处于最外层自有事务且未受外部 SQL 污染时允许增量更新。"""
         if not self._dedup_indices:
             return False
-        if self._tx_depth > 1 or not getattr(self, "_tx_owns_txn", True):
+        if (self._tx_depth > 1 or not self._tx_owns_txn
+                or (self.conn.in_transaction and self._tx_depth == 0)):
             return False
         conn_seq, tc, dv = self._dedup_state_locked()
         return all(
@@ -3567,10 +3584,13 @@ class LayeredStore:
 
     def _dedup_refresh_versions_locked(self) -> None:
         conn_seq, tc, dv = self._dedup_state_locked()
+        # 本地增量只覆盖本连接的写入。其他连接的提交必须重新读入候选。
+        if any(idx.conn_seq != conn_seq or idx.data_version != dv
+               for idx in self._dedup_indices.values()):
+            self._dedup_indices.clear()
+            return
         for idx in self._dedup_indices.values():
-            idx.conn_seq = conn_seq
             idx.total_changes = tc
-            idx.data_version = dv
 
     def _dedup_patch_add_node_locked(self, node: STNode, existing: Optional[STNode],
                                      rowid: int) -> None:
@@ -3602,8 +3622,10 @@ class LayeredStore:
         """获取或重建指定模态的 M5 去重倒排索引（#661，与 _dedup_candidates 逐位等价）。"""
         with self._lock:
             conn_seq, tc, dv = self._dedup_state_locked()
+            # SQLite 回滚不会回退 total_changes。事务内构建的视图只供本次查询。
+            cacheable = not self.conn.in_transaction
             idx = self._dedup_indices.get(modality)
-            if (idx is not None and idx.conn_seq == conn_seq
+            if (cacheable and idx is not None and idx.conn_seq == conn_seq
                     and idx.total_changes == tc and idx.data_version == dv):
                 self.last_skipped_rows = list(idx.skipped)
                 return idx
@@ -3643,7 +3665,8 @@ class LayeredStore:
                     continue
                 idx.upsert(row[0], row[4], row[5], row[6], cand, norm_c)
             self.last_skipped_rows = list(idx.skipped)
-            self._dedup_indices[modality] = idx
+            if cacheable:
+                self._dedup_indices[modality] = idx
             return idx
 
     def query_nodes_by_time(self, start_ts: float = None, end_ts: float = None,
@@ -8308,8 +8331,9 @@ class SpacetimeMemoryEngine:
                     and threshold > 0.0
                 )
                 if use_fast_dedup:
-                    best, best_sim = self._dedup_search_fast(
-                        modality, norm_new, new_polarity, cs, threshold)
+                    with self.store._lock:
+                        best, best_sim = self._dedup_search_fast(
+                            modality, norm_new, new_polarity, cs, threshold)
                 else:
                     candidates = self.store._dedup_candidates(modality)
                     for n in candidates:
@@ -10904,7 +10928,7 @@ class SpacetimeMemoryEngine:
                 for _i, _v in enumerate(vel):
                     _require_finite("velocity[%d]" % _i, _v)
                 eid = self._voxel.spawn_entity(category, pos, velocity=vel)
-            except (ValueError, TypeError) as _e:
+            except (ValueError, TypeError, OverflowError) as _e:
                 return {"status": "error", "error": str(_e)}
             return {"status": "ok", "entity_id": eid}
         if action == "simulate":
@@ -11073,7 +11097,7 @@ class SpacetimeMemoryEngine:
     def wm_simloop(self, action: str, params: dict = None) -> dict:
         """世界模型推演循环（里程碑 M5.1 · WM-SIMLOOP-REV1）：
         - setup: 构建推演循环（size/seed/entities/mask/wal_path）
-        - attach: 推演循环接到已经初始化、正在接收观测的统一模型
+        - attach: 推演循环接到已经初始化、正在接收观测的统一模型；模型换代后须重新 attach
         - run: 推进 n tick（可选 script=drift_sinusoid 内置确定性外部演化）
         - step: 推进 n tick（无汇总）
         - load: 认知图现在时节点 → 世界图先验（mdcg_root）
@@ -11135,9 +11159,9 @@ class SpacetimeMemoryEngine:
             return {"status": "ok", "entity_ids": eids,
                     "masked": sorted(sl_._mask), "wal_path": wal,
                     "state": sl_.state()}
-        if not hasattr(self, '_simloop'):
-            return {"status": "error", "error": "推演循环未初始化（先 setup）"}
-        sl = self._simloop
+        sl = getattr(self, "_simloop", None)
+        if sl is None:
+            return {"status": "error", "error": "推演循环未初始化（先 setup 或 attach）"}
         if action == "run":
             # #2412：同 step——n 判型后进底层（浮点/字符串不再静默截断）。
             n = p.get("n", 10)
@@ -11406,7 +11430,7 @@ class SpacetimeMemoryEngine:
     def world_model(self, action: str, params: dict = None) -> dict:
         """统一世界模型（里程碑3.1 · HERMES 式统一架构）：世界状态表征作为
         理解/生成/验证共享的同一骨干——
-        - init: 初始化（size/ground_level/seed）
+        - init: 初始化（size/ground_level/seed）；已有附着推演循环随旧模型结束
         - create: 物理世界创建场景（trees/water）
         - entity: 物理世界添加自主实体（行为已知=世界真相，模型只能观测）
         - path: 定义巡逻路径
@@ -11435,12 +11459,20 @@ class SpacetimeMemoryEngine:
         # #243：`init` 独立分支（旧实现缺此分支 ⇒ 首次返回 error 却顺带构造、
         # 后续调用参数完全不生效）。惰性构造只用默认值，见 #243 说明。
         if action == "init":
-            self._wmodel = UnifiedWorldModel(
+            model = UnifiedWorldModel(
                 size=int(p.get('size', 24)),
                 ground_level=int(p.get('ground_level', 1)),
                 seed=int(p.get('seed', 42)),
                 identity_policy=p.get('identity_policy', 'legacy'))
-            return {"status": "ok", "model": self._wmodel.state()}
+            state = model.state()
+            previous = getattr(self, "_wmodel", None)
+            loop = getattr(self, "_simloop", None)
+            # setup 拥有独立模型；只结束附着在旧统一模型上的循环。
+            # 重新 attach 才能继续，旧循环的 WAL 和经验不迁入新模型。
+            if loop is not None and loop.wm is previous:
+                del self._simloop
+            self._wmodel = model
+            return {"status": "ok", "model": state}
         if action in ("identity", "identity_policy"):
             if not hasattr(self, '_wmodel'):
                 return {"status": "error", "error": "先 world_model init"}
@@ -14765,6 +14797,13 @@ class SpacetimeMemoryEngine:
                 if _skip_row:
                     skipped_rows[table] = skipped_rows.get(table, 0) + 1
                     continue
+                if table == "edges":
+                    if "confidence" in r:
+                        r["confidence"] = _finite_clamp(
+                            r.get("confidence"), 0.0, 1.0, default=0.0)
+                    if "weight" in r:
+                        r["weight"] = _finite_clamp(
+                            r.get("weight"), 0.0, 1.0, default=1.0)
                 # #125 增量复现：`escalation_points` 用 `INSERT OR IGNORE`——上方预筛
                 # 已把「库内既有 id」的行摘掉并计数，此处 OR IGNORE 只作**备份自身
                 # 含重复 id** 时的兜底（取首条），使本表上**不再存在任何整行替换

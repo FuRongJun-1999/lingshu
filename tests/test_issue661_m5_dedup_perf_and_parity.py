@@ -35,9 +35,12 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -335,6 +338,41 @@ def test_raw_sql_and_rollback_invalidation_parity():
             pass
         r2 = eng.add_perception("将被回滚的幻影节点内容", condition_space=cs)
         assert getattr(r2, "merged", False) is False and r2.id != "rolled_back_1"
+    finally:
+        eng.close()
+
+
+def test_caller_rollback_does_not_publish_a_transaction_local_index():
+    eng = SpacetimeMemoryEngine(":memory:")
+    try:
+        cs = _cs()
+        node = eng.add_perception("original observation", condition_space=cs)
+        store = eng.store
+        store.conn.execute("BEGIN")
+        store.conn.execute("UPDATE nodes SET content=? WHERE id=?", ("temporary text", node.id))
+        transient = store._dedup_index_for("text", eng._strip_zero_width)
+        assert transient.entries[node.id].cand.content == "temporary text"
+        store.conn.rollback()
+        assert eng.add_perception("original observation", condition_space=cs).id == node.id
+    finally:
+        eng.close()
+
+
+def test_second_connection_commit_during_fts_sync_invalidates_dedup(tmp_path, monkeypatch):
+    db = tmp_path / "memory.db"
+    eng = SpacetimeMemoryEngine(str(db))
+    try:
+        cs = _cs()
+        node = eng.add_perception("original observation", condition_space=cs)
+        eng.store._dedup_index_for("text", eng._strip_zero_width)
+        with closing(sqlite3.connect(db)) as writer, monkeypatch.context() as scoped:
+            def update_from_other_connection():
+                with writer:
+                    writer.execute("UPDATE nodes SET content=? WHERE id=?", ("revised observation", node.id))
+
+            scoped.setattr(eng.store, "_fts", SimpleNamespace(sync=update_from_other_connection))
+            eng.add_perception("independent entry", condition_space=cs, skip_dedup=True)
+        assert eng.add_perception("revised observation", condition_space=cs).id == node.id
     finally:
         eng.close()
 
