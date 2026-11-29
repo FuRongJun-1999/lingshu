@@ -8,12 +8,17 @@ import sys
 
 import pytest
 
-cv2 = pytest.importorskip("cv2")
 np = pytest.importorskip("numpy")
 from lingshu.world_video import session
 from lingshu.world_video.demo import make_demo
 from lingshu.world_video.engine import VideoWorld
 from lingshu.world_video.perception import ASSETS
+
+
+@pytest.fixture
+def video_backend():
+    """The video-enabled job prepares both model weights and the example session."""
+    pytest.importorskip("cv2")
 
 
 def rows(db):
@@ -22,7 +27,7 @@ def rows(db):
 
 
 @pytest.mark.parametrize("mode,roi", [("target", [43, 25, 17, 17]), ("shapes", None)])
-def test_paused_and_uninterrupted_are_identical(tmp_path, mode, roi):
+def test_paused_and_uninterrupted_are_identical(tmp_path, mode, roi, video_backend):
     path = make_demo(tmp_path / "示例.avi", 72, 8, True)
     whole = tmp_path / "whole.sqlite"
     resumed = tmp_path / "resumed.sqlite"
@@ -37,7 +42,7 @@ def test_paused_and_uninterrupted_are_identical(tmp_path, mode, roi):
     assert before == rows(resumed)
 
 
-def test_crash_rolls_back_partial_batch(tmp_path):
+def test_crash_rolls_back_partial_batch(tmp_path, video_backend):
     path = make_demo(tmp_path / "s.avi", 28, 8, True)
     db = tmp_path / "s.sqlite"
     stop_code = "from lingshu.world_video.session import analyze; import os,sys; analyze(sys.argv[1],sys.argv[2],'shapes',progress=lambda r,f,t:os._exit(34) if r['n']==16 else None)"
@@ -52,7 +57,7 @@ def test_crash_rolls_back_partial_batch(tmp_path):
         assert con.execute("pragma integrity_check").fetchone() == ("ok",)
 
 
-def test_lock_settings_and_export(tmp_path):
+def test_lock_settings_and_export(tmp_path, video_backend):
     path = make_demo(tmp_path / "video.avi", 26, 8, True)
     db = tmp_path / "events.sqlite"
     session.analyze(path, db, "shapes", limit=5)
@@ -84,7 +89,7 @@ def test_lock_settings_and_export(tmp_path):
         session.export(db, db)
 
 
-def test_read_only_hypotheses_and_geometry():
+def test_read_only_hypotheses_and_geometry(video_backend):
     db = ASSETS / "example.sqlite"
     before = session.file_hash(db)
     row = session.get_frame(db, 60)
@@ -143,7 +148,7 @@ def test_gui_formats_video_timestamp():
     assert clock_text(3602) == "1:00:02"
 
 
-def test_desktop_opens_demo_and_shows_analysis_panels():
+def test_desktop_opens_demo_and_shows_analysis_panels(video_backend):
     from lingshu.world_video import gui
 
     if gui.tk is None:
