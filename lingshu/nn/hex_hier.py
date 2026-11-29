@@ -608,7 +608,7 @@ def _extract_fg_color(lat: np.ndarray, fg_cells: np.ndarray,
 
 def perceive_scene_hex(img_arr: np.ndarray, cells_across: int = 24,
                        net: Optional[HexHierNet] = None,
-                       min_contrast: float = 20.0) -> Optional[Dict]:
+                       min_contrast: float = 20.0, *, recover_noise: bool = True) -> Optional[Dict]:
     """端到端白箱蜂窝场景感知：RGB 图像 → image_to_grid → hex_conv 特征 → 形状/颜色/bbox/位置。
 
     当 ``net`` 为 ``None`` 时使用零训练确定性白箱晶格感知器；
@@ -616,6 +616,13 @@ def perceive_scene_hex(img_arr: np.ndarray, cells_across: int = 24,
     无显著前景目标时返回 ``None``；非法输入 fail-loud 抛 ``ValueError``。
     """
     rgb = _validate_perceive_inputs(img_arr, cells_across, min_contrast, net)
+    if recover_noise and net is None:
+        from .noisy_shapes import estimate_noise, recover_shape
+        if estimate_noise(rgb) >= 28:
+            reading = recover_shape(rgb)
+            if reading is None or float(np.ptp(rgb)) < min_contrast:
+                return None
+            return reading
     lat, grid = image_to_grid(rgb, cells_across=cells_across)
 
     bg_rgb = np.median(lat, axis=(0, 1))

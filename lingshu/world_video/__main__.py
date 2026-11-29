@@ -1,0 +1,91 @@
+"""Command-line and desktop entry points for the offline world-model player."""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="world-video", description="灵枢视频世界模型")
+    sub = p.add_subparsers(dest="command")
+    sub.add_parser("gui", help="打开桌面工作台")
+    run = sub.add_parser("analyze", help="分析视频或继续已有会话")
+    run.add_argument("source", type=Path)
+    run.add_argument("session", type=Path)
+    run.add_argument(
+        "--mode", choices=("objects", "target", "shapes"), default="objects"
+    )
+    run.add_argument("--roi", nargs=4, type=int, metavar=("X", "Y", "WIDTH", "HEIGHT"))
+    run.add_argument("--limit", type=int, help="处理指定帧数后暂停")
+    resume = sub.add_parser("resume", help="从已提交帧继续")
+    resume.add_argument("session", type=Path)
+    resume.add_argument("--source", type=Path, help="已移动的同一视频")
+    see = sub.add_parser("inspect", help="读取会话或指定帧")
+    see.add_argument("session", type=Path)
+    see.add_argument("--frame", type=int)
+    see.add_argument("--summary", action="store_true")
+    exp = sub.add_parser("export", help="导出 CSV 或 JSONL")
+    exp.add_argument("session", type=Path)
+    exp.add_argument("destination", type=Path)
+    what = sub.add_parser("simulate", help="从已观测的两目标开始进行关系推演")
+    what.add_argument("session", type=Path)
+    what.add_argument("frame", type=int)
+    what.add_argument("actor")
+    what.add_argument("target")
+    what.add_argument("relation", choices=("seek", "flee"))
+    what.add_argument("--horizon", type=int, default=5)
+    args = p.parse_args(argv)
+    if args.command in (None, "gui"):
+        from .gui import main as desktop
+
+        desktop()
+        return 0
+    from .session import analyze, export, get_frame, session_info
+
+    try:
+        if args.command == "analyze":
+            if args.limit is not None and args.limit < 1:
+                p.error("--limit 至少为 1")
+            result = analyze(
+                args.source, args.session, args.mode, args.roi, limit=args.limit
+            )
+        elif args.command == "resume":
+            meta = session_info(args.session)
+            result = analyze(
+                args.source or meta["source"], args.session, meta["mode"], meta["roi"]
+            )
+        elif args.command == "inspect":
+            if args.summary:
+                from .session import summary
+                result=summary(args.session)
+            else:
+                result=session_info(args.session) if args.frame is None else get_frame(args.session,args.frame)
+            if result is None:
+                raise ValueError("该帧尚无记录")
+        elif args.command == "simulate":
+            from .session import simulate
+
+            result = simulate(
+                args.session,
+                args.frame,
+                args.actor,
+                args.target,
+                args.relation,
+                args.horizon,
+            )
+        else:
+            export(args.session, args.destination)
+            result = {"file": str(args.destination.resolve())}
+        print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+        return 0
+    except (ValueError, OSError, RuntimeError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("已停止，可从最近一次提交继续。", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
