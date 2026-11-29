@@ -3,7 +3,6 @@
 import base64
 from pathlib import Path
 
-import cv2
 import numpy as np
 
 from lingshu.nn.hex_hier import perceive_scene_hex
@@ -36,6 +35,8 @@ def iou(a, b):
 
 
 def shape_observations(bgr):
+    import cv2
+
     h, w = bgr.shape[:2]
     scale = min(1.0, 128 / max(h, w))
     small = cv2.resize(
@@ -43,7 +44,7 @@ def shape_observations(bgr):
         (max(1, round(w * scale)), max(1, round(h * scale))),
         interpolation=cv2.INTER_AREA,
     )
-    reading = perceive_scene_hex(cv2.cvtColor(small, cv2.COLOR_BGR2RGB))
+    reading = perceive_scene_hex(cv2.cvtColor(small, cv2.COLOR_BGR2RGB), recover_noise=True)
     if not reading:
         return []
     x, y, r, b = reading["bbox"]
@@ -59,6 +60,8 @@ class ObjectDetector:
     """NanoDet Plus m 416. Decode the model's anchor-free distribution heads."""
 
     def __init__(self, path=None, threshold=0.35):
+        import cv2
+
         path = Path(path) if path else ASSETS / "nanodet.onnx"
         if not path.is_file():
             raise FileNotFoundError(f"找不到离线检测模型 {path}")
@@ -66,6 +69,8 @@ class ObjectDetector:
         self.threshold = threshold
 
     def __call__(self, frame):
+        import cv2
+
         height, width = frame.shape[:2]
         scale = min(416 / width, 416 / height)
         w, h = max(1, round(width * scale)), max(1, round(height * scale))
@@ -124,6 +129,8 @@ class RegionTracker:
     """ViTTrack with an explicit serializable template and prior rectangle."""
 
     def __init__(self, roi, state=None):
+        import cv2
+
         self.roi = list(roi)
         self.box = state["box"] if state else None
         self.template = state["template"] if state else None
@@ -155,6 +162,8 @@ class RegionTracker:
 
     @staticmethod
     def _blob(image):
+        import cv2
+
         pixels = image.astype(np.float32) / 255.0
         pixels -= np.array([0.485, 0.456, 0.406], np.float32)
         pixels /= np.array([0.229, 0.224, 0.225], np.float32)
@@ -162,6 +171,8 @@ class RegionTracker:
 
     @staticmethod
     def _crop(frame, box, factor, size):
+        import cv2
+
         x, y, w, h = box
         side = int(np.ceil(np.sqrt(w * h) * factor))
         left, top = x + int((w - side) / 2), y + int((h - side) / 2)
@@ -181,6 +192,8 @@ class RegionTracker:
         return cv2.resize(crop, (size, size)), left, top, side
 
     def _reacquire(self, frame):
+        import cv2
+
         x, y, w, h = self.box
         padx, pady = int(2.5 * w), int(2.5 * h)
         x0, y0 = max(0, x - padx), max(0, y - pady)
@@ -200,6 +213,8 @@ class RegionTracker:
         return best[1] if best[0] > 0.70 else None
 
     def observe(self, frame):
+        import cv2
+
         height, width = frame.shape[:2]
         if self.box is None:
             self.box = clip_box(self.roi, width, height)

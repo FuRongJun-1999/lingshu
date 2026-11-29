@@ -52,7 +52,7 @@ def shapes():
         for _ in range(48)
     ]
     counts["noise_only_false_detections"] = sum(
-        perceive_scene_hex(im, cells_across=8) is not None for im in blanks
+        perceive_scene_hex(im, cells_across=8, recover_noise=True) is not None for im in blanks
     )
     return counts
 

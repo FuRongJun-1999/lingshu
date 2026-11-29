@@ -33,6 +33,7 @@ lingshu-world-video = "lingshu.world_video.__main__:main"
 # 已把 `.[full]` 的常规路径写成「含 numpy / Pillow」）。
 world = ["numpy>=2.3.5,<2.6", "Pillow>=12.3,<13"]
 video = ["numpy>=2.3.5,<2.6", "Pillow>=12.3,<13", "opencv-python-headless>=4.12,<5"]
+video-bench = ["psutil"]
 nn = ["numpy>=2.3.5,<2.6", "Pillow>=12.3,<13"]
 gen = ["numpy>=2.3.5,<2.6", "Pillow>=12.3,<13"]
 full = ["numpy>=2.3.5,<2.6", "Pillow>=12.3,<13"]

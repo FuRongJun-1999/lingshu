@@ -608,11 +608,12 @@ def _extract_fg_color(lat: np.ndarray, fg_cells: np.ndarray,
 
 def perceive_scene_hex(img_arr: np.ndarray, cells_across: int = 24,
                        net: Optional[HexHierNet] = None,
-                       min_contrast: float = 20.0, *, recover_noise: bool = True) -> Optional[Dict]:
+                       min_contrast: float = 20.0, *, recover_noise: bool = False) -> Optional[Dict]:
     """端到端白箱蜂窝场景感知：RGB 图像 → image_to_grid → hex_conv 特征 → 形状/颜色/bbox/位置。
 
     当 ``net`` 为 ``None`` 时使用零训练确定性白箱晶格感知器；
     传入 ``HexHierNet`` 时使用其 L2/L3 头给出类别与概率，同时保留晶格特征审计读数。
+    视频工作台通过 ``recover_noise=True`` 启用强噪声下的几何模板恢复。
     无显著前景目标时返回 ``None``；非法输入 fail-loud 抛 ``ValueError``。
     """
     rgb = _validate_perceive_inputs(img_arr, cells_across, min_contrast, net)

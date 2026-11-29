@@ -10,8 +10,6 @@ import tempfile
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-import cv2
-
 from .engine import VideoWorld
 from .perception import ObjectDetector, RegionTracker, shape_observations
 
@@ -29,6 +27,8 @@ def file_hash(path):
 
 @contextmanager
 def video_reader(path):
+    import cv2
+
     cap = cv2.VideoCapture(str(path))
     try:
         if not cap.isOpened():
@@ -139,6 +139,8 @@ def simulate(db, number, source_id, target_id, relation, horizon=5):
 
 
 def timestamp(cap, n, fps, previous):
+    import cv2
+
     value = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
     if math.isfinite(value) and value >= 0 and (previous is None or value > previous):
         return value
@@ -174,6 +176,8 @@ def analyze(source, db, mode="objects", roi=None, stop=None, progress=None, limi
 
 
 def _analyze(source, db, mode, roi, stop, progress, limit):
+    import cv2
+
     source, db = Path(source).resolve(), Path(db).resolve()
     if mode not in ("objects", "target", "shapes") or source == db:
         raise ValueError("无效的分析模式或会话路径")

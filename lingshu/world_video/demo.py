@@ -3,11 +3,12 @@
 import math
 from pathlib import Path
 
-import cv2
 import numpy as np
 
 
 def make_demo(destination, frames=240, fps=15.0, compact=False):
+    import cv2
+
     path = Path(destination)
     if path.exists():
         raise FileExistsError(path)

@@ -69,7 +69,8 @@ class VideoWorld:
                 distance = math.dist(center(d["box"]), expected)
                 limit = max(18.0, max(t["box"][2:]) * (1.25 + 0.12 * gap))
                 if overlap > 0.04 or distance < limit:
-                    edges.append((distance / limit + 0.65 * (1 - overlap), ti, j))
+                    overlap_cost = 1.0 - overlap
+                    edges.append((distance / limit + 0.65 * overlap_cost, ti, j))
         used, assigned = set(), {}
         for _, ti, j in sorted(edges):
             if ti not in used and j not in assigned:

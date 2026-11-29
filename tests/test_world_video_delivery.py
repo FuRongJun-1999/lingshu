@@ -118,6 +118,7 @@ def test_world_not_scored_when_invisible():
 
 def test_strong_noise_discriminates_signal_and_abstains():
     from lingshu.nn.hex_hier import make_scene_dataset, perceive_scene_hex
+    from lingshu.nn.noisy_shapes import estimate_noise
 
     imgs, labels = make_scene_dataset(32, 48, seed=741)
     rng = np.random.default_rng(22)
@@ -126,9 +127,44 @@ def test_strong_noise_discriminates_signal_and_abstains():
         noisy = np.clip(im.astype(float) + rng.normal(0, 90, im.shape), 0, 255).astype(
             np.uint8
         )
-        reading = perceive_scene_hex(noisy, cells_across=8)
+        reading = perceive_scene_hex(noisy, cells_across=8, recover_noise=True)
         correct += int(reading is not None and reading["category"] == label)
     assert correct >= 21
     for _ in range(12):
         blank = np.clip(rng.normal(100, 70, (48, 48, 3)), 0, 255)
-        assert perceive_scene_hex(blank, cells_across=8) is None
+        assert estimate_noise(blank) >= 28
+        assert perceive_scene_hex(blank, cells_across=8, recover_noise=True) is None
+
+
+def test_gui_formats_video_timestamp():
+    from lingshu.world_video.gui import clock_text
+
+    assert clock_text(65.9) == "01:05"
+    assert clock_text(3602) == "1:00:02"
+
+
+def test_desktop_opens_demo_and_shows_analysis_panels():
+    from lingshu.world_video import gui
+
+    if gui.tk is None:
+        pytest.skip("Tk is not installed")
+    try:
+        root = gui.tk.Tk()
+    except gui.tk.TclError:
+        if sys.platform == "win32":
+            raise
+        pytest.skip("The desktop smoke test requires a display")
+    root.withdraw()
+    try:
+        studio = gui.Studio(root)
+        assert studio.number == 60 and studio.complete
+        assert len(studio.record["objects"]) >= 2
+        studio.statistics()
+        assert studio.panel is not None
+        studio.close_panel()
+        studio.simulate_frame()
+        assert studio.panel is not None
+        studio.seek(61)
+        assert studio.panel is None and studio.number == 61
+    finally:
+        root.destroy()

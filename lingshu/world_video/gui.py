@@ -5,11 +5,15 @@ import sqlite3
 import threading
 import time
 from pathlib import Path
-import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
 
-import cv2
-from PIL import Image, ImageTk
+try:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+    from PIL import Image, ImageTk
+except ModuleNotFoundError as exc:
+    if exc.name not in {"tkinter", "_tkinter"}:
+        raise
+    tk = None
 
 from .perception import ASSETS
 from .session import analyze, export, get_frame, session_info, simulate, summary, video_reader
@@ -21,7 +25,6 @@ PAPER = "#f4f5ef"
 ACCENT = "#176954"
 MINT = "#79dfb5"
 AMBER = "#ffbf64"
-SESSION_ERRORS = (OSError, ValueError, RuntimeError, sqlite3.Error, cv2.error, KeyError)
 
 
 def clock_text(t):
@@ -35,6 +38,10 @@ def clock_text(t):
 
 class Studio:
     def __init__(self, root, demo=None):
+        import cv2
+
+        self.cv = cv2
+        self.session_errors = (OSError, ValueError, RuntimeError, sqlite3.Error, cv2.error, KeyError)
         self.root = root
         root.title("灵枢 · 世界模型工作台")
         root.geometry("1140x725")
@@ -245,7 +252,7 @@ class Studio:
         if path:
             try:
                 self.load_source(path)
-            except SESSION_ERRORS as e:
+            except self.session_errors as e:
                 self.fail(e)
 
     def load_demo(self):
@@ -266,7 +273,7 @@ class Studio:
                     self.seek(60)
                     self.status.set("实拍示例  ·  已完成")
                     self.reset_controls()
-            except SESSION_ERRORS as exc:
+            except self.session_errors as exc:
                 self.fail(exc)
 
     def load_source(self, path, mode="objects"):
@@ -274,8 +281,8 @@ class Studio:
             ok, first = cap.read()
             if not ok:
                 raise ValueError("视频首帧无法解码")
-            total = max(1, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
-            fps = cap.get(cv2.CAP_PROP_FPS) or 25
+            total = max(1, int(cap.get(self.cv.CAP_PROP_FRAME_COUNT)))
+            fps = cap.get(self.cv.CAP_PROP_FPS) or 25
         self.playing = False
         if self.play_reader is not None:
             self.play_reader.release()
@@ -323,7 +330,7 @@ class Studio:
             self.seek(max(0, info["last_frame"]))
             self.status.set("已完成" if info["complete"] else "已暂停，可继续分析")
             self.reset_controls()
-        except SESSION_ERRORS as e:
+        except self.session_errors as e:
             self.fail(e)
 
     def reset_controls(self):
@@ -446,7 +453,7 @@ class Studio:
                     self.seek(info["last_frame"])
                     self.status.set("会话已完成，可回看或导出")
                     return
-            except SESSION_ERRORS as e:
+            except self.session_errors as e:
                 self.db = None
                 self.reset_controls()
                 self.fail(e)
@@ -479,7 +486,7 @@ class Studio:
                     source, db, mode, roi, stop=self.stop_event.is_set, progress=update
                 )
                 self.messages.put(("done", info))
-            except SESSION_ERRORS as exc:
+            except self.session_errors as exc:
                 self.messages.put(("error", str(exc)))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -578,7 +585,7 @@ class Studio:
         nw, nh = max(1, round(w * s)), max(1, round(h * s))
         ox, oy = (cw - nw) / 2, (ch - nh) / 2
         self.mapping = ox, oy, s
-        image = Image.fromarray(cv2.cvtColor(self.frame, cv2.COLOR_BGR2RGB)).resize(
+        image = Image.fromarray(self.cv.cvtColor(self.frame, self.cv.COLOR_BGR2RGB)).resize(
             (nw, nh), Image.Resampling.BILINEAR
         )
         self.photo = ImageTk.PhotoImage(image)
@@ -623,10 +630,10 @@ class Studio:
             return
         n = max(0, min(self.total - 1, n))
         if self.play_reader is None:
-            self.play_reader = cv2.VideoCapture(str(self.source))
+            self.play_reader = self.cv.VideoCapture(str(self.source))
         cap = self.play_reader
-        if round(cap.get(cv2.CAP_PROP_POS_FRAMES)) != n:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, n)
+        if round(cap.get(self.cv.CAP_PROP_POS_FRAMES)) != n:
+            cap.set(self.cv.CAP_PROP_POS_FRAMES, n)
         ok, frame = cap.read()
         if ok:
             self.show(
@@ -676,7 +683,7 @@ class Studio:
             try:
                 export(self.db, path)
                 self.status.set("已导出  " + str(path))
-            except SESSION_ERRORS as e:
+            except self.session_errors as e:
                 self.fail(e)
 
     def close_panel(self):
@@ -700,7 +707,7 @@ class Studio:
             return
         try:
             stats = summary(self.db)
-        except SESSION_ERRORS as exc:
+        except self.session_errors as exc:
             self.fail(exc)
             return
         panel = self.open_panel("会话统计")
@@ -775,7 +782,7 @@ class Studio:
                     f"原模型  ({out['baseline_xy'][0]:.1f}, {out['baseline_xy'][1]:.1f}) px\n"
                     f"加入假设  ({out['alternative_xy'][0]:.1f}, {out['alternative_xy'][1]:.1f}) px"
                 )
-            except SESSION_ERRORS as exc:
+            except self.session_errors as exc:
                 result.set(str(exc))
 
         self.button(dialog, "计算", calculate, True).grid(
@@ -796,6 +803,8 @@ class Studio:
 
 
 def main():
+    if tk is None:
+        raise RuntimeError("请使用带 Tk 的 Python 运行桌面工作台")
     root = tk.Tk()
     Studio(root)
     root.mainloop()
