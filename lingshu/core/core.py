@@ -8328,7 +8328,8 @@ class SpacetimeMemoryEngine:
                     and "_dedup_candidates" not in self.store.__dict__
                     and type(self)._conditions_mergeable is SpacetimeMemoryEngine._conditions_mergeable
                     and "_conditions_mergeable" not in self.__dict__
-                    and threshold > 0.0
+                    # Saved verifier settings can predate the public threshold bounds.
+                    and 0.5 <= threshold <= 0.95
                 )
                 if use_fast_dedup:
                     with self.store._lock:
