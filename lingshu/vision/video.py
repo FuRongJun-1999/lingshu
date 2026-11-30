@@ -17,6 +17,7 @@ import struct
 import subprocess
 import threading
 import time
+from contextlib import ExitStack
 from typing import Any, Dict, Union
 
 __all__ = ["VideoAnalysisError", "ffmpeg_video_available", "analyze_video_frames"]
@@ -124,23 +125,103 @@ def _is_network_path(path: str) -> bool:
     return False
 
 
-def _has_reparse_component(path: str) -> bool:
-    """Reject symlink/reparse components before open to prevent remote redirection."""
-    path_module = ntpath if _is_windows() else os.path
-    absolute = path_module.abspath(path)
-    drive, tail = path_module.splitdrive(absolute)
-    current = drive + path_module.sep if drive else path_module.sep
-    for component in (part for part in tail.split(path_module.sep) if part):
-        current = path_module.join(current, component)
+def _open_posix_video(path: str) -> int:
+    if os.open not in os.supports_dir_fd or not hasattr(os, "O_NOFOLLOW"):
+        raise VideoAnalysisError("本平台无法安全打开视频路径，请传入视频 bytes")
+    components = path.lstrip("/").split("/")
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    with ExitStack() as directories:
+        root = os.open("/", flags | os.O_DIRECTORY)
+        directories.callback(os.close, root)
+        for component in components[:-1]:
+            root = os.open(component, flags | os.O_DIRECTORY, dir_fd=root)
+            directories.callback(os.close, root)
+        return os.open(components[-1], flags | os.O_NONBLOCK, dir_fd=root)
+
+
+def _open_windows_video(path: str) -> int:
+    """Open a file relative to a local volume handle with reparse processing disabled."""
+    import msvcrt
+    from ctypes import wintypes
+
+    class UnicodeString(ctypes.Structure):
+        _fields_ = [
+            ("length", wintypes.USHORT), ("max_length", wintypes.USHORT),
+            ("buffer", wintypes.LPWSTR),
+        ]
+
+    class ObjectAttributes(ctypes.Structure):
+        _fields_ = [
+            ("length", wintypes.ULONG), ("root", wintypes.HANDLE),
+            ("name", ctypes.POINTER(UnicodeString)), ("flags", wintypes.ULONG),
+            ("security", wintypes.LPVOID), ("quality", wintypes.LPVOID),
+        ]
+
+    class IoStatusBlock(ctypes.Structure):
+        _fields_ = [("status_or_pointer", wintypes.LPVOID), ("information", ctypes.c_size_t)]
+
+    drive, tail = ntpath.splitdrive(path)
+    relative = tail.removeprefix("\\")
+    if (len(drive) != 2 or drive[1] != ":" or not tail.startswith("\\")
+            or ":" in relative or "\x00" in relative):
+        raise VideoAnalysisError("视频 source 必须是本地文件路径")
+    encoded = relative.encode("utf-16-le", errors="surrogatepass")
+    if len(encoded) > 65532:
+        raise VideoAnalysisError("视频路径过长")
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    volume_name = kernel.GetVolumeNameForVolumeMountPointW
+    volume_name.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+    volume_name.restype = wintypes.BOOL
+    volume = ctypes.create_unicode_buffer(50)
+    if not volume_name(drive + "\\", volume, len(volume)):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+    create_file = kernel.CreateFileW
+    create_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                            wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    create_file.restype = wintypes.HANDLE
+    close_handle = kernel.CloseHandle
+    close_handle.argtypes = [wintypes.HANDLE]
+    close_handle.restype = wintypes.BOOL
+    share_all = 0x7  # FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+    root = create_file(volume.value, 0x80, share_all, None, 3, 0x02000000, None)
+    if root == ctypes.c_void_p(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+
+    try:
+        native = ctypes.WinDLL("ntdll")
+        open_file = native.NtCreateFile
+        open_file.argtypes = [
+            ctypes.POINTER(wintypes.HANDLE), wintypes.ULONG,
+            ctypes.POINTER(ObjectAttributes), ctypes.POINTER(IoStatusBlock), wintypes.LPVOID,
+            wintypes.ULONG, wintypes.ULONG, wintypes.ULONG, wintypes.ULONG,
+            wintypes.LPVOID, wintypes.ULONG,
+        ]
+        open_file.restype = wintypes.LONG
+        # Pass a counted UTF-16 buffer so astral characters use their full byte length.
+        name_buffer = ctypes.create_string_buffer(encoded + b"\x00\x00")
+        name = UnicodeString(len(encoded), len(encoded) + 2,
+                             ctypes.cast(name_buffer, wintypes.LPWSTR))
+        no_reparse_case_insensitive = 0x1040  # OBJ_DONT_REPARSE | OBJ_CASE_INSENSITIVE
+        attributes = ObjectAttributes(ctypes.sizeof(ObjectAttributes), root,
+                                      ctypes.pointer(name), no_reparse_case_insensitive,
+                                      None, None)
+        handle = wintypes.HANDLE()
+        # FILE_GENERIC_READ, FILE_OPEN, FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE.
+        status = open_file(ctypes.byref(handle), 0x00120089, ctypes.byref(attributes),
+                           ctypes.byref(IoStatusBlock()), None, 0, share_all, 1, 0x60, None, 0)
+        if status < 0:
+            if status & 0xFFFFFFFF == 0xC000050B:  # STATUS_REPARSE_POINT_ENCOUNTERED
+                raise VideoAnalysisError("不允许通过符号链接或重解析点读取视频")
+            raise OSError(f"无法打开本地卷上的视频文件 (NTSTATUS 0x{status & 0xFFFFFFFF:08X})")
         try:
-            info = os.lstat(current)
-        except FileNotFoundError:
-            return False
-        except OSError as exc:
-            raise VideoAnalysisError("无法验证本地视频路径组件") from exc
-        if stat.S_ISLNK(info.st_mode) or (getattr(info, "st_file_attributes", 0) & 0x400):
-            return True
-    return False
+            return msvcrt.open_osfhandle(handle.value, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT)
+        except OSError:
+            close_handle(handle)
+            raise
+    finally:
+        close_handle(root)
 
 
 def _read_bounded_source(source: Union[str, os.PathLike, bytes, bytearray, memoryview]) -> tuple[bytes, str]:
@@ -158,27 +239,27 @@ def _read_bounded_source(source: Union[str, os.PathLike, bytes, bytearray, memor
     if not isinstance(source, (str, os.PathLike)):
         raise TypeError("source 必须是本地视频路径或 bytes-like 数据")
     path = os.fsdecode(os.fspath(source))
-    if not path.strip():
-        raise VideoAnalysisError("视频路径不能为空")
+    if not path.strip() or "\x00" in path:
+        raise VideoAnalysisError("视频路径为空或含非法字符")
     if "://" in path:
         raise VideoAnalysisError("视频 source 必须是存在的本地文件")
-    if _is_windows():
-        path = os.path.abspath(path)
+    if path.replace("/", "\\").startswith("\\\\"):
+        raise VideoAnalysisError("不允许访问 UNC 或映射网络视频路径")
+    path = os.path.abspath(path)
     if _is_network_path(path):
         raise VideoAnalysisError("不允许访问 UNC 或映射网络视频路径")
-    if _has_reparse_component(path):
-        raise VideoAnalysisError("不允许通过符号链接或重解析点读取视频")
-    if not os.path.isfile(path):
-        raise VideoAnalysisError("视频 source 必须是存在的本地文件")
     extension = os.path.splitext(path)[1].lower()
     demuxer = _VIDEO_DEMUXERS.get(extension)
     if demuxer is None:
         raise VideoAnalysisError("不支持的视频扩展名：%s" % (extension or "(无扩展名)"))
     try:
-        with open(path, "rb") as stream:
+        descriptor = _open_windows_video(path) if _is_windows() else _open_posix_video(path)
+        with os.fdopen(descriptor, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise VideoAnalysisError("视频 source 必须是本地普通文件")
             data = stream.read(_MAX_INPUT_BYTES + 1)
     except OSError as exc:
-        raise VideoAnalysisError("无法读取本地视频文件") from exc
+        raise VideoAnalysisError("无法读取本地视频文件，请检查路径、符号链接或重解析点") from exc
     if len(data) > _MAX_INPUT_BYTES:
         raise VideoAnalysisError("视频输入超过 64 MiB 上限")
     signature_demuxer = _demuxer_from_signature(data)

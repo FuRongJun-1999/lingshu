@@ -20,7 +20,7 @@ stats = analyze_video_frames(
 - 支持已识别本地 MP4/MOV、MKV/WebM、AVI、MPEG Program Stream 和 MPEG-TS 容器；也支持有相同签名的 bytes-like 输入。
 - 需要本机可选 FFmpeg；仅调用 FFmpeg 子进程，不新增 Python 音视频依赖。
 - 输入最多 64 MiB；默认最长分析 60 秒（最高 600 秒）、采样 0.1–10 FPS、最多返回 120 帧、每帧固定 64×64 灰度。
-- 网络 URL、UNC 和 Windows 映射网络盘路径会在读取前拒绝。本地路径需要来自调用方控制的目录。打开文件前逐级检查 symlink/junction/reparse point，这套预检查和打开操作之间存在时间窗口。需要处理其他来源的输入时，请传入由调用方通过可信渠道取得的 bytes-like 数据。
+- 网络 URL、UNC 和 Windows 映射网络盘路径会在读取前拒绝。Windows 文件从已打开的本地卷根目录定位，系统调用禁止解析重解析点。POSIX 文件从根目录逐级相对于目录描述符打开，每级均禁止跟随符号链接。只从最终打开的普通文件读取。无法以这种方式打开路径时，可传入调用方取得的 bytes-like 数据。
 - FFmpeg 使用固定 demuxer、首视频流、pipe-only、shell=False 与有界 worker；墙钟截止覆盖 stdin 写入、stdout 读取和等待；stderr 丢弃。内部和公共超时异常均不携带部分帧字节。
 - 源视频解码开销仍受 FFmpeg、编码和解析器影响；时长、输入字节、输出帧数、输出内存和墙钟时间均有界。
 - MP4/MOV 走 stdin 非 seekable pipe，因此仅接受 top-level moov atom 位于 mdat 前的 faststart 布局；使用常量内存 box 扫描并限制 top-level box 数；尾部 moov（包括其前带大 free atom 的文件）在启动 FFmpeg 前明确拒绝，提示 remux faststart。

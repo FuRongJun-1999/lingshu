@@ -161,7 +161,7 @@ def test_pipe_timeout_covers_blocked_stdin_write():
     assert caught.value.output is None, "timeout must never expose partial raw frame bytes"
 
 
-def test_unc_video_path_is_rejected_before_isfile_or_open(monkeypatch):
+def test_unc_video_path_is_rejected_before_open(monkeypatch):
     monkeypatch.setattr(video_module, "_is_windows", lambda: True)
     monkeypatch.setattr(video_module.os.path, "abspath", lambda path: path)
     monkeypatch.setattr(video_module, "_windows_drive_type", lambda drive: 4)
@@ -169,7 +169,7 @@ def test_unc_video_path_is_rejected_before_isfile_or_open(monkeypatch):
     def forbidden(*args, **kwargs):
         pytest.fail("network path must be rejected before file-system access")
 
-    monkeypatch.setattr(video_module.os.path, "isfile", forbidden)
+    monkeypatch.setattr(video_module, "_open_windows_video", forbidden)
     with pytest.raises(VideoAnalysisError, match="UNC"):
         video_module._read_bounded_source(r"\\server\share\video.mp4")
     with pytest.raises(VideoAnalysisError, match="UNC"):
@@ -189,8 +189,8 @@ def test_relative_mapped_drive_is_rejected_before_probe(monkeypatch, source):
     monkeypatch.setattr(video_module, "_is_windows", lambda: True)
     monkeypatch.setattr(video_module.os.path, "abspath", lambda path: r"Z:\cwd\video.mp4")
     monkeypatch.setattr(video_module, "_windows_drive_type", lambda drive: 4)
-    monkeypatch.setattr(video_module.os.path, "isfile",
-                        lambda path: pytest.fail("network path reached isfile"))
+    monkeypatch.setattr(video_module, "_open_windows_video",
+                        lambda path: pytest.fail("network path reached open"))
     with pytest.raises(VideoAnalysisError, match="UNC"):
         video_module._read_bounded_source(source)
 
@@ -212,7 +212,7 @@ def test_windows_drive_query_failure_is_rejected_before_file_probe(monkeypatch, 
     monkeypatch.setattr(video_module, "_is_windows", lambda: True)
     monkeypatch.setattr(video_module.os.path, "abspath", lambda path: path)
     monkeypatch.setattr(video_module, "_windows_drive_type", fail_query)
-    monkeypatch.setattr(video_module, "_has_reparse_component",
+    monkeypatch.setattr(video_module, "_open_windows_video",
                         lambda path: pytest.fail("unverified drive reached path probing"))
     with pytest.raises(VideoAnalysisError, match="UNC"):
         video_module._read_bounded_source(r"C:\sample.mp4")
@@ -221,25 +221,41 @@ def test_windows_drive_query_failure_is_rejected_before_file_probe(monkeypatch, 
 def test_relative_path_on_unc_cwd_is_resolved_then_rejected(monkeypatch):
     monkeypatch.setattr(video_module, "_is_windows", lambda: True)
     monkeypatch.setattr(video_module.os.path, "abspath", lambda path: r"\\server\share\cwd\video.mp4")
-    monkeypatch.setattr(video_module.os.path, "isfile",
-                        lambda *args, **kwargs: pytest.fail("must reject UNC cwd before isfile"))
+    monkeypatch.setattr(video_module, "_open_windows_video",
+                        lambda path: pytest.fail("must reject UNC cwd before open"))
     with pytest.raises(VideoAnalysisError, match="UNC"):
         video_module._read_bounded_source("video.mp4")
 
 
-def test_reparse_component_is_rejected_before_isfile(monkeypatch):
-    from types import SimpleNamespace
+def test_local_video_path_rejects_directory_links(tmp_path):
+    directory = tmp_path / "视频"
+    directory.mkdir()
+    video = directory / "样例-🎬.mp4"
+    video.write_bytes(_mock_mp4())
+    assert video_module._read_bounded_source(video) == (_mock_mp4(), "mov")
 
-    monkeypatch.setattr(video_module, "_is_windows", lambda: True)
-    monkeypatch.setattr(video_module, "_windows_drive_type", lambda drive: 3)
-    monkeypatch.setattr(video_module.os.path, "abspath", lambda path: r"C:\safe\junction\video.mp4")
-    monkeypatch.setattr(video_module.os, "lstat",
-                        lambda path: SimpleNamespace(st_mode=video_module.stat.S_IFDIR,
-                                                     st_file_attributes=0x400))
-    monkeypatch.setattr(video_module.os.path, "isfile",
-                        lambda *args, **kwargs: pytest.fail("must reject reparse component before isfile"))
-    with pytest.raises(VideoAnalysisError, match="重解析点"):
-        video_module._read_bounded_source(r"C:\safe\junction\video.mp4")
+    link = tmp_path / "linked"
+    if sys.platform == "win32":
+        subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", str(link), str(directory)],
+                       check=True, capture_output=True)
+    else:
+        link.symlink_to(directory, target_is_directory=True)
+    with pytest.raises(VideoAnalysisError, match="符号链接|重解析点"):
+        video_module._read_bounded_source(link / video.name)
+
+
+def test_local_video_path_rejects_link_at_leaf(tmp_path):
+    video = tmp_path / "sample.mp4"
+    video.write_bytes(_mock_mp4())
+    link = tmp_path / "linked.mp4"
+    try:
+        link.symlink_to(video)
+    except OSError as exc:
+        if sys.platform == "win32" and exc.winerror == 1314:
+            pytest.skip("Windows symlink privilege unavailable")
+        raise
+    with pytest.raises(VideoAnalysisError, match="符号链接|重解析点"):
+        video_module._read_bounded_source(link)
 
 
 def test_video_frame_analysis_rejects_invalid_sources_and_limits(tmp_path):
