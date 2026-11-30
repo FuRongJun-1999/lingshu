@@ -173,14 +173,14 @@ def _sample_tex(tex: Array, a: Array, b: Array) -> Array:
     y0 = np.floor(y).astype(int)
     x1 = np.minimum(x0 + 1, n - 1)
     y1 = np.minimum(y0 + 1, n - 1)
-    fx_ = (x - x0)[..., None]
-    fy_ = (y - y0)[..., None]
+    fx = (x - x0)[..., None]
+    fy = (y - y0)[..., None]
     c00 = tex[y0, x0]
     c10 = tex[y0, x1]
     c01 = tex[y1, x0]
     c11 = tex[y1, x1]
-    return (c00 * (1 - fx_) * (1 - fy_) + c10 * fx_ * (1 - fy_)
-            + c01 * (1 - fx_) * fy_ + c11 * fx_ * fy_)
+    return (c00 * (1 - fx) * (1 - fy) + c10 * fx * (1 - fy)
+            + c01 * (1 - fx) * fy + c11 * fx * fy)
 
 
 def render_quads(quads: List[Quad], cam: Dict[str, Any], size: Tuple[int, int],

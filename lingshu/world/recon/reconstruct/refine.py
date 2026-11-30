@@ -159,8 +159,8 @@ def refine_essential(R: Array, t: Array, x1: Array, x2: Array, *,
                 lam = max(lam * 0.3, 1e-12)
                 accepted = True
                 break
-            lam *= 10.0
-            step = step * 0.5
+            lam = 10.0 * lam
+            step /= 2.0
         if not accepted:
             break
         if (c0 - c) <= improvement_tol * abs(c0):

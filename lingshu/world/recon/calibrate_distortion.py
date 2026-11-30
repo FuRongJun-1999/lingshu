@@ -125,7 +125,7 @@ def levenberg_marquardt(f, x0: Array, *, iters: int = 200, lam0: float = 1e-3,
     x = np.asarray(x0, dtype=np.float64).copy()
     r = f(x)
     cost = float(r @ r)
-    lam = lam0
+    damping = lam0
     for it in range(1, iters + 1):
         J = _numeric_jacobian(f, x)
         JtJ = J.T @ J
@@ -134,23 +134,23 @@ def levenberg_marquardt(f, x0: Array, *, iters: int = 200, lam0: float = 1e-3,
             return {"x": x, "cost": cost, "iters": it, "converged": True}
         improved = False
         for _ in range(12):
-            A = JtJ + lam * np.diag(np.maximum(np.diag(JtJ), 1e-12))
+            A = JtJ + damping * np.diag(np.maximum(np.diag(JtJ), 1e-12))
             try:
                 dx = np.linalg.solve(A, -g)
             except np.linalg.LinAlgError:
-                lam *= 10.0
+                damping = 10.0 * damping
                 continue
             x_new = x + dx
             r_new = f(x_new)
             cost_new = float(r_new @ r_new)
             if cost_new < cost:
                 x, r, cost = x_new, r_new, cost_new
-                lam = max(lam / 3.0, 1e-12)
+                damping = max(damping / 3.0, 1e-12)
                 improved = True
                 break
-            lam *= 10.0
+            damping = 10.0 * damping
         if not improved:
-            return {"x": x, "cost": cost, "iters": it, "converged": True}
+            return {"x": x, "cost": cost, "iters": it, "converged": False}
     return {"x": x, "cost": cost, "iters": iters, "converged": False}
 
 

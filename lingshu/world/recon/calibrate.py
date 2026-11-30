@@ -143,12 +143,12 @@ def intrinsics_from_homographies(Hs: Sequence[Array]) -> Dict[str, float]:
     if lam <= 0 or lam / B11 <= 0:
         raise CalibrationError(
             "intrinsics_from_homographies: λ=%r 非正（数据不自洽或符号约定不符）" % (lam,))
-    alpha = math.sqrt(lam / B11)
-    beta = math.sqrt(lam * B11 / denom)
-    u0 = -B13 * (alpha ** 2) / lam
-    return {"fx": float(alpha), "fy": float(beta),
+    fx = math.sqrt(lam / B11)
+    fy = math.sqrt(lam * B11 / denom)
+    u0 = -B13 * (fx ** 2) / lam
+    return {"fx": float(fx), "fy": float(fy),
             "cx": float(u0), "cy": float(v0),
-            "skew": float(-B12 * alpha ** 2 * beta / lam)}
+            "skew": float(-B12 * fx ** 2 * fy / lam)}
 
 
 # --------------------------------------------------------------------------

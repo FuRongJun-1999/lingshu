@@ -24,7 +24,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Sequence
 
 import numpy as np
 
@@ -85,7 +85,7 @@ def aggregate(regions: Sequence[Dict[str, Any]], *,
         return cur
 
     for _ in range(max_rounds):
-        best: Optional[Tuple[float, int, int]] = None
+        candidates = []
         for i in range(len(cur)):
             for j in range(i + 1, len(cur)):
                 a, b = cur[i], cur[j]
@@ -97,22 +97,16 @@ def aggregate(regions: Sequence[Dict[str, Any]], *,
                 dc = sum(abs(int(a["color"][k]) - int(b["color"][k])) for k in range(3)) / 3.0
                 if dc > color_th:
                     continue
-                if best is None or score < best[0]:
-                    best = (score, i, j)
-        if best is None:
+                candidates.append((score, i, j))
+        for _, i, j in sorted(candidates):
+            merged = _merge_two(cur[i], cur[j])
+            if fill_ratio(merged) >= min_fill:
+                cur = [r for k, r in enumerate(cur) if k not in (i, j)] + [merged]
+                break
+        else:
             break
-        _, i, j = best
-        merged = _merge_two(cur[i], cur[j])
-        if fill_ratio(merged) < min_fill:
-            # 合并后会变得很不紧凑 ⇒ 说明这对不该并（典型：画面两端的两块）
-            # 把这对标为"不可合并"：用一个哨兵避免下一轮又选中它们
-            cur[i]["_frozen"] = cur[i].get("_frozen", set()) | {cur[j].get("id", j)}
-            continue
-        cur = [r for k, r in enumerate(cur) if k not in (i, j)] + [merged]
 
     cur.sort(key=lambda r: -r["pixels"])
-    for r in cur:
-        r.pop("_frozen", None)
     return cur
 
 

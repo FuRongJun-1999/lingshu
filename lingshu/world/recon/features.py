@@ -238,6 +238,12 @@ def patch_descriptors(img: Array, pts: Array, *, half: int = 3) -> Array:
     return desc
 
 
+def _gaussian_weights(offsets: Array, sigma: float) -> Array:
+    """Return normalized spatial weights for the requested pixel offsets."""
+    weights = np.exp(-(offsets * offsets) / (2.0 * sigma * sigma))
+    return weights / weights.sum()
+
+
 def smooth_gray(img: Array, sigma: float = 0.0) -> Array:
     """可分离高斯平滑（纯 numpy）。sigma<=0 时原样返回副本。
 
@@ -250,8 +256,7 @@ def smooth_gray(img: Array, sigma: float = 0.0) -> Array:
         return g.copy()
     r = max(1, int(round(3.0 * s)))
     x = np.arange(-r, r + 1, dtype=np.float64)
-    k = np.exp(-(x * x) / (2.0 * s * s))
-    k /= k.sum()
+    k = _gaussian_weights(x, s)
     out = g
     for axis in (0, 1):
         n = out.shape[axis]
@@ -328,14 +333,13 @@ def gradient_hist_descriptors(img: Array, pts: Array, *, cells: int = 4,
     cx0, cx1, wx0, wx1 = _axis_w(size)
     yy = np.arange(size, dtype=np.float64) - (size - 1) / 2.0
     sig = max(0.5 * R, 1e-6)
-    gk = np.exp(-(yy * yy) / (2.0 * sig * sig))
+    gk = _gaussian_weights(yy, sig)
     gw = np.outer(gk, gk)
     b_cont = (ang + np.pi) / (2.0 * np.pi) * B
     b0 = np.floor(b_cont).astype(int)
     bf = b_cont - b0
     b0m = np.mod(b0, B)
     b1m = np.mod(b0 + 1, B)
-    bf_s_all = bf
     desc = np.zeros((len(pts), dim), dtype=np.float64)
     for i, (u, v) in enumerate(pts):
         x0 = int(round(u)) - R
@@ -345,9 +349,8 @@ def gradient_hist_descriptors(img: Array, pts: Array, *, cells: int = 4,
         sel = np.ix_(yi, xi)
         bb0, bb1 = b0m[sel], b1m[sel]
         mm = mag[sel] * gw
-        bf_s = bf[sel]
-        vv0 = mm * (1.0 - bf_s)
-        vv1 = mm * bf_s
+        frac = bf[sel]
+        vv0, vv1 = mm * (1.0 - frac), mm * frac
         acc = np.zeros(dim, dtype=np.float64)
         for rc, wrc in (((cy0, cx0), np.outer(wy0, wx0)),
                         ((cy0, cx1), np.outer(wy0, wx1)),

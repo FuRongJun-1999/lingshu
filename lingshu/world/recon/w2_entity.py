@@ -21,39 +21,18 @@
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List
 
 import numpy as np
 
-from .recon2d import MAP_SCHEMA, encode_rle
+from .recon2d import MAP_SCHEMA, _touching, encode_rle
+from .vprim_producer import _segment_regions
 
 Array = np.ndarray
 
 
 class EntityMapError(ValueError):
     """输入或参数非法。"""
-
-
-def _region_from_bbox(img: Array, bbox: Sequence[float],
-                      mask: Optional[Array] = None) -> Optional[Dict[str, Any]]:
-    h, w = img.shape[:2]
-    if mask is None:
-        x0, y0, x1, y1 = [int(round(float(t))) for t in bbox[:4]]
-        x0, y0 = max(0, x0), max(0, y0)
-        x1, y1 = min(w, x1 + 1), min(h, y1 + 1)
-        if x1 <= x0 or y1 <= y0:
-            return None
-        m = np.zeros((h, w), dtype=bool)
-        m[y0:y1, x0:x1] = True
-    else:
-        m = np.asarray(mask, dtype=bool)
-        if m.shape != (h, w):
-            raise EntityMapError("mask 形状 %r 与图像 %r 不一致" % (m.shape, (h, w)))
-    px = img[m]
-    if px.size == 0:
-        return None
-    return {"mask": m, "bbox": bbox, "color": [int(c) for c in px.mean(axis=0)],
-            "pixels": int(m.sum())}
 
 
 def build_entity_map(img: Array, *, segmenter: str = "graph",
@@ -65,30 +44,24 @@ def build_entity_map(img: Array, *, segmenter: str = "graph",
     与 `recon2d.build_scene_map` 的唯一区别：分区用 `vprim_producer.produce`
     （默认 graph 后端），而不是颜色洪泛。这样表征里存的边界与下游要的边界**同源**。
     """
-    from . import vprim_producer as VP
-    vps = VP.produce(img, view_id="v", segmenter=segmenter, color_th=color_th,
-                     min_pixels=min_pixels, drop_background=False, graph_k=graph_k)
+    img = np.asarray(img)
+    region_limit = 64
+    regs = _segment_regions(
+        img, segmenter=segmenter, color_th=color_th, min_pixels=min_pixels,
+        graph_k=graph_k, max_regions=region_limit)[:region_limit]
     h, w = img.shape[:2]
-    regs: List[Dict[str, Any]] = []
-    for v in vps:
-        b = v.get("bbox")
-        if not b:
-            continue
-        r = _region_from_bbox(img, b)
-        if r is not None:
-            regs.append(r)
     if not regs:
         raise EntityMapError("build_entity_map: 分割器没有产出任何区域")
     regs.sort(key=lambda r: -r["pixels"])          # 画家算法：先大后小
-    items = [{"id": i, "color": r["color"], "pixels": r["pixels"],
-              "bbox": r["bbox"], "rle": encode_rle(r["mask"])}
+    items = [{"id": i, "color": list(r["color"]), "pixels": r["pixels"],
+              "bbox": list(r["bbox"]), "rle": encode_rle(r["mask"])}
              for i, r in enumerate(regs)]
     relations: List[Dict[str, Any]] = []
     if with_relations and len(regs) > 1:
         masks = [r["mask"] for r in regs]
         for i in range(len(regs)):
             for j in range(i + 1, len(regs)):
-                if bool((masks[i] & masks[j]).any()):
+                if _touching(masks[i], masks[j]) or bool((masks[i] & masks[j]).any()):
                     relations.append({"src": j, "dst": i, "kind": "adjacent"})
                 small, big = (i, j) if regs[i]["pixels"] <= regs[j]["pixels"] else (j, i)
                 # 小区域完全落在大的里面 ⇒ contains

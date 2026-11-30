@@ -19,6 +19,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from ..._local_file import LocalFileError, open_regular_file
 from . import contracts as C
 
 
@@ -113,17 +114,17 @@ class ObservationSet:
     def _check_hash(doc: Dict[str, Any], base_dir: Optional[str]) -> Optional[str]:
         """实读文件算 sha256，与声明比对。不一致返回原因字符串（非抛错）。"""
         path = doc["image"]["path"]
-        full = os.path.join(base_dir or ".", path)
-        if not os.path.isfile(full):
-            return "image.path: 文件不存在（%s）" % path
-        h = hashlib.sha256()
-        with open(full, "rb") as f:
-            for chunk in iter(lambda: f.read(1 << 20), b""):
-                h.update(chunk)
-        actual = "sha256:" + h.hexdigest()
+        base = os.path.abspath(base_dir or ".")
+        full = os.path.abspath(os.path.join(base, path.replace("\\", "/")))
+        if os.path.commonpath((base, full)) != base:
+            return "image.path: 必须位于清单目录内"
+        try:
+            with open_regular_file(full) as stream:
+                actual = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+        except (LocalFileError, OSError):
+            return "image.path: 无法读取清单目录内的普通文件"
         if actual != doc["image"]["sha256"]:
-            return ("image.sha256: 实读 %s… != 声明 %s…"
-                    % (actual[:16], doc["image"]["sha256"][:16]))
+            return "image.sha256: 与声明不一致"
         return None
 
     # ---- 查询 ----

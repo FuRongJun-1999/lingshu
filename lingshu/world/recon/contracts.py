@@ -28,7 +28,6 @@ POSE_SOURCES = ("calibrated", "estimated", "given", "blender")
 VERIFICATIONS = ("weak", "strong", "stable")
 
 _SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
-_REL_PATH = re.compile(r"^(?![A-Za-z]:[\\\\/]|/|\\\\)[^\x00]+$")
 
 
 class ContractError(ValueError):
@@ -76,11 +75,13 @@ def _sha(value: Any, field: str) -> str:
 
 
 def _relpath(value: Any, field: str) -> str:
-    """相对路径（不写本机绝对路径）。"""
+    """观测资源必须使用清单目录内的相对路径。"""
     if not isinstance(value, str) or not value.strip():
         raise ContractError("%s: 必须是非空相对路径字符串" % field)
-    if _REL_PATH.match(value) is None:
-        raise ContractError("%s: 不得是绝对路径 / UNC（仓规：文档不写本机绝对路径）" % field)
+    portable = value.replace("\\", "/")
+    if (portable.startswith("/") or ":" in portable or "\x00" in portable
+            or any(part.rstrip(" ") == ".." for part in portable.split("/"))):
+        raise ContractError("%s: 必须位于清单目录内" % field)
     return value
 
 

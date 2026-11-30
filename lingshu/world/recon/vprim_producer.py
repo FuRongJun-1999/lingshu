@@ -281,6 +281,23 @@ def _compactness(mask: Array) -> float:
 # --------------------------------------------------------------------------
 
 
+def _segment_regions(img: Array, *, segmenter: str, color_th: int,
+                     min_pixels: int, graph_k: float, max_regions: int,
+                     merge_similar: bool = True, merge_color_th: int = 45):
+    if img.ndim != 3 or img.shape[2] != 3:
+        raise ValueError("produce: 需要 (H,W,3) RGB 图像，得到 %r" % (img.shape,))
+    if segmenter == "graph":
+        regions = _extract_graph(img, k=graph_k, min_size=max(60, min_pixels // 4),
+                                 min_pixels=min_pixels, max_regions=max_regions)
+    elif segmenter == "color":
+        regions = _extract_colour(img, color_th=color_th, min_pixels=min_pixels)
+    else:
+        raise ValueError("produce: segmenter 只支持 color/graph，得到 %r" % (segmenter,))
+    if merge_similar:
+        regions = merge_fragments(regions, color_th=merge_color_th)
+    return regions
+
+
 def produce(img: Array, *, view_id: str, frame_id: int = 0, tick: int = 0,
             ts: float = 0.0, color_th: int = 60, min_pixels: int = 24,
             max_regions: int = 64, source: str = "vprim_producer",
@@ -317,18 +334,11 @@ def produce(img: Array, *, view_id: str, frame_id: int = 0, tick: int = 0,
       跨过去要换分割方法（边缘/超像素/学习式），不是调 `color_th`。
     """
     img = np.asarray(img)
-    if img.ndim != 3 or img.shape[2] != 3:
-        raise ValueError("produce: 需要 (H,W,3) RGB 图像，得到 %r" % (img.shape,))
+    regions = _segment_regions(
+        img, segmenter=segmenter, color_th=color_th, min_pixels=min_pixels,
+        graph_k=graph_k, max_regions=max_regions, merge_similar=merge_similar,
+        merge_color_th=merge_color_th)
     h, w = img.shape[:2]
-    if segmenter == "graph":
-        regions = _extract_graph(img, k=graph_k, min_size=max(60, min_pixels // 4),
-                                 min_pixels=min_pixels, max_regions=max_regions)
-    elif segmenter == "color":
-        regions = _extract_colour(img, color_th=color_th, min_pixels=min_pixels)
-    else:
-        raise ValueError("produce: segmenter 只支持 color/graph，得到 %r" % (segmenter,))
-    if merge_similar:
-        regions = merge_fragments(regions, color_th=merge_color_th)
     total = float(h * w)
     n_dropped_bg = 0
     if drop_background:

@@ -12,6 +12,7 @@ import time
 
 import pytest
 
+from lingshu import _local_file
 from lingshu.vision import VideoAnalysisError, analyze_video_frames, ffmpeg_video_available
 from lingshu.vision import video as video_module
 
@@ -162,14 +163,14 @@ def test_pipe_timeout_covers_blocked_stdin_write():
 
 
 def test_unc_video_path_is_rejected_before_open(monkeypatch):
-    monkeypatch.setattr(video_module, "_is_windows", lambda: True)
+    monkeypatch.setattr(_local_file, "_is_windows", lambda: True)
     monkeypatch.setattr(video_module.os.path, "abspath", lambda path: path)
-    monkeypatch.setattr(video_module, "_windows_drive_type", lambda drive: 4)
+    monkeypatch.setattr(_local_file, "_windows_drive_type", lambda drive: 4)
 
     def forbidden(*args, **kwargs):
         pytest.fail("network path must be rejected before file-system access")
 
-    monkeypatch.setattr(video_module, "_open_windows_video", forbidden)
+    monkeypatch.setattr(_local_file, "_open_windows_file", forbidden)
     with pytest.raises(VideoAnalysisError, match="UNC"):
         video_module._read_bounded_source(r"\\server\share\video.mp4")
     with pytest.raises(VideoAnalysisError, match="UNC"):
@@ -186,21 +187,21 @@ def test_mov_box_count_budget(monkeypatch):
 
 @pytest.mark.parametrize("source", ["video.mp4", r"\video.mp4", r"Z:video.mp4"])
 def test_relative_mapped_drive_is_rejected_before_probe(monkeypatch, source):
-    monkeypatch.setattr(video_module, "_is_windows", lambda: True)
+    monkeypatch.setattr(_local_file, "_is_windows", lambda: True)
     monkeypatch.setattr(video_module.os.path, "abspath", lambda path: r"Z:\cwd\video.mp4")
-    monkeypatch.setattr(video_module, "_windows_drive_type", lambda drive: 4)
-    monkeypatch.setattr(video_module, "_open_windows_video",
+    monkeypatch.setattr(_local_file, "_windows_drive_type", lambda drive: 4)
+    monkeypatch.setattr(_local_file, "_open_windows_file",
                         lambda path: pytest.fail("network path reached open"))
     with pytest.raises(VideoAnalysisError, match="UNC"):
         video_module._read_bounded_source(source)
 
 
 def test_windows_drive_allowlist_is_fail_closed(monkeypatch):
-    monkeypatch.setattr(video_module, "_is_windows", lambda: True)
+    monkeypatch.setattr(_local_file, "_is_windows", lambda: True)
     drive_types = {"fixed": 3, "removable": 2, "remote": 4, "unknown": 0, "cdrom": 5}
     for name, drive_type in drive_types.items():
-        monkeypatch.setattr(video_module, "_windows_drive_type", lambda drive, kind=drive_type: kind)
-        result = video_module._is_network_path("C:\\sample.mp4")
+        monkeypatch.setattr(_local_file, "_windows_drive_type", lambda drive, kind=drive_type: kind)
+        result = _local_file._is_network_path("C:\\sample.mp4")
         assert result is (name not in ("fixed", "removable")), name
 
 
@@ -209,19 +210,19 @@ def test_windows_drive_query_failure_is_rejected_before_file_probe(monkeypatch, 
     def fail_query(_drive):
         raise error_type("GetDriveTypeW failed")
 
-    monkeypatch.setattr(video_module, "_is_windows", lambda: True)
+    monkeypatch.setattr(_local_file, "_is_windows", lambda: True)
     monkeypatch.setattr(video_module.os.path, "abspath", lambda path: path)
-    monkeypatch.setattr(video_module, "_windows_drive_type", fail_query)
-    monkeypatch.setattr(video_module, "_open_windows_video",
+    monkeypatch.setattr(_local_file, "_windows_drive_type", fail_query)
+    monkeypatch.setattr(_local_file, "_open_windows_file",
                         lambda path: pytest.fail("unverified drive reached path probing"))
     with pytest.raises(VideoAnalysisError, match="UNC"):
         video_module._read_bounded_source(r"C:\sample.mp4")
 
 
 def test_relative_path_on_unc_cwd_is_resolved_then_rejected(monkeypatch):
-    monkeypatch.setattr(video_module, "_is_windows", lambda: True)
+    monkeypatch.setattr(_local_file, "_is_windows", lambda: True)
     monkeypatch.setattr(video_module.os.path, "abspath", lambda path: r"\\server\share\cwd\video.mp4")
-    monkeypatch.setattr(video_module, "_open_windows_video",
+    monkeypatch.setattr(_local_file, "_open_windows_file",
                         lambda path: pytest.fail("must reject UNC cwd before open"))
     with pytest.raises(VideoAnalysisError, match="UNC"):
         video_module._read_bounded_source("video.mp4")
