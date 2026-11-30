@@ -47,7 +47,7 @@
 ## 代码主体
 
 身体侧模块化导出 v0.1 已入仓——**`lingshu` Python 包**（core 存算一体 15 件 ·
-world 世界模型 47 件 · nn 自研神经网络 14 件 · gen 图像生成 7 件 · vision 视觉/音频感知 4 件（含图像像素统计与掩码几何））：
+world 世界模型 47 件 · nn 自研神经网络 14 件 · gen 图像生成 7 件 · vision 视觉/音频感知 5 件（含图像像素统计、掩码几何与视频帧分析））：
 
 ```bash
 pip install -e .             # 轻核：core 纯标准库，零依赖可跑
@@ -62,6 +62,8 @@ pip install -e ".[full]"     # 含 numpy / Pillow（world / nn / gen 的常规�
 `lingshu.vision.analyze_binary_components(mask)` 接收二值掩码，返回连通区域的面积、包围框和质心。详见[二值掩码几何](docs/vision_binary_mask_geometry.md)。
 
 `engine.list_local_visual_frames(entity_id=None, limit=50)` 可只读查询当前实例最多200条视觉引用元数据；不读取引用文件、不执行SQL、不共享原始视觉，关闭后拒绝。详见[实例内视觉缓冲查询](docs/core_local_visual_buffer.md)。
+
+本地视频帧分析通过可选 FFmpeg 读取有限帧，并统计固定采样网格中的灰度变化。详见[身体视频帧变化分析](docs/world_video_frame_analysis.md)。
 
 结构事件与版本历史的写入接口、授权及同步边界见
 [结构历史与受保护写服务](docs/structure-events.md)。
