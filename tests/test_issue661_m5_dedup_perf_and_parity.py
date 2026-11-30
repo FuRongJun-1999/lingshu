@@ -190,13 +190,23 @@ def _run_parity_once(contradiction_flag: str):
             )
             import time as _time
             _orig_time = _time.time
+            original_node_init = STNode.__init__
             _tick = [1000000.0]
 
             def _det_time():
                 _tick[0] += 0.01
                 return _tick[0]
 
+            def init_node_with_test_clock(node, **kwargs):
+                # Dataclass defaults captured the original time.time at import.
+                if "last_access" not in kwargs:
+                    kwargs["last_access"] = _det_time()
+                if "created_at" not in kwargs:
+                    kwargs["created_at"] = _det_time()
+                original_node_init(node, **kwargs)
+
             try:
+                STNode.__init__ = init_node_with_test_clock
                 fast_rets = []
                 ref_rets = []
                 for idx, op in enumerate(ops):
@@ -236,6 +246,7 @@ def _run_parity_once(contradiction_flag: str):
                 assert eng_fast.store.last_skipped_rows == eng_ref.store.last_skipped_rows
             finally:
                 _time.time = _orig_time
+                STNode.__init__ = original_node_init
                 eng_fast.close()
                 eng_ref.close()
     finally:
@@ -375,6 +386,21 @@ def test_second_connection_commit_during_fts_sync_invalidates_dedup(tmp_path, mo
         assert eng.add_perception("revised observation", condition_space=cs).id == node.id
     finally:
         eng.close()
+
+
+def test_legacy_dedup_thresholds_preserve_full_scan_results(tmp_path):
+    for label, threshold, should_dedup in (
+        ("small", 1e-310, True),
+        ("large", 1e308, False),
+    ):
+        db = str(tmp_path / f"{label}.db")
+        with closing(SpacetimeMemoryEngine(db)) as eng:
+            first = eng.add_perception("persisted observation", condition_space=_cs())
+            eng.store.set_meta("verifier_config", json.dumps({"dedup_static": threshold}))
+
+        with closing(SpacetimeMemoryEngine(db)) as eng:
+            second = eng.add_perception("persisted observation", condition_space=_cs())
+            assert (second.id == first.id) == should_dedup
 
 
 def test_steady_state_writes_avoid_full_layer_rescan():
