@@ -1,0 +1,57 @@
+# 灵枢视频世界模型工作台（初版 Demo）
+
+Windows x64 包解压后打开 `WorldStudio.exe`。同一目录的 `world-video.exe` 提供命令行。程序、模型和两个示例均在包内，在本机 CPU 上运行。初次启动会打开已经分析好的实拍示例，可直接在时间轴上回看。
+
+## 视频与会话
+
+打开视频后按需要选择模式。
+
+| 模式 | 适用输入 | 输出 |
+|---|---|---|
+| 物体 | 自然画面 | NanoDet 的 80 类 COCO 常见物体及检测框，跨帧关联编号 |
+| 框选 | 首帧上手动框选一个目标 | ViTTrack 的目标框、外观得分及暂时丢失状态 |
+| 几何 | 单个红、绿或蓝色圆形、三角形、条纹 | 形状与颜色、坐标框；低信噪比或轮廓含混时可返回空观察 |
+
+点击开始分析并选择会话数据库。暂停会提交当前批次。重新打开会话时，请选择内容相同的源视频。工作台通过 SHA-256 校验视频内容。界面中的绿色框是本帧观测，黄色十字是下一帧预报。右栏显示上一次可验证预报的像素误差。误差半径来自近期观测残差，其覆盖率随场景变化。中间丢帧或目标消失时，未验证项保持空。
+
+工作台同时维护灵枢世界图、保持上次位置和速度外推三种预测。评分只使用后续帧真实出现的目标；证据不足时默认保持上次位置。每 48 帧重新建立一次局部世界图，历史观测逐帧保存在 SQLite 中。XY 为输入图像像素，视频没有提供深度或相机标定时不推断物理距离。
+
+在已分析且至少有两个目标的帧点击“比较关系推演”，选定接近或远离假设、帧数后，对照原模型和条件预测。推演使用历史观测的独立副本，结果带有未验证标记。移动不足时，两种预测可以重合。
+
+## 命令行
+
+在解压目录运行。输入支持 OpenCV 随包 FFmpeg 可解码的视频。验收覆盖 AVI、WebM、Matroska 和 MP4。
+
+```powershell
+.\world-video.exe analyze "input.mp4" "scene.sqlite"
+.\world-video.exe analyze "input.mp4" "target.sqlite" --mode target --roi 100 80 60 50 --limit 100
+.\world-video.exe resume "target.sqlite" --source "input.mp4"
+.\world-video.exe inspect "target.sqlite" --frame 75
+.\world-video.exe export "target.sqlite" "observations.csv"
+.\world-video.exe export "target.sqlite" "observations.jsonl"
+.\world-video.exe export "target.sqlite" "visibility.events.jsonl"
+.\world-video.exe simulate "scene.sqlite" 60 T00001 T00002 seek --horizon 5
+```
+
+CSV 和 JSONL 保留帧、观测、丢失和预测。以 `.events.jsonl` 结尾的导出仅记录可见类别的启用、撤回和变更，附来源帧及视频时间，可接 `dsh-memory` 的 `cg(op=state_event)`。原视频和数据库留在本机。模型得分是各自模型内部读数，跨模型不可直接比较。
+
+SQLite 每 12 帧提交一次，首帧立即提交。意外退出后可重解码源视频以精确定位，再重建当前世界图。相同会话同时只允许一个分析写入者，可供其他进程读取。数据库完整性由 SQLite 事务和系统文件锁保障。正常退出再复制会话，活动数据库可能还有 WAL 同步文件。
+
+## 从源码复建
+
+在仓库根目录使用带 Tk 的 Python 3.12。首次准备会从 OpenCV Zoo 下载两个模型并核对 SHA-256，再用随仓实拍片段生成 108 帧的示例会话。准备完成后可离线使用。
+
+```powershell
+python -m pip install -e ".[video]"
+python tools/world_video/prepare_assets.py
+python -m lingshu.world_video
+```
+
+构建 Windows 桌面包时，在同一环境执行下列命令。
+
+```powershell
+python -m pip install PyInstaller
+python -m PyInstaller --noconfirm tools/world_video/world_studio.spec
+```
+
+验收代码在 `tools/world_video/acceptance.py`，带标注的 VOT 2016 视频可通过 `tools/world_video/fetch_vot.py` 按官方清单和校验值获取。运行目录需要独立会话文件。Windows 包内的 `验收报告.md` 记录测量口径、素材来源和剩余误差。模型、实拍示例、图标授权见 `lingshu/world_video/assets/NOTICE.txt`。

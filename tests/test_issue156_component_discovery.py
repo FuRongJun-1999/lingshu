@@ -132,10 +132,13 @@ STDLIB_ALLOWED = frozenset({
     "tempfile", "array", "xml",
     # 命令行 / 子进程
     "argparse", "subprocess",
+    # Optional video workbench, CSV export and platform-specific SQLite writer locks.
+    "csv", "statistics", "tkinter", "fcntl", "msvcrt",
 })
 # (b) 已知第三方依赖（pyproject extras 声明；显式列出 + 理由）
 THIRD_PARTY_ALLOWED = frozenset({
     "numpy",    # world/nn/gen extras
+    "cv2",      # video extra (opencv-python-headless)
     "PIL",      # nn/gen extras（Pillow）
     "scipy",    # activation 可选稀疏
     "torch",    # gen 可选
