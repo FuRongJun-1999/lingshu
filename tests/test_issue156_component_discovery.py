@@ -129,7 +129,7 @@ STDLIB_ALLOWED = frozenset({
     #   tempfile←world/anim.py 之外的 GIF 落盘、array←world/mesh3d.py 的深度缓冲、
     #   xml←world/mesh_svg.py 的 SVG 解析。皆标准库；守卫按设计判红「未知裸名」，
     #   此处**补分类而非放宽判据**。
-    "tempfile", "array", "xml",
+    "tempfile", "array", "xml", "statistics",
     # 命令行 / 子进程
     "argparse", "subprocess",
 })
