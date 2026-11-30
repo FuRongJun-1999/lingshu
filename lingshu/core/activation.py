@@ -986,18 +986,6 @@ class ActivationEngine:
         pruned = max(0, total_active_edges - visited)
         return out, visited, pruned
 
-    @staticmethod
-    def _has_activation_triggers(con) -> bool:
-        for master in ("sqlite_master", "sqlite_temp_master"):
-            try:
-                if con.execute(
-                    "SELECT 1 FROM %s WHERE type='trigger' AND tbl_name='activation_nodes' LIMIT 1"
-                    % master).fetchone() is not None:
-                    return True
-            except sqlite3.OperationalError:
-                pass
-        return False
-
     # ---------------- 种子生成(同步询问→投票) ----------------
     def _seed_by_text(self, query: str, top_k: int = 12,
                       _graph_ready: bool = False) -> List[Tuple[str, float]]:
@@ -1253,33 +1241,36 @@ class ActivationEngine:
 
         with self._transaction(_on_commit=_after_commit) as con:
             sig = self._graph_cache_sig
-            if sig is not None and sig[0] != "file-digest":
-                if not self._has_activation_triggers(con):
-                    if self._conn is not None and sig[0] == "conn":
-                        if self._conn_sig(con, allow_in_tx=True) == sig:
-                            state["track"] = True
-                            state["mode"] = "conn"
-                            state["dv"] = sig[2]
-                            state["sv"] = sig[3]
-                            state["tsv"] = sig[4]
-                    elif self._conn is None and sig[0] in ("file-rb", "file-wal"):
-                        if self._file_fast_sig(con) == sig:
-                            state["track"] = True
-                            state["mode"] = sig[0]
-                            state["dv"] = int(con.execute("PRAGMA data_version").fetchone()[0])
-                            state["sv"] = int(con.execute("PRAGMA schema_version").fetchone()[0])
-            con.execute("DELETE FROM activation_nodes WHERE workset=?", (workset,))
+            if sig is not None:
+                if self._conn is not None and sig[0] == "conn":
+                    if self._conn_sig(con, allow_in_tx=True) == sig:
+                        state.update(track=True, mode="conn", dv=sig[2], sv=sig[3], tsv=sig[4])
+                elif self._conn is None and sig[0] in ("file-rb", "file-wal"):
+                    if self._file_fast_sig(con) == sig:
+                        state.update(
+                            track=True, mode=sig[0],
+                            dv=int(con.execute("PRAGMA data_version").fetchone()[0]),
+                            sv=int(con.execute("PRAGMA schema_version").fetchone()[0]),
+                        )
+            before = con.total_changes
+            direct_changes = con.execute(
+                "DELETE FROM activation_nodes WHERE workset=?", (workset,)
+            ).rowcount
             ts = time.time()
             src_map = sources or {}
             hop_map = hops or {}
             if members:
-                con.executemany(
+                direct_changes += con.executemany(
                     "INSERT OR REPLACE INTO activation_nodes"
                     " (id, workset, node_id, activation, source, hop, ts, query)"
                     " VALUES (?,?,?,?,?,?,?,?)",
                     [("act_%s_%d" % (uuid.uuid4().hex[:8], int(ts * 1000)),
                       workset, nid, a, src_map.get(nid, "propagate"),
-                      hop_map.get(nid, 0), ts, query) for nid, a in members])
+                      hop_map.get(nid, 0), ts, query) for nid, a in members]).rowcount
+            # total_changes includes trigger and foreign-key writes; rowcount
+            # only counts these direct workset statements.
+            if con.total_changes - before != direct_changes:
+                state["track"] = False
 
     def _append_audit(self, audit: Dict):
         os.makedirs(os.path.dirname(self.audit_path) or ".", exist_ok=True)

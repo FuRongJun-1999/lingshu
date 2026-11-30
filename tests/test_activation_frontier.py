@@ -776,7 +776,8 @@ def test_standalone_wal_silent_auto_checkpoint_update_invalidates_cache(tmp_path
     assert eng.carry_vector("w") == {"a": 1.0, "b": 0.5}
 
 
-def test_trigger_on_activation_nodes_prevents_stale_self_write_tracking(tmp_path):
+@pytest.mark.parametrize("table", ["activation_nodes", "ACTIVATION_NODES"])
+def test_trigger_on_activation_nodes_prevents_stale_self_write_tracking(tmp_path, table):
     """If an AFTER INSERT trigger on activation_nodes mutates edges, cache MUST NOT go stale."""
     cs = json.dumps({"observation_position": "p", "observation_tool": "t",
                      "time_window": [10.0, 20.0], "existence_constraint": "c"})
@@ -787,8 +788,11 @@ def test_trigger_on_activation_nodes_prevents_stale_self_write_tracking(tmp_path
     )
     try:
         eng = ActivationEngine(conn=con, audit_path=str(tmp_path / "trig.jsonl"))
+        if table != "activation_nodes":
+            con.execute("ALTER TABLE activation_nodes RENAME TO legacy_workset")
+            con.execute(f"ALTER TABLE legacy_workset RENAME TO {table}")
         con.execute(
-            "CREATE TRIGGER mutate_edge AFTER INSERT ON activation_nodes "
+            f"CREATE TRIGGER mutate_edge AFTER INSERT ON {table} "
             "BEGIN UPDATE edges SET relation_type='causal' WHERE id='e1'; END"
         )
         con.commit()
