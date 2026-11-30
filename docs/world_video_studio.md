@@ -12,7 +12,7 @@ Windows x64 包解压后打开 `WorldStudio.exe`。同一目录的 `world-video.
 | 框选 | 首帧上手动框选一个目标 | ViTTrack 的目标框、外观得分及暂时丢失状态 |
 | 几何 | 单个红、绿或蓝色圆形、三角形、条纹 | 形状与颜色、坐标框；低信噪比或轮廓含混时可返回空观察 |
 
-点击开始分析并选择会话数据库。暂停会提交当前批次，重新打开同一会话即可继续。源文件移动后，可重新选择内容相同的视频。每段视频采用 SHA-256 标识。界面中的绿色框是本帧观测，黄色十字是下一帧预报。右栏显示上一次可验证预报的像素误差。误差半径来自近期观测残差，其覆盖率随场景变化。中间丢帧或目标消失时，未验证项保持空。
+点击开始分析并选择会话数据库。暂停会提交当前批次。重新打开会话时，请选择内容相同的源视频。工作台通过 SHA-256 校验视频内容。界面中的绿色框是本帧观测，黄色十字是下一帧预报。右栏显示上一次可验证预报的像素误差。误差半径来自近期观测残差，其覆盖率随场景变化。中间丢帧或目标消失时，未验证项保持空。
 
 工作台同时维护灵枢世界图、保持上次位置和速度外推三种预测。评分只使用后续帧真实出现的目标；证据不足时默认保持上次位置。每 48 帧重新建立一次局部世界图，历史观测逐帧保存在 SQLite 中。XY 为输入图像像素，视频没有提供深度或相机标定时不推断物理距离。
 
@@ -25,7 +25,7 @@ Windows x64 包解压后打开 `WorldStudio.exe`。同一目录的 `world-video.
 ```powershell
 .\world-video.exe analyze "input.mp4" "scene.sqlite"
 .\world-video.exe analyze "input.mp4" "target.sqlite" --mode target --roi 100 80 60 50 --limit 100
-.\world-video.exe resume "target.sqlite"
+.\world-video.exe resume "target.sqlite" --source "input.mp4"
 .\world-video.exe inspect "target.sqlite" --frame 75
 .\world-video.exe export "target.sqlite" "observations.csv"
 .\world-video.exe export "target.sqlite" "observations.jsonl"

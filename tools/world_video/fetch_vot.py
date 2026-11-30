@@ -13,17 +13,21 @@ import cv2
 import numpy as np
 
 BASE = "https://data.votchallenge.net/vot2016/main/description.json"
+INDEX_SHA256 = "f98c70453f93a93e1defd59458348771ac5dd1039d355e2ab8d444116eecb96b"
 
 
-def fetch(url, path, checksum=None):
-    if not path.exists():
-        with urllib.request.urlopen(url, timeout=90) as res:
-            binary = res.read()
-        if checksum and hashlib.sha1(binary).hexdigest() != checksum:
-            raise ValueError("Archive checksum mismatch")
-        path.write_bytes(binary)
-    if checksum and hashlib.sha1(path.read_bytes()).hexdigest() != checksum:
-        raise ValueError("Cached archive checksum mismatch")
+def fetch(url, path, checksum, *, algorithm="sha1"):
+    if path.exists():
+        binary = path.read_bytes()
+        if hashlib.new(algorithm, binary).hexdigest() != checksum:
+            raise ValueError(f"Cached checksum mismatch: {path.name}")
+        return binary
+    with urllib.request.urlopen(url, timeout=90) as res:
+        binary = res.read()
+    if hashlib.new(algorithm, binary).hexdigest() != checksum:
+        raise ValueError(f"Download checksum mismatch: {path.name}")
+    path.write_bytes(binary)
+    return binary
 
 
 def main():
@@ -32,10 +36,9 @@ def main():
     p.add_argument("names", nargs="+")
     args = p.parse_args()
     args.folder.mkdir(parents=True, exist_ok=True)
-    index = args.folder / "vot2016.json"
-    fetch(BASE, index)
+    index = fetch(BASE, args.folder / "vot2016.json", INDEX_SHA256, algorithm="sha256")
     rows = {
-        r["name"]: r for r in json.loads(index.read_text(encoding="utf-8"))["sequences"]
+        r["name"]: r for r in json.loads(index)["sequences"]
     }
     for name in args.names:
         seq = rows[name]

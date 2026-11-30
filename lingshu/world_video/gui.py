@@ -313,12 +313,10 @@ class Studio:
             return
         try:
             info = session_info(path)
-            source = Path(info["source"])
-            if not source.is_file():
-                replacement = filedialog.askopenfilename(title="选取会话对应的源视频")
-                if not replacement:
-                    return
-                source = Path(replacement)
+            selected = filedialog.askopenfilename(title="选取会话对应的源视频")
+            if not selected:
+                return
+            source = Path(selected)
             from .session import file_hash
 
             if file_hash(source) != info["sha256"]:

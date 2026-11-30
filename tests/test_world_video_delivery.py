@@ -1,10 +1,15 @@
 """Public entry point and durability regressions for the optional video workbench."""
 
 import csv
+import hashlib
 import json
+import runpy
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -119,6 +124,64 @@ def test_world_not_scored_when_invisible():
     assert not gap["objects"] and gap["unseen"]
     row = world.step(9, 0.9, object_at(30))
     assert row["objects"][0]["verified"] is None
+
+
+def test_resume_requires_explicit_source(tmp_path, monkeypatch):
+    from lingshu.world_video.__main__ import main
+
+    db = tmp_path / "session.sqlite"
+    selected = tmp_path / "selected.avi"
+    calls = []
+    monkeypatch.setattr(session, "session_info", lambda _: dict(mode="shapes", roi=None))
+    monkeypatch.setattr(session, "analyze", lambda *args: calls.append(args))
+
+    with pytest.raises(SystemExit) as exc:
+        main(["resume", str(db)])
+    assert exc.value.code == 2
+    assert main(["resume", str(db), "--source", str(selected)]) == 0
+    assert calls == [(selected, db, "shapes", None)]
+
+
+def test_desktop_requests_source_before_opening_session(monkeypatch):
+    from lingshu.world_video import gui
+
+    prompts = iter(["session.sqlite", ""])
+    monkeypatch.setattr(gui, "session_info", lambda _: {})
+    monkeypatch.setattr(gui, "filedialog", SimpleNamespace(askopenfilename=lambda **_: next(prompts)))
+    gui.Studio.open_db(SimpleNamespace(busy=False, session_errors=(ValueError,)))
+
+
+def test_csv_export_keeps_session_text_literal(tmp_path):
+    db = tmp_path / "session.sqlite"
+    dest = tmp_path / "export.csv"
+    obj = dict(id="T00001", label="+label", box=[-2, 0, 3, 4], score=0.8,
+               next_xy=[2, 3], radius_px=1, mode="shapes", verified=None)
+    frame = dict(n=0, time=0, objects=[obj], unseen=["\ttrack"])
+    with closing(session.connect(db)) as con, con:
+        con.execute("INSERT INTO session VALUES (1, ?, 0, '{}', 1)",
+                    (session.encode({"source": str(tmp_path / "video.avi")}),))
+        con.execute("INSERT INTO frames VALUES (0, ?)", (session.encode(frame),))
+
+    session.export(db, dest)
+    with dest.open(encoding="utf-8-sig", newline="") as output:
+        observed, unseen = csv.DictReader(output)
+    assert observed["id"] == "T00001"
+    assert observed["label"] == "'+label"
+    assert observed["x"] == "-2"
+    assert unseen["id"] == "'\ttrack"
+
+
+def test_vot_index_cache_requires_matching_digest(tmp_path, video_backend):
+    script = Path(__file__).resolve().parents[1] / "tools/world_video/fetch_vot.py"
+    fetch = runpy.run_path(str(script))["fetch"]
+    cache = tmp_path / "index.json"
+    data = b'{"sequences": []}'
+    expected = hashlib.sha256(data).hexdigest()
+    cache.write_bytes(data)
+    assert fetch(None, cache, expected, algorithm="sha256") == data
+    cache.write_bytes(b"{}")
+    with pytest.raises(ValueError, match="Cached checksum mismatch"):
+        fetch(None, cache, expected, algorithm="sha256")
 
 
 def test_strong_noise_discriminates_signal_and_abstains():

@@ -20,7 +20,7 @@ def main(argv=None):
     run.add_argument("--limit", type=int, help="处理指定帧数后暂停")
     resume = sub.add_parser("resume", help="从已提交帧继续")
     resume.add_argument("session", type=Path)
-    resume.add_argument("--source", type=Path, help="已移动的同一视频")
+    resume.add_argument("--source", type=Path, required=True, help="与会话对应的源视频")
     see = sub.add_parser("inspect", help="读取会话或指定帧")
     see.add_argument("session", type=Path)
     see.add_argument("--frame", type=int)
@@ -53,7 +53,7 @@ def main(argv=None):
         elif args.command == "resume":
             meta = session_info(args.session)
             result = analyze(
-                args.source or meta["source"], args.session, meta["mode"], meta["roi"]
+                args.source, args.session, meta["mode"], meta["roi"]
             )
         elif args.command == "inspect":
             if args.summary:

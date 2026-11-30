@@ -304,12 +304,23 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
         return session_info(db)
 
 
+def _csv_cell(value):
+    """Keep session text literal when a spreadsheet opens the export."""
+    if isinstance(value, str) and (
+        value.startswith(("\t", "\r", "\n"))
+        or value.lstrip().startswith(("=", "+", "-", "@", "＝", "＋", "－", "＠"))
+    ):
+        return "'" + value
+    return value
+
+
 def export(db, destination):
     db, destination = Path(db).resolve(), Path(destination).resolve()
     if db == destination or destination.suffix.lower() not in (".jsonl", ".csv"):
         raise ValueError("导出文件应为新的 CSV 或 JSONL 路径")
     info = session_info(db)
-    if Path(info["source"]).resolve() == destination:
+    # The stored path is provenance from the input database. Never resolve it.
+    if Path(info["source"]) == destination:
         raise ValueError("导出路径与输入视频相同")
     destination.parent.mkdir(parents=True, exist_ok=True)
     fd, name = tempfile.mkstemp(dir=destination.parent, prefix=".video-export-")
@@ -386,22 +397,20 @@ def export(db, destination):
                 f = json.loads(line)
                 prefix = [f["n"], f["time"]]
                 for o in f["objects"]:
-                    csvout.writerow(
-                        prefix
-                        + [
-                            "observed",
-                            o["id"],
-                            o["label"],
-                            *o["box"],
-                            o["score"],
-                            *o["next_xy"],
-                            o["radius_px"],
-                            o["mode"],
-                            (o["verified"] or {}).get("error_px"),
-                        ]
-                    )
+                    cells = prefix + [
+                        "observed",
+                        o["id"],
+                        o["label"],
+                        *o["box"],
+                        o["score"],
+                        *o["next_xy"],
+                        o["radius_px"],
+                        o["mode"],
+                        (o["verified"] or {}).get("error_px"),
+                    ]
+                    csvout.writerow(map(_csv_cell, cells))
                 for eid in f["unseen"]:
-                    csvout.writerow(prefix + ["unseen", eid])
+                    csvout.writerow(map(_csv_cell, prefix + ["unseen", eid]))
                 if not f["objects"] and not f["unseen"]:
                     csvout.writerow(prefix + ["empty"])
         os.replace(name, destination)
