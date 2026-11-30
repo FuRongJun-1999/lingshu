@@ -40,11 +40,13 @@ F08 · 可选预测行动（configure_action / clear_action · 默认关闭）�
 纯标准库 · 零外部依赖（D-005）
 """
 from __future__ import annotations
+import logging
 
 import math
 import warnings
 from typing import Dict, List, Optional, Tuple
 from .time_core import cred_blend
+_log = logging.getLogger(__name__)
 
 # 3D 场景模拟器实现已迁移至 AEIS——大脑保留接口，缺失时 SceneSimulator=None
 # （F08 起把原先重复两次的同一条导入回退合并为一处：静默宽 except 计数
@@ -55,6 +57,7 @@ try:
     from .scene_simulator import SceneSimulator, ACTION_DELTAS, ACTION_NAMES
 except Exception:
     SceneSimulator = None
+    _log.debug("seven_layer_loop: scene_simulator 导入失败，按无模拟器降级", exc_info=True)
     ACTION_DELTAS: Dict[str, Tuple[float, float]] = {}
     ACTION_NAMES: Tuple[str, ...] = ()
 
@@ -152,7 +155,11 @@ class ActionDecision:
         dx, dz = ACTION_DELTAS[action]
         nx = max(0.5, min(size - 0.5, pos[0] + dx * step_size))
         nz = max(0.5, min(size - 0.5, pos[2] + dz * step_size))
-        return [round(nx, 2), round(pos[1], 2), round(nz, 2)]
+        # #2129：y **直通**（不取整）——执行侧 _apply_command 的 y 就是直通口径，
+        # 且本动作模型里 y 是不变量（ACTION_DELTAS 只动 x/z），取整不减信息、只
+        # 制造校验噪声：受控体 y 带小数时 self_error 每 tick 影影非零（实测恰等于
+        # |y − round(y,2)|），「逐位一致」契约被预测侧单方面打破。
+        return [round(nx, 2), pos[1], round(nz, 2)]
 
     def forecast_target(self, explorer, predictions: Optional[Dict] = None
                         ) -> Optional[Dict]:
@@ -722,9 +729,21 @@ class SevenLayerLoop:
             total += 1
             details.append({"entity": eid, "mode": p["mode"], "hit": hit,
                             "distance": round(dist, 4)})
-        rate = round(hits / total, 4) if total else None
-        return {"hits": hits, "total": total, "hit_rate": rate,
-                "bound_coverage": rate,
+        # #2167：hit_rate 与 bound_coverage 修前赋成同一个 rate（而 hits 的
+        # 判据是**区间边界** dist < p["bound"]、point_hits 的判据是点半径
+        # dist < hit_threshold）⇒ 两个字段永远同值、各自失去判别力。现分别
+        # 计数：hit_rate 归点命中（与姊妹模块 world_learner 同口径）、
+        # bound_coverage 归边界覆盖。
+        rate = round(point_hits / total, 4) if total else None
+        coverage = round(hits / total, 4) if total else None
+        # #2542：#2167 只把 `hit_rate` 归到点命中，**没改 `hits`**（仍是边界
+        # 覆盖 `dist < bound`）——于是同一 dict 里 `hits/total` 与 `hit_rate`
+        # 是两套口径（实测 hits=1/total=1 而 hit_rate=0.0），而 `_overall_hit_rate`
+        # 又按 `hits` 池化 ⇒ `verify_state()["hit_rate"]=1.0` 与
+        # `hit_history=[0.0]` 自相矛盾。补 `point_hits` 显式区分，并让池化走点口径。
+        return {"hits": hits, "total": total, "point_hits": point_hits,
+                "hit_rate": rate,
+                "bound_coverage": coverage,
                 "point_hit_rate": round(point_hits / total, 4) if total else None,
                 "mean_distance": round(sum(distances) / total, 4) if total else None,
                 "mean_bound": round(sum(bounds) / total, 4) if total else None,
@@ -859,8 +878,12 @@ class SevenLayerLoop:
 
     def _overall_hit_rate(self) -> Optional[float]:
         total = sum(rec["L5_verification"]["total"] for rec in self.audit)
-        hits = sum(rec["L5_verification"]["hits"] for rec in self.audit)
-        return round(hits / total, 4) if total else None
+        # #2542：池化必须与 `hit_rate`（点命中）同口径——此前按 `hits`
+        # （边界覆盖）池化 ⇒ `overall_hit_rate=1.0` 而 `hit_history=[0.0]`。
+        # 旧 audit 记录无 `point_hits` 键时回落到 `hits`（兼容历史）。
+        pts = sum(rec["L5_verification"].get(
+            "point_hits", rec["L5_verification"]["hits"]) for rec in self.audit)
+        return round(pts / total, 4) if total else None
 
     # ---- 闭环报告与审计 ----
 

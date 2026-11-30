@@ -72,8 +72,8 @@
 `lingshu/core/core.py` 一个文件**，`longterm_gate.py` 不在其扫描面内 ⇒ 本件不扩该
 扫描面（扩面会让全包 20 个未挂装饰器的方法当场转红，属另一笔）。`promote_from_context`
 的同类读改写**不在本件范围**。`_known_snapshot` 的删除误判（#462）已由后续修复
-处理（见 G3 反转）；剩余未覆盖面＝「同 rowid 原地 UPDATE ∧ 同期追加节点」的混合
-形态（旧缓存未存逐行摘要，检测它属另一次改动面，见该函数 docstring 的已知残留）。
+处理（见 G3 反转）。同 rowid 原地更新后再追加节点的混合形态另由
+`tests/test_longterm_gate_mixed_in_place_update.py` 守卫覆盖，确认旧行摘要变化会触发完整重建。
 
 运行（仓根）：python -X utf8 -m pytest tests/test_issue770_snapshot_atomicity_and_signature_guard.py -q --no-header
 """
@@ -466,11 +466,13 @@ def test_g9_transaction_boundary_not_leaked(tmp_path):
         assert r.get("node_id"), r
         assert not _in_transaction(e.store), (
             "write_snapshot 返回后连接仍在事务中 ⇒ 写锁泄漏给后续语句")
-        # 情境层且无 hint ⇒ 不落库腿同样不得留事务
+        # 情境层且无 hint ⇒ B-12 裁决后**落库**（丢弃不可逆）——落库腿同样
+        # 不得留事务（#114 裁决联动更新：旧「status=discarded」断言随裁决反转）。
         r2 = g.write_snapshot("事务边界探针：情境层不落库腿", source="probe")
-        assert r2.get("status") == "discarded", r2
+        assert r2.get("status") != "discarded", r2
+        assert r2.get("node_id"), r2
         assert not _in_transaction(e.store), (
-            "discarded 腿返回后连接仍在事务中（写锁泄漏）")
+            "情境层落库腿返回后连接仍在事务中（写锁泄漏）")
     finally:
         e.close()
 
@@ -488,10 +490,15 @@ def test_g10_return_shape_unchanged():
         assert r["write_failed"] is False and r["write_error"] is None, r
         assert set(r["features"]) == {"novelty", "trust", "d2", "t2", "mention"}, r
         assert r["layer"] in ("knowledge", "long_term", "context"), r
-        # 情境层且无 hint ⇒ 不落库（#214/#224 既有腿）
+        # 情境层且无 hint ⇒ B-12 裁决后落库（丢弃不可逆 ⇒ 以 context 层身份
+        # 走 add_context 既有腿；#114 裁决联动更新：旧「status=discarded」
+        # 断言随裁决反转——返回形态含 node_id 且 write_failed=False）。
+        # layer 不硬钉 context——B-10 重归一后同内容 imp 上移过 0.40 知识层
+        # 阈值是合法涟漪；只钉「落库成功＋键集完整＋非丢弃」。
         r2 = g.write_snapshot("正对照探针：情境层不落库腿内容")
-        assert r2.get("status") == "discarded", r2
-        assert r2.get("layer") == "context", r2
+        assert r2.get("status") != "discarded", r2
+        assert r2.get("layer") in ("knowledge", "long_term", "context"), r2
+        assert r2.get("node_id"), r2
         assert r2.get("write_failed") is False and r2.get("write_error") is None, r2
         # 层级/重要度提升失败仍可观测（#292 腿：键在且取值与成功路径不同）
         assert LongTermMemoryGate is not None

@@ -40,6 +40,7 @@ F06 关系判定(recipe role → detection 一对一绑定):
 """
 from __future__ import annotations
 import json
+import math
 import os
 from typing import Dict, List, Optional, Tuple
 
@@ -167,13 +168,19 @@ def extract_relations(detections: List[Dict]) -> List[Dict]:
     for i in range(len(detections)):
         for j in range(i + 1, len(detections)):
             a, b = detections[i], detections[j]
-            qa, qax = divmod(int(a["pos"][1:]), 3)
-            qb, qbx = divmod(int(b["pos"][1:]), 3)
-            rel = {"from": a["pos"], "to": b["pos"],
-                   "type_a": a["obj"].split("|")[0],
-                   "type_b": b["obj"].split("|")[0],
-                   "color_a": a["obj"].split("|")[1],
-                   "color_b": b["obj"].split("|")[1]}
+            axes_a = _det_axes(a)
+            axes_b = _det_axes(b)
+            if axes_a is None or axes_b is None:
+                continue
+            qa, qax = axes_a
+            qb, qbx = axes_b
+            a_obj = str(a.get("obj", "")).split("|")
+            b_obj = str(b.get("obj", "")).split("|")
+            rel = {"from": a.get("pos"), "to": b.get("pos"),
+                   "type_a": a_obj[0],
+                   "type_b": b_obj[0],
+                   "color_a": a_obj[1] if len(a_obj) > 1 else "",
+                   "color_b": b_obj[1] if len(b_obj) > 1 else ""}
             # 空间关系
             if qa < qb:
                 rel["spatial"] = "above"
@@ -202,11 +209,31 @@ def _det_axes(det: Dict) -> Optional[Tuple[int, int]]:
 
 # ==================== 查询式识别 ====================
 
+def _validate_threshold(name: str, val: float) -> float:
+    """校验四态阈值：非 bool、有限实数且落在 [0, 1]（#196 census）。"""
+    if isinstance(val, (bool, np.bool_)) or not isinstance(val, (int, float, np.number)):
+        raise ValueError("query_match: %s 必须是数值，收到 %r" % (name, val))
+    try:
+        f = float(val)
+    except OverflowError as exc:
+        raise ValueError("query_match: %s 必须落在 [0, 1]，收到 %r" % (name, val)) from exc
+    if not math.isfinite(f) or not (0.0 <= f <= 1.0):
+        raise ValueError("query_match: %s 必须落在 [0, 1]，收到 %r" % (name, val))
+    return f
+
+
 def query_match(detections: List[Dict], lib: ConnectionLibrary,
                 th_accept: float = 0.6, th_defer: float = 0.3
                 ) -> List[Dict]:
     """查询式识别:新图关系 → 连接库匹配 → 条件判断(四态)。
     零梯度,纯比对——毫秒级。"""
+    th_accept = _validate_threshold("th_accept", th_accept)
+    th_defer = _validate_threshold("th_defer", th_defer)
+    if th_defer > th_accept:
+        raise ValueError(
+            "query_match: 要求 th_defer <= th_accept，收到 th_defer=%r, th_accept=%r"
+            % (th_defer, th_accept)
+        )
     if not detections:
         return [{"verdict": "BLINDSPOT", "note": "无检出"}]
     # dsh-bounty #1800①：知识侧的对称退化——空连接库（`ConnectionLibrary()`
@@ -262,12 +289,14 @@ def query_match(detections: List[Dict], lib: ConnectionLibrary,
 
 def _conn_matches(conn: Dict, det: Dict) -> bool:
     """单条 conn 与单个检测是否匹配（类型/方位/颜色判据）。"""
-    det_obj = det["obj"].split("|")
-    det_shape, det_color, det_pos = det_obj[0], det_obj[1], det["pos"]
+    det_obj = str(det.get("obj", "")).split("|")
+    det_shape = det_obj[0]
+    det_color = det_obj[1] if len(det_obj) > 1 else ""
+    det_pos = det.get("pos")
     if det_shape != conn["type"]:
         return False
     zone = conn.get("zone", "*")
-    if zone != "*" and det_pos not in _ZONES.get(zone, set()):
+    if zone != "*" and (det_pos is None or det_pos not in _ZONES.get(zone, set())):
         return False
     color = conn.get("color", "*")
     if color != "*" and det_color != color:

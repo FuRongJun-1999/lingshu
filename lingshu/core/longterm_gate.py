@@ -24,6 +24,9 @@ import time
 _log = logging.getLogger(__name__)
 
 
+import math
+
+
 class LongTermMemoryGate:
     """长期记忆写入决策器（挂载于引擎，纯标准库）。"""
 
@@ -48,6 +51,8 @@ class LongTermMemoryGate:
         # 全库核心词表缓存（lingshu #389）：按 (节点数, max rowid) 签名失效。
         self._known_cache = None
         self._known_sig = None
+        # 追加增量判定：旧 rowid 的正文摘要；用于识别「原地改写 + 同期追加」。
+        self._known_row_digests = None
         # #770②：正文总长另存一份——签名第三项已改为**内容指纹**，而增量分支的
         # 第三条门槛仍是「正文总长增加」（口径同改前的 `SUM(LENGTH(content))`，
         # 只对 str 正文计数），故长度单独保留。
@@ -214,9 +219,9 @@ class LongTermMemoryGate:
         """按库签名缓存全库核心词表，返回 (union, counts, per_node, sig)。
 
         签名 = (节点数, max(rowid), 正文内容指纹)。签名未变 → 直接复用；
-        **仅追加**（旧行逐行摘要逐位不变、且新增行 rowid 全大于旧 max）→ 只切
-        新增行并增量并入（#389 的实际工作负载是「每条外部输入都写一个节点」，
-        全量重建会让缓存形同虚设）；其余情形（删除/改写/清空）→ 全量重建。
+        **仅追加**（旧 rowid 的摘要逐位不变、新增行 rowid 全大于旧 max，且计数/旧 id
+        证明成立）→ 只切新增行并增量并入（#389 的实际工作负载是「每条外部输入都写
+        一个节点」，全量重建会让缓存形同虚设）；其余情形（删除/改写/清空）→ 全量重建。
 
         #770②：签名第三项由 `SUM(LENGTH(content))` 改为**正文内容指纹**
         （逐行 `(rowid, 摘要)` 折叠成 8 字节整数）——长度对**等长原地改写**不
@@ -225,23 +230,19 @@ class LongTermMemoryGate:
         `(int, int, int)` 三元组（调用方与既有测试按三元组解包，形制不变）。
         #770② 把「签名相等」的有效性判据换成了内容指纹；增量分支的三条「更多」
         门槛（节点数增 ∧ max(rowid) 增 ∧ 正文总长增，总长另存于
-        `_known_total_len`）逐字保留。
+        `_known_total_len`）逐字保留。另比对缓存的旧 rowid 摘要；有任一变化即完整重建，
+        不会在旧行原地改写后又追加节点时复用陈旧 gram。
 
         #462（增量分支补「无删除」证明）：三条门槛只证明总量变大，**不证明没有
         删除**——删 1 增 2 时三项全增，旧实现直接增量并入，被删节点的 core grams
         永远留在参考集 ⇒ 被遗忘内容再出现时 `_novelty` 算 1.0→0.0、`evaluate`
-        从 knowledge 掉到 context。现要求两道证明同时成立才增量：
+        从 knowledge 掉到 context。现要求三道证明同时成立才增量：
           ① 计数平衡：`old_cnt + len(rowid > old_max 的行) == 现节点数`。同 id
              覆盖写（INSERT OR REPLACE 换 rowid）也会使该式不成立 ⇒ 全量重建；
           ② 旧 id 一个不少：`per_node` 的键集合 ⊆ 本次扫描的存活 id 集合。删除
              最大 rowid 的行后 SQLite 会复用该 rowid，①可被误判通过，②兜住。
+          ③ 旧 rowid 的摘要逐位不变。原地改写虽保留 rowid，但摘要变化会阻止增量复用。
         任一不成立 ⇒ 落到下方全量重建（缓存被整条替换，不留陈旧 gram）。
-
-        已知残留（如实标注 · 未覆盖面）：**等长/变长的原地新增式改写 ∧ 同期追加
-        节点**（`UPDATE nodes SET content=...` 保持同 rowid，同时插入新行把三项
-        门槛抬高）——①计数平衡与②id 存在性都成立，仍会走增量、复用被改写行的
-        陈旧 gram。检测它需要逐行比对旧行摘要（旧缓存未存每行摘要），属另一次
-        改动面；本件不夹带。
         代价（如实标注）：判缓存有效性需逐行读 `rowid, id, content`（游标**惰性
         迭代**，不 fetchall）并逐行取摘要 —— 相比旧实现的一条聚合 SQL，每次
         调用多一趟 O(全库正文) 顺序读 + 摘要；省下的是 `_core_grams` 的正则切分
@@ -256,6 +257,7 @@ class LongTermMemoryGate:
         # #462：同趟顺带收集存活 id 集合——增量分支用它证明「旧节点一个没少」
         # （见下方 ②）。不额外扫表，不改变签名口径。
         live_ids = set()
+        row_digests = {}
         for rid, nid, content in self.engine.store.conn.execute(
                 "SELECT rowid, id, content FROM nodes ORDER BY rowid"):
             rid = int(rid)
@@ -263,7 +265,9 @@ class LongTermMemoryGate:
             max_rid = rid
             live_ids.add(str(nid))
             total_len += len(content) if isinstance(content, str) else 0
-            h.update(b"%d:%d;" % (rid, self._row_digest(content)))
+            digest = self._row_digest(content)
+            row_digests[rid] = digest
+            h.update(b"%d:%d;" % (rid, digest))
         sig = (cnt, max_rid, int.from_bytes(h.digest(), "big"))
         cache = self._known_cache
         if cache is not None and self._known_sig == sig:
@@ -274,18 +278,26 @@ class LongTermMemoryGate:
             old_cnt, old_max = self._known_sig[0], self._known_sig[1]
             old_len = self._known_total_len
             if sig[0] > old_cnt and sig[1] > old_max and total_len > old_len:
+                old_row_digests = self._known_row_digests or {}
+                unchanged_old_rows = all(
+                    row_digests.get(rid) == digest
+                    for rid, digest in old_row_digests.items()
+                )
                 rows = self.engine.store.conn.execute(
                     "SELECT id, content FROM nodes WHERE rowid > ?", (old_max,)
                 ).fetchall()
                 # #462：三项「更多」只证明总量变大，**不证明没有删除**——删 1 增 ≥2
                 # 时节点数照样增加，被删节点不在 `rowid > old_max` 的新行里，增量
                 # 并入会把它的核心词永久留在参考集（新奇度算 0，写入层级掉档）。
-                # 两道证明都通过才允许增量：
+                # 三道证明都通过才允许增量：
                 #   ① 计数平衡：旧节点数 + 新增行数 == 现节点数。同 id 覆盖写
                 #      （INSERT OR REPLACE 换 rowid）会使该式不成立 ⇒ 全量重建；
                 #   ② 旧 id 一个不少：`per_node` 的键集合 ⊆ 现存 id。删除最大
                 #      rowid 的行后，SQLite 会复用该 rowid，①会误判通过，②兜住。
-                if (old_cnt + len(rows) == sig[0]
+                #   ③ 每个旧 rowid 的摘要逐位不变；否则「原地改写 + 同期追加」会把
+                #      改写前的 gram 留在缓存、漏掉改写后的 gram（#770 残留形态）。
+                if (unchanged_old_rows
+                        and old_cnt + len(rows) == sig[0]
                         and set(cache["per_node"]) <= live_ids):
                     union, counts, per_node = (cache["union"], cache["counts"],
                                                cache["per_node"])
@@ -297,6 +309,7 @@ class LongTermMemoryGate:
                             counts[g] = counts.get(g, 0) + 1
                     self._known_sig = sig
                     self._known_total_len = total_len
+                    self._known_row_digests = row_digests
                     return union, counts, per_node, sig
         rows = self.engine.store.conn.execute(
             "SELECT id, content FROM nodes").fetchall()
@@ -310,6 +323,7 @@ class LongTermMemoryGate:
         self._known_cache = {"union": union, "counts": counts, "per_node": per_node}
         self._known_sig = sig
         self._known_total_len = total_len
+        self._known_row_digests = row_digests
         return union, counts, per_node, sig
 
     @staticmethod
@@ -409,9 +423,11 @@ class LongTermMemoryGate:
                 if seen is not None and toks not in seen:
                     return 1.0
             except Exception:
+                _log.debug("longterm_gate: 模板判据失败，退回 bigram ratio 主判据", exc_info=True)
                 pass                      # 模板判据失败不得影响主判据
             return ratio
         except Exception:
+            _log.debug("longterm_gate: novelty 参照读取失败，按 0.5 中性继续", exc_info=True)
             pass
         return 0.5  # 无参照：中性
 
@@ -439,15 +455,32 @@ class LongTermMemoryGate:
         """
         if novelty is None:
             novelty = self._novelty(content, existing_id)
+        # #2379：调用方直传的 novelty 此前零校验——NaN 经 min(1.0, nan)=1.0
+        # 的语义陷阱被译成 imp=1.0 长期层满分（与 #2124/#457/#402 的「非有限
+        # 不得给出对己有利结论」相反），features.novelty=nan 还使返回体严格
+        # JSON 不可序列化；5.0/-1.0/inf 同样直通。内部自算路径 _novelty 有
+        # [0,1] 钳制（:403-404），调用方路径对齐同款值域（fail-closed）。
+        if isinstance(novelty, bool) or not isinstance(novelty, (int, float)):
+            raise ValueError("novelty 必须是数值，收到 %r" % (novelty,))
+        if not math.isfinite(novelty) or not (0.0 <= novelty <= 1.0):
+            raise ValueError("novelty 必须落在 [0,1]，收到 %r" % (novelty,))
         trust = self._trust()
         d2 = self._d_second()
         t2 = self._trust_second()
         n = self._mention(existing_id)
         w = self.weights
-        imp = (w["novelty"] * novelty + w["trust"] * trust
+        raw = (w["novelty"] * novelty + w["trust"] * trust
                + w["d2"] * d2 + w["t2"] * t2
                + w["mention"] * min(1.0, 0.15 * (n + 1) / (n + 2)))  # log 平滑近似
-        imp = max(0.0, min(1.0, imp))
+        # B-10（lingshu #114 待裁清单）：权重按各自分量上确界重归一（不改阈值）。
+        # 分量上确界：novelty/trust/mention ∈ [0,1] ⇒ 1.0；d2/t2 钳制 ⇒ 0.5。
+        # 旧实现合计上确界 = 0.85 < 1.0 ⇒ 满特征也只有 0.85，与 0.5 中性信任
+        # 组合后结构性压低长期层可达性（#114 主诉）。重归一后任意权重下
+        # imp ∈ [0,1] 且上确界恢复 1.0；自定义 weights 同步自适应。
+        sup = (w["novelty"] * 1.0 + w["trust"] * 1.0
+               + w["d2"] * 0.5 + w["t2"] * 0.5
+               + w["mention"] * 1.0)
+        imp = max(0.0, min(1.0, raw / sup if sup > 0 else 0.0))
         if imp >= self.LONG_TERM_THRESHOLD:
             layer = "long_term"
         elif imp >= self.KNOWLEDGE_THRESHOLD:
@@ -541,7 +574,7 @@ class LongTermMemoryGate:
             result = self._snapshot_write(content, source, tags, entities,
                                           importance_hint, probe)
         if result.pop("_need_links", False):
-            # 事务外建边（见边界④）；失败与改前同值（`links=0`），不抛出。
+            # 事务外建边（见边界④）；返回实际新建数，部分失败保留已建数，不抛出。
             result["links"] = self._snapshot_link(result.get("node_id"), content)
         divergent_id = result.pop("_divergent_id", None)
         if divergent_id:
@@ -587,6 +620,7 @@ class LongTermMemoryGate:
                     else:
                         existing_id = cand.id
         except Exception:
+            _log.debug("longterm_gate: 相似节点预判失败，按无既有继续", exc_info=True)
             pass
         return {"existing_id": existing_id, "divergent_id": divergent_id,
                 "ev": self.evaluate(content, source, tags, existing_id)}
@@ -618,22 +652,27 @@ class LongTermMemoryGate:
         return row[0] if row else None
 
     def _snapshot_link(self, node_id, content: str) -> int:
-        """长期层关联边（事务外调用）：与最相似知识节点建 similar 边，返回建边数。
+        """长期层关联边（事务外调用）：与最相似知识节点建 similar 边，返回新建边数。
 
         改前该段内联在 `write_snapshot` 里；#770 把它移出写事务（见 `write_snapshot`
-        边界④）。异常语义与改前同值：整体失败 ⇒ `0`，不抛出。
+        边界④）。只统计本次实际插入的新边；去重命中不是新建。发生部分失败时保留
+        已成功插入的数量，不抛出。
         """
+        created = 0
         try:
             from .core import EdgeType
             links = self.engine.store.search_content(content, limit=3)
             for other, sim in links:
                 if other.id != node_id and sim >= 0.25:
-                    self.engine.add_edge(node_id, other.id,
-                                         relation_type=EdgeType.SIMILAR,
-                                         source_evidence="inferred")
-            return len([x for x in links if x[0].id != node_id])
+                    edge = self.engine.add_edge(
+                        node_id, other.id, relation_type=EdgeType.SIMILAR,
+                        source_evidence="inferred")
+                    if not getattr(edge, "merged", False):
+                        created += 1
         except Exception:
-            return 0
+            _log.debug("longterm_gate: 相似边推断部分失败，保留已建 %d 条继续",
+                        created, exc_info=True)
+        return created
 
     def _snapshot_write(self, content: str, source: str, tags: list,
                         entities: list, importance_hint: float,
@@ -681,13 +720,10 @@ class LongTermMemoryGate:
         else:
             decided = "context"
 
-        # 情境层（<0.4）且无显式提示：快照不落库（返回评估，防低价值快照污染）。
-        if decided == "context" and importance_hint is None:
-            return {"status": "discarded", "importance": round(imp, 3),
-                    "layer": "context", "features": ev["features"],
-                    "decision": ev["decision"],
-                    "write_failed": False, "write_error": None}
-
+        # B-12（lingshu #114 待裁清单）：情境层快照**落库**（旧实现直接丢弃
+        # ——丢弃不可逆，情境层记忆在睡眠巩固时无法再评估提升）。快照以
+        # context 层身份走下方 add_context 既有腿落库，返回 node_id。
+        # 「防低价值快照污染」由既有 decay/回收机制承担，不在入口丢弃。
         node_id = None
         if existing_id:
             node = engine.store.get_node(existing_id)
@@ -764,6 +800,7 @@ class LongTermMemoryGate:
                 engine.protect_node(node_id, f"LongTermMemoryGate:{source}")
                 result["protected"] = True
             except Exception:
+                _log.warning("longterm_gate: protect_node 失败（node=%s source=%s），protected=False", node_id, source, exc_info=True)
                 result["protected"] = False
             # #770：关联边（与最相似知识节点建 similar 边）移到**事务提交之后**
             # ——该段调 `search_content`，其命中计数腿自开独立连接写回，留在本事务
@@ -795,6 +832,7 @@ class LongTermMemoryGate:
         try:
             novelty = self._novelty(content)
         except Exception:
+            _log.debug("longterm_gate: novelty 计算失败，按 0.5 中性继续", exc_info=True)
             novelty = 0.5
         if novelty < self.NOVEL_TRIGGER:
             # #292：`degraded` 键**恒在场**（本路径无降级面 ⇒ `[]`），使 docstring
@@ -885,19 +923,23 @@ class LongTermMemoryGate:
         try:
             from .core import MemoryLayer, _finite_clamp
             nodes = engine.store.get_layer_nodes(MemoryLayer.CONTEXT)
-            # dsh-bounty #1794（#665 纪律漏网点）：旧实现循环体内裸
-            # `engine.store.conn.commit()`——它不是 `@_transactional` 方法、体内
-            # 无 `_tx` 包装，`_commit_locked()` 在调用方外层事务（depth==1）内
-            # 仍会真提交 ⇒ 调用方「先 promote 再失败回滚」时提升被固化成
-            # 「回滚了但已生效」（假原子性）。修法对齐 `write_snapshot`：整段
-            # 写入包进 `with store._tx():`——独立调用时 depth==1 真提交（行为
-            # 不变）；被外层事务调进来时 depth==2 走 SAVEPOINT，提交权归外层。
-            with engine.store._tx():
-              for node in nodes:
+            # dsh-bounty #1794（#665 纪律漏网点）：逐候选使用嵌套感知事务。
+            # 独立调用时每项成功后提交，后续失败仍可返回已完成项；被外层事务
+            # 调用时则使用 SAVEPOINT，提交权仍归调用方。
+            for candidate in nodes:
                 if len(promoted) >= limit:
                     break
-                ev = self.evaluate(node.content, "promote", node.tags, node.id)
-                if ev["layer"] in ("long_term", "knowledge"):
+                promotion = None
+                with engine.store._tx():
+                    # Candidate enumeration is only a worklist. Re-read after
+                    # acquiring the write lock so concurrent edits/deletes
+                    # cannot be overwritten using the stale snapshot above.
+                    node = engine.store.get_node(candidate.id)
+                    if node is None or node.layer != MemoryLayer.CONTEXT:
+                        continue
+                    ev = self.evaluate(node.content, "promote", node.tags, node.id)
+                    if ev["layer"] not in ("long_term", "knowledge"):
+                        continue
                     import json as _json
                     # #587：本腿同为**裸 SQL**——`ev["importance"]` 经 `evaluate`
                     # 已在 [0,1]，但 `node.importance` 是**库里读回值**，修复前
@@ -907,21 +949,26 @@ class LongTermMemoryGate:
                         max(node.importance, ev["importance"]), 0.0, 1.0,
                         default=ev["importance"])
                     tags_new = list(dict.fromkeys((node.tags or []) + ["promoted"]))
-                    engine.store.conn.execute(
-                        "UPDATE nodes SET importance=?, layer=?, tags=? WHERE id=?",
+                    cursor = engine.store.conn.execute(
+                        "UPDATE nodes SET importance=?, layer=?, tags=?"
+                        " WHERE id=? AND layer=?",
                         (new_imp, MemoryLayer.KNOWLEDGE.value,
-                         _json.dumps(tags_new, ensure_ascii=False), node.id))
-                    # #665/#770①：提交走 `_commit_locked()`（本块已包在 `_tx()`
-                    # 内：嵌套时 no-op、推迟到外层；独立调用时真提交）。
-                    engine.store._commit_locked()
+                         _json.dumps(tags_new, ensure_ascii=False), node.id,
+                         MemoryLayer.CONTEXT.value))
+                    if cursor.rowcount != 1:
+                        continue
                     if ev["layer"] == "long_term":
                         try:
                             engine.protect_node(node.id, "LongTermMemoryGate:promote")
                         except Exception:
+                            _log.warning("longterm_gate: 提升后 protect_node 失败（node=%s）", node.id, exc_info=True)
                             pass
-                    promoted.append({"node_id": node.id,
-                                     "importance": ev["importance"],
-                                     "layer": ev["layer"]})
+                    promotion = {"node_id": node.id,
+                                 "importance": ev["importance"],
+                                 "layer": ev["layer"]}
+                if promotion is not None:
+                    promoted.append(promotion)
         except Exception:
+            _log.warning("longterm_gate: promote 批处理中途失败，返回已完成部分", exc_info=True)
             pass
         return promoted

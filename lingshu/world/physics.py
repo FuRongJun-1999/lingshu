@@ -170,7 +170,13 @@ def solve_linear(a, b):
     n = len(a)
     if n == 0 or any(len(row) != n for row in a) or len(b) != n:
         raise PhysicsError("solve_linear：维度不匹配（A %d×?，b %d）" % (n, len(b)))
-    m = [[float(a[i][j]) for j in range(n)] + [float(b[i])] for i in range(n)]
+    n = len(b)
+    # #2426：docstring 逐字承诺「奇异 ⇒ PhysicsError（不返回 NaN 让下游静默拿
+    # 垃圾）」，但闸只有 `abs(pivot) < 1e-14`——`abs(nan) < 1e-14` 恒假 ⇒ 此前
+    # NaN 主元直接除法产出 [nan, nan]、inf 主元经 inf/inf 得 0.0 而返回一个
+    # 「看起来像真解」的 [0.0, 2.0]。构造增广矩阵时逐项过有限性闸。
+    m = [[_finite_num(a[i][j], "solve_linear.A[%d][%d]" % (i, j)) for j in range(n)]
+         + [_finite_num(b[i], "solve_linear.b[%d]" % i)] for i in range(n)]
     for col in range(n):
         piv = max(range(col, n), key=lambda r: abs(m[r][col]))
         if abs(m[piv][col]) < 1e-14:
@@ -238,10 +244,15 @@ def samples_from_track(track, eid=None):
         return []
     if eid is None:
         eid = track[0].get("entity", "_")
-    return samples_from_observations(
-        [{"tick": r["tick"], "entities": {r.get("entity", eid): {"pos": r["pos"]}}} for r in track],
-        eid, nested=True,
-    )
+    rows = []
+    for r in track:
+        p = r.get("pos")
+        if p is None:
+            # docstring 契约：「缺 pos ⇒ 由下游跳过」——旧实现 `r["pos"]` 直接 KeyError，
+            # `pos=None` 下游 TypeError，两种都不「跳过」（#2062）。
+            continue
+        rows.append({"tick": r["tick"], "entities": {r.get("entity", eid): {"pos": p}}})
+    return samples_from_observations(rows, eid, nested=True)
 
 
 def _check_samples(samples, need):
@@ -288,24 +299,31 @@ def fit_static(samples):
 
 
 def fit_uniform(samples):
-    """匀速直线：一次多项式逐轴 LS。"""
+    """匀速直线：一次多项式逐轴 LS（**tau 化**：拟合坐标 = t − t_ref，p0 即 t_ref 处取值）。
+
+    #2053：旧实现按**绝对 t** 拟合、`c[0]`（t=0 截距）直存 `p0`，而 `predict_at` 按
+    `t − t_ref` 锚定外推 ⇒ 观测不从第 0 拍起时预测整体平移 `v0·t_ref`（实测端到端
+    100 m）。tau 化后 `t_ref == 0` 的既有调用逐位不变（`t − 0.0 == t`）。
+    """
     ts = _check_samples(samples, 2)
-    c, rms = _per_axis(samples, ts, 1)
+    t0 = ts[0]
+    c, rms = _per_axis(samples, [t - t0 for t in ts], 1)
     return {"schema": PHYSICS_SCHEMA, "kind": "uniform",
             "p0": tuple(c[i][0] for i in range(3)),
             "v0": tuple(c[i][1] for i in range(3)),
-            "t_ref": ts[0], "residual_rms": rms, "n_samples": len(samples)}
+            "t_ref": t0, "residual_rms": rms, "n_samples": len(samples)}
 
 
 def fit_accelerated(samples):
-    """匀加速：二次多项式逐轴 LS（**加速度自由**）。"""
+    """匀加速：二次多项式逐轴 LS（**加速度自由**；tau 化同 #2053）。"""
     ts = _check_samples(samples, 3)
-    c, rms = _per_axis(samples, ts, 2)
+    t0 = ts[0]
+    c, rms = _per_axis(samples, [t - t0 for t in ts], 2)
     return {"schema": PHYSICS_SCHEMA, "kind": "accelerated",
             "p0": tuple(c[i][0] for i in range(3)),
             "v0": tuple(c[i][1] for i in range(3)),
             "a": tuple(2.0 * c[i][2] for i in range(3)),
-            "t_ref": ts[0], "residual_rms": rms, "n_samples": len(samples)}
+            "t_ref": t0, "residual_rms": rms, "n_samples": len(samples)}
 
 
 def fit_projectile(samples, gravity=DEFAULT_G, up=1):
@@ -323,14 +341,16 @@ def fit_projectile(samples, gravity=DEFAULT_G, up=1):
         raise PhysicsError("gravity 须为正有限值，得到 %r" % (gravity,))
     t0 = ts[0]
     gvec = tuple(-g if i == up else 0.0 for i in range(3))
+    taus = [t - t0 for t in ts]
     coeffs = []
     rms = 0.0
     for ax in range(3):
-        ys = [float(s[1][ax]) - 0.5 * gvec[ax] * (t - t0) ** 2 for t, s in zip(ts, samples)]
-        c = polyfit(ts, ys, 1)
+        ys = [float(s[1][ax]) - 0.5 * gvec[ax] * tu ** 2 for tu, s in zip(taus, samples)]
+        # #2053：残差拟合同样 tau 化——p0/v0 锚定 t_ref，与 predict_at 的外推口径一致
+        c = polyfit(taus, ys, 1)
         coeffs.append(c)
-        rms += sum((c[0] + c[1] * t + 0.5 * gvec[ax] * (t - t0) ** 2 - float(s[1][ax])) ** 2
-                   for t, s in zip(ts, samples))
+        rms += sum((c[0] + c[1] * tu + 0.5 * gvec[ax] * tu ** 2 - float(s[1][ax])) ** 2
+                   for tu, s in zip(taus, samples))
     return {"schema": PHYSICS_SCHEMA, "kind": "projectile", "gravity": g, "up": up,
             "g_vec": gvec,
             "p0": tuple(coeffs[i][0] for i in range(3)),
@@ -405,6 +425,7 @@ def fit_circular(samples, up=1):
 
     水平：(x, z) 用 **Kåsa 代数圆拟合**（对 `x²+z² + D x + E z + F = 0` 做 LS）；
     沿 up：一次多项式（匀速漂移）。角速度由**累积转角 / 时间**给出（unwrap，不用 atan2 差值）。
+    两项时间拟合均以首样本为基准；残差按三维坐标 RMS 计，与其他候选模型同口径。
     """
     ts = _check_samples(samples, 3)
     up = _axis_of(up)
@@ -439,20 +460,23 @@ def fit_circular(samples, up=1):
             acc += dth
         prev = th
         ang.append(acc)
-    cw = polyfit(ts, ang, 1)
-    cu = polyfit(ts, [float(s[1][up]) for s in samples], 1)
+    tau = [t - ts[0] for t in ts]
+    ys = [float(s[1][up]) for s in samples]
+    cw = polyfit(tau, ang, 1)
+    cu = polyfit(tau, ys, 1)
     # ⚠ 相位基准：`ang[0]` 恒为 0（unwrap 的起点），必须把**首个样本的真实极角**加回来；
     #    否则预测圆整体转了一个初相 ⇒ 半径/ω 都对，残差却是 2r·sin(Δθ/2)（实测 rms 0.42）。
     ang0 = math.atan2(zs[0] - cz, xs[0] - cx)
     resid = 0.0
-    for t, x, z, _an in zip(ts, xs, zs, ang):
-        th = ang0 + cw[1] * (t - ts[0])
+    for t, x, z, y in zip(tau, xs, zs, ys):
+        th = ang0 + cw[1] * t
         resid += (cx + r * math.cos(th) - x) ** 2 + (cz + r * math.sin(th) - z) ** 2
+        resid += (cu[0] + cu[1] * t - y) ** 2
     return {"schema": PHYSICS_SCHEMA, "kind": "circular", "up": up,
             "center": _unhv((cx, cz), cu[0], up), "radius": r,
             "omega": cw[1], "theta0": ang0,
             "v_up": cu[1], "t_ref": ts[0],
-            "residual_rms": math.sqrt(resid / (2.0 * n)), "n_samples": n}
+            "residual_rms": math.sqrt(resid / (3.0 * n)), "n_samples": n}
 
 
 _FITTERS = {
@@ -558,10 +582,26 @@ def predict_at(model, t):
             u_dir = [0.0, 0.0, 0.0]
             u_dir[ax] = math.cos(th)
             u_dir[up] = -math.sin(th)
-        a = 0.0 if model.get("locked") else float(model.get("accel", 0.0))
+        a_raw = float(model.get("accel", 0.0))
         v_s0 = float(model.get("v_s0", sum(float(model["v0"][i]) * u_dir[i] for i in range(3))))
-        s = v_s0 * tau + 0.5 * a * tau * tau
-        v_s = v_s0 + a * tau
+        if model.get("locked") and v_s0 <= 0.0:
+            # held（与 slope_friction_truth 的 `held = locks and v_s0 <= 0` 同口径）：
+            # 静摩擦托住——v_s0 < 0（上坡中）同样不动，旧实现 a=0 却照用 v_s0·tau
+            # ⇒ 匀速上坡永不停（#2054）。
+            s = 0.0
+            v_s = 0.0
+        else:
+            # stopping（a<0, v_s0>0）：摩擦只反对运动——t 超过 stop_time 后钳在
+            # stop_dist、v=0，不沿闭式二次式倒退上坡（#2088）。停止点位移用
+            # **完整二次式**在 t_stop 处取值（= v_s0²/2|a|，即 truth 的 stop_dist），
+            # 不得把 a 置零冻结整段历史（那会丢掉减速项，位移恰好多一倍）。
+            t_stop = v_s0 / (-a_raw) if (a_raw < 0.0 and v_s0 > 0.0) else None
+            if t_stop is not None and tau >= t_stop:
+                s = v_s0 * t_stop + 0.5 * a_raw * t_stop * t_stop
+                v_s = 0.0
+            else:
+                s = v_s0 * tau + 0.5 * a_raw * tau * tau
+                v_s = v_s0 + a_raw * tau
         drift = model.get("drift") or (0.0, 0.0, 0.0)
         p = tuple(float(model["p0"][i]) + u_dir[i] * s + float(drift[i]) * tau for i in range(3))
         v = tuple(u_dir[i] * v_s + float(drift[i]) for i in range(3))
@@ -584,7 +624,10 @@ def predict_trajectory(model, times, reflector=None):
 def projectile_truth(p0, v0, gravity=DEFAULT_G, up=1, ground=None):
     """抛体闭式真值：顶点时刻/**世界坐标**顶点高度（p0[up]+v0_up²/2g，#786 与 projectile_state 同口径）、（给地面时）落地时刻/水平射程/落地速度。"""
     up = _axis_of(up)
-    g = float(gravity)
+    # #2426：重力此前全裸——g=0 在 t_apex=v_up/g 抛裸 ZeroDivisionError；
+    # g=nan 时 t_apex/apex_height 双双为 None，与合法输入 v_up=0（「没有顶点」）
+    # 的返回形状完全相同，调用方无法判读是「无顶点」还是「重力坏了」。
+    g = _positive_num(gravity, "gravity")
     v_up = float(v0[up])
     p_up = float(p0[up])
     out = {"gravity": g, "up": up, "t_apex": None, "apex_height": None}
@@ -608,8 +651,9 @@ def projectile_truth(p0, v0, gravity=DEFAULT_G, up=1, ground=None):
 
 def damped_truth(p0, v0, k):
     """阻尼真值：时间常数、总滑行距离 `v0/k`、速度半衰期、位移半程时刻。"""
-    if k <= 0:
-        raise PhysicsError("damped_truth：k 须 > 0，得到 %r" % (k,))
+    # #2426：`k <= 0` 对 NaN 恒假 ⇒ 此前 k=nan 静默返回全 NaN 真值。改走
+    # `_positive_num`（有限性 + 正值双闸，同文件 drag2_truth 的既有口径）。
+    k = _positive_num(k, "k")
     return {"k": k, "tau": 1.0 / k, "stop_distance": vlen(v0) / k,
             "half_life": math.log(2.0) / k,
             "half_distance_time": math.log(2.0) / k,
@@ -625,8 +669,10 @@ def accelerated_truth(p0, v0, a, t):
 
 def circular_truth(center, radius, omega, up=1):
     """圆周真值：周期、线速度、向心加速度、每周期转角。"""
-    if radius <= 0:
-        raise PhysicsError("circular_truth：radius 须 > 0")
+    # #2426：`radius <= 0` 对 NaN 恒假 ⇒ 此前 radius=nan 时 speed/centripetal_accel
+    # 为 NaN 而 period/rev_per_second 仍是有限正常值（同一 dict 混两种可信度）。
+    radius = _positive_num(radius, "radius")
+    omega = _finite_num(omega, "omega")   # omega=0 合法（period=None 保留）
     w = abs(omega)
     return {"radius": radius, "omega": omega, "period": (2.0 * math.pi / w) if w > 0 else None,
             "speed": radius * w, "centripetal_accel": radius * w * w,
@@ -1184,6 +1230,8 @@ def fit_drag2(samples, up=1, gravity=DEFAULT_G, beta=None, mass=None, drag_c=Non
     ts = _check_samples(samples, 3)
     up = _axis_of(up)
     g = _positive_num(gravity, "gravity")
+    t0 = ts[0]
+    tau = [t - t0 for t in ts]
     if beta is None and mass is not None and drag_c is not None:
         beta = _positive_num(drag_c, "drag_c") / _positive_num(mass, "mass")
     if beta is not None:
@@ -1192,8 +1240,6 @@ def fit_drag2(samples, up=1, gravity=DEFAULT_G, beta=None, mass=None, drag_c=Non
             raise PhysicsError("fit_drag2：须 0 < beta_min < beta_max")
         # 固定 beta：只扫 u0
         ys = [-float(s[1][up]) for s in samples]      # 下落坐标（正=向下）
-        t0 = ts[0]
-        tau = [t - t0 for t in ts]
         vt = math.sqrt(g / beta)
 
         def cost(u0):
@@ -1223,12 +1269,12 @@ def fit_drag2(samples, up=1, gravity=DEFAULT_G, beta=None, mass=None, drag_c=Non
     v_up = -vt * math.tanh(u0)                    # up 轴口径（向上为正）⇒ 下落为负
     p0 = [float(samples[0][1][i]) for i in range(3)]
     p0[up] = -y0                                  # y0 是下落坐标 ⇒ up 轴取负
-    # 横向：匀速漂移（无阻力；docstring 已声明边界）
+    # 横向：匀速漂移（无阻力；须用相对时间 tau 锚在 t_ref=ts[0]，避免非零起始平移）
     drift = [0.0, 0.0, 0.0]
     idx = [i for i in range(3) if i != up]
     for i in idx:
         xs = [float(s[1][i]) for s in samples]
-        c = polyfit(ts, xs, 1)
+        c = polyfit(tau, xs, 1)
         drift[i] = c[1]
         p0[i] = c[0]
     v0 = [0.0, 0.0, 0.0]
@@ -1313,8 +1359,22 @@ def slope_friction_truth(slope_deg, mu_k=0.0, mu_s=None, v_s0=None, gravity=DEFA
     out["incline_dir"] = tuple(u)
     if t is not None:
         t = _finite_num(t, "t")
-        s_along = 0.0 if held else (v_s0 * t + 0.5 * a * t * t)
-        v_along = 0.0 if held else (v_s0 + a * t)
+        if held:
+            s_along, v_along = 0.0, 0.0
+        elif a < 0.0 and v_s0 > 0.0:
+            # stopping：摩擦只反对运动——t 超过 stop_time 后钳在 stop_dist、v=0，
+            # 不再沿闭式二次式「倒退上坡」（#2088：同一返回体 stops/stop_dist 与
+            # s/v 自相矛盾；对 μ_s≥μ_k 的正常材料停后即被静摩擦托住）。
+            t_stop = v_s0 / (-a)
+            if t >= t_stop:
+                s_along = (v_s0 * v_s0) / (2.0 * (-a))
+                v_along = 0.0
+            else:
+                s_along = v_s0 * t + 0.5 * a * t * t
+                v_along = v_s0 + a * t
+        else:
+            s_along = v_s0 * t + 0.5 * a * t * t
+            v_along = v_s0 + a * t
         out["t"] = t
         out["s"] = s_along
         out["v"] = v_along
@@ -1374,7 +1434,12 @@ def fit_slope_friction(samples, up=1, gravity=DEFAULT_G, slope_deg=None, mu_k=No
         u = [0.0, 0.0, 0.0]
         u[incline_axis] = math.cos(th)
         u[up] = -math.sin(th)
-    c, _rms0 = _per_axis(samples, ts, 2)          # 第二项已是 rms；统一用 _fit_rms 复核
+    # #2560：此前用**绝对** `ts` 拟合 ⇒ `p0`/`v0` 锚在 t=0，而 `predict_at` 按
+    # `tau = t - t_ref` 外推。观测不从 0 开始时（实测 t0=100 s）解出
+    # `v_s0=-227.18`（真值 1.5）、tau=0.5 预测误差 34,901 m，而 rms 仍 0.000000。
+    # 改用 tau 坐标（`uniform/accelerated/projectile/damped` 已按 #2053/#673 tau 化）。
+    _tau = [t - ts[0] for t in ts]
+    c, _rms0 = _per_axis(samples, _tau, 2)          # 第二项已是 rms；统一用 _fit_rms 复核
     # ⚠ 必须投影：up 轴坐标沿下坡是**减小**的（a_up = a·(−sinθ)），直接用 a_up 会把
     #    μ_k 解错（实测 a_up=−1.6025 而沿坡 a=+3.2050）。
     a_fit = sum(2.0 * c[i][2] * u[i] for i in range(3))
@@ -1494,7 +1559,8 @@ def fit_rolling(samples, up=1, gravity=DEFAULT_G, slope_deg=None, beta=None,
         u = [0.0, 0.0, 0.0]
         u[incline_axis] = math.cos(th)
         u[up] = -math.sin(th)
-    c, _rms0 = _per_axis(samples, ts, 2)
+    # #2560：同 fit_slope_friction——tau 坐标（否则 t0!=0 时整体错位）。
+    c, _rms0 = _per_axis(samples, [t - ts[0] for t in ts], 2)
     a_fit = sum(2.0 * c[i][2] * u[i] for i in range(3))   # 投影到下坡方向（同 slope_friction）
     if beta is None:
         if a_fit <= _EPS:
@@ -1628,6 +1694,9 @@ def _box_frame(box):
         if n <= _EPS:
             raise PhysicsError("box['rot'] 出现零行（不是基），得到 %r" % (r,))
         axes.append(vscale(v, 1.0 / n))          # 归一化后再投影（对非正交矩阵也自洽）
+    volume = abs(vdot(axes[0], vcross(axes[1], axes[2])))
+    if volume <= _SAT_DEGENERATE:
+        raise PhysicsError("box['rot'] 三行须线性无关，组成三维箱体基")
     return center, half, tuple(axes)
 
 
@@ -1730,7 +1799,7 @@ def obb_of(points=None, *, aabb=None, rot=None):
     """点集（或已有 AABB）+ 旋转 ⇒ OBB `{"center","half","rot"}`。
 
     `rot=None` ⇒ 轴对齐（等价 AABB）。`rot` 为 3x3 行主序矩阵（行 = 箱体局部轴）。
-    ⚠ 边界：SAT 对**凸**体成立；行不要求严格正交，但会**归一化**后使用（见 `_box_frame`）。
+    ⚠ 边界：SAT 对**凸**体成立；行不要求严格正交，但须线性无关、张成三维，再归一化使用。
     """
     if aabb is None:
         if points is None:
@@ -1751,12 +1820,16 @@ def obb_of(points=None, *, aabb=None, rot=None):
 
 
 def _sat_axes(A, B):
-    """SAT 候选轴：A 的 3 轴 + B 的 3 轴 + 9 条叉积轴（退化轴跳过），全部单位化。"""
+    """SAT 候选轴：两箱各 3 个面法线 + 9 条边叉积轴，全部单位化。"""
     _ca, _ha, ax = A
     _cb, _hb, bx = B
     out = []
-    for v in list(ax) + list(bx):
-        out.append(v)                                   # 已是单位轴
+    for edges in (ax, bx):
+        for i, j in ((1, 2), (2, 0), (0, 1)):
+            normal = vcross(edges[i], edges[j])
+            length = vlen(normal)
+            if length > _SAT_DEGENERATE:
+                out.append(vscale(normal, 1.0 / length))
     for u in ax:
         for v in bx:
             c = vcross(u, v)
@@ -1791,7 +1864,7 @@ def _sat_report(a, b):
 
 
 def obb_overlap(a, b):
-    """OBB 相交判定：**SAT 15 轴**（A 的 3 / B 的 3 / 9 条叉积轴；叉积退化跳过）。
+    """凸平行六面体相交判定：**SAT 15 轴**（每箱 3 个面法线 + 9 条边叉积轴）。
 
     ⚠ 凸体才有分离轴定理；OBB 是凸的 ⇒ 成立。**贴着不算重叠**（`sep >= 0` ⇒ 不相交）。
     """
@@ -2134,12 +2207,25 @@ def _sim_model_from_state(state, env, dt):
     if med is not None and ter is not None:
         return base, False, "medium+terrain 同时作用：三维二次阻力+斜面摩擦无闭式解"
     if med is not None:
-        beta = med["drag_beta"]
-        mass = state.get("mass", med["mass"]) if has_kind else med["mass"]
+        # #2090：docstring 承诺 state「可另带 beta/mass 覆盖环境缺省」——旧实现
+        # beta 恒取环境值、mass 仅 has_kind 时认，拟合值静默作废（终端速度差 √2）。
+        beta = state.get("beta", med["drag_beta"])
+        beta = _finite_num(float(beta), "state['beta']")
+        if beta <= 0.0:
+            raise PhysicsError("state['beta'] 须为正有限值，得到 %r" % (beta,))
+        mass = state.get("mass", med["mass"])
+        mass = _finite_num(float(mass), "state['mass']")
         p0 = _vec3(base["p0"], "state['p0']")
         v0 = _vec3(base["v0"], "state['v0']")
         if state.get("v_s0") is not None:          # 命名口径（#①）：标量沿"下落方向"（正=向下）
             vs = _finite_num(state["v_s0"], "state['v_s0']")
+            if abs(v0[up]) > 1e-12 and abs(v0[up] - (-vs)) > 1e-9 * max(1.0, abs(vs)):
+                # #2091：v0 的 up 分量**非零**且与 v_s0 不一致 ⇒ 口径冲突（对齐
+                # _slide_state_v0 冻结口径 #①）。v0[up]==0（裸 state 的结构占位）
+                # 不算冲突——v_s0 是唯一有效声明，静默覆盖即既有语义（E2 依赖）。
+                raise PhysicsError(
+                    "state 同时携带 v_s0=%r 与不一致的 v0[up]=%r（口径 #①：二者只给其一）"
+                    % (vs, v0[up]))
             v0 = tuple(-vs if i == up else v0[i] for i in range(3))
         vt = math.sqrt(g / beta)
         v_up = v0[up]
@@ -2164,6 +2250,15 @@ def _sim_model_from_state(state, env, dt):
         beta = state.get("beta", state.get("i_over_mr2"))
         if state.get("v_s0") is not None:          # 命名口径（#①）：标量沿下坡方向
             v_s = _finite_num(state["v_s0"], "state['v_s0']")
+            v_s_from_v0 = sum(v0[i] * u[i] for i in range(3))
+            if abs(v_s_from_v0) > 1e-12 and abs(v_s_from_v0 - v_s) > 1e-9 * max(1.0, abs(v_s)):
+                # #2091：v0 的沿坡分量**非零**且与 v_s0 不一致 ⇒ 口径冲突（冻结口径 #①）。
+                # v0 沿坡分量为结构零（裸 state 占位）不算冲突——v_s0 即唯一有效声明
+                # （E2 依赖）；拟合模型的派生 v0（沿坡分量与 v_s0 一致）放行，
+                # 横向分量不参与本判据，留给 drift 面。
+                raise PhysicsError(
+                    "state 同时携带 v_s0=%r 与沿坡分量不一致的 v0=%r（口径 #①：二者只给其一）"
+                    % (v_s, v0))
             v0 = tuple(u[i] * v_s for i in range(3))
         else:
             v_s = sum(v0[i] * u[i] for i in range(3))
@@ -2251,13 +2346,30 @@ def _integrate_env(model, env, t, dt):
                 a[i] -= g_n * nrm[i]
             v_s = sum(v[i] * u[i] for i in range(3))
             mu_a = ter["mu_k"] * env["gravity"] * math.cos(ter["slope_rad"])
-            if abs(v_s) > _EPS:
-                dec = min(mu_a * h, abs(v_s)) / h          # 一步内不反向
+            g_a = sum(g_vec[i] * u[i] for i in range(3))       # 重力沿坡分量（nrm⊥u）
+            mu_s_a = ter["mu_s"] * env["gravity"] * math.cos(ter["slope_rad"])
+            if abs(v_s) <= _EPS and mu_s_a >= abs(g_a):
+                # #2578：静止且坡度不足以克服静摩擦 ⇒ 托住不起步
+                # （#2088 闭式裁定同口径：正常材料停后即被静摩擦托住）。
+                for i in range(3):
+                    a[i] -= g_a * u[i]
+            elif abs(v_s) > _EPS:
                 sgn = 1.0 if v_s > 0.0 else -1.0
                 for i in range(3):
-                    a[i] -= sgn * dec * u[i]
+                    a[i] -= sgn * mu_a * u[i]   # 全量动摩擦；防反向交给下方过零钳
         for i in range(3):
             v[i] += a[i] * h
+        # #2578：摩擦+重力合成使沿坡速度过零 ⇒ 停（静摩擦托住，#2088 同口径，
+        # 钳在速度更新与位置更新之间）。旧实现把摩擦冲量钳在 |v_s|
+        # （`min(mu_a*h, |v_s|)`"一步内不反向"），但重力沿坡分量在其上照加 ⇒
+        # `v_s' = g·sinθ·h` 恒非零，停止场景永不停止、每步匀速爬行
+        # （闭式停 0.399 vs 积分 1.93，误差 ∝ dt）。
+        if ter is not None and abs(v_s) > _EPS:
+            v_s2 = sum(v[i] * u[i] for i in range(3))
+            if v_s * v_s2 <= 0.0:
+                for i in range(3):
+                    v[i] -= v_s2 * u[i]      # 沿坡分量清零（停）
+        for i in range(3):
             p[i] += v[i] * h
         if ter is not None:
             # 接触约束：去掉法向速度分量，并把位置拉回 p0 所在的坡面（法向零位移）
@@ -2490,13 +2602,10 @@ def elliptic_k(k):
     return math.pi / (2.0 * agm(1.0, math.sqrt(1.0 - k * k)))
 
 
-def jacobi_cn(u, k, iters=24):
-    """Jacobi `cn(u, k)`（AGM / Landen 降变换，A&S 16.4）—— 大角摆精确解要用它。"""
-    k = float(k)
-    if abs(k) >= 1.0:
-        raise PhysicsError("jacobi_cn：|k| 须 < 1，得到 %r" % (k,))
+def _jacobi_amplitude(u, k, complementary_modulus, iters=24, stable=False):
+    """AGM amplitude with an explicit complementary modulus (DLMF 22.20.1–4)."""
     a = [1.0]
-    b = [math.sqrt(1.0 - k * k)]
+    b = [complementary_modulus]
     c = [k]
     n = 0
     while abs(c[n]) > 1e-15 and n < iters:
@@ -2506,44 +2615,67 @@ def jacobi_cn(u, k, iters=24):
         n += 1
     phi = (2.0 ** n) * a[n] * float(u)
     for i in range(n - 1, -1, -1):
-        s = c[i + 1] / a[i + 1] * math.sin(phi)
-        s = 1.0 if s > 1.0 else (-1.0 if s < -1.0 else s)
-        phi = 0.5 * (phi + math.asin(s))
-    return math.cos(phi)
+        if stable:
+            # a²-c²=b²: atan2 avoids asin losing precision when c/a rounds to 1.
+            correction = math.atan2(c[i + 1] * math.sin(phi),
+                                    math.hypot(b[i + 1], c[i + 1] * math.cos(phi)))
+        else:
+            s = c[i + 1] / a[i + 1] * math.sin(phi)
+            s = 1.0 if s > 1.0 else (-1.0 if s < -1.0 else s)
+            correction = math.asin(s)
+        phi = 0.5 * (phi + correction)
+    return phi
 
 
-#: `pendulum_exact_angle` 的**已实测有效域**（度）。超出即 `PhysicsError`，不给"近似当精确"。
-PENDULUM_EXACT_MAX_DEG = 5.0
-#: 该有效域内的实测最大偏差（rad，vs 独立 RK4 @dt=1/16384s）—— 见 `_det/gate_physics.py` P4
-PENDULUM_EXACT_MAX_ERR = 3.7e-05
+def jacobi_cn(u, k, iters=24):
+    """Jacobi `cn(u, k)`（AGM / Landen 降变换，A&S 16.4）。"""
+    k = float(k)
+    if abs(k) >= 1.0:
+        raise PhysicsError("jacobi_cn：|k| 须 < 1，得到 %r" % (k,))
+    return math.cos(_jacobi_amplitude(u, k, math.sqrt(1.0 - k * k), iters))
+
+
+#: `pendulum_exact_angle` 的默认振幅上界（度）；180° 处 k=1 的奇点单独拒绝。
+PENDULUM_EXACT_MAX_DEG = 180.0
+#: 多振幅独立 RK4 回归样本的绝对误差门槛（rad），不是全域浮点误差上界。
+PENDULUM_EXACT_MAX_ERR = 1e-11
 
 
 def pendulum_exact_angle(theta0_rad, omega0, t, tol_deg=PENDULUM_EXACT_MAX_DEG):
-    """**大角单摆的椭圆函数解**：`θ(t) = 2·asin(k·cn(ω0·t, k))`，`k = sin(θ0/2)`。
+    """**单摆精确椭圆函数解**：`θ(t) = 2·asin(k·cn(u,k)/dn(u,k))`，
+    其中 `k = sin(θ0/2)`、`u = ω0·t`。
 
-    ⚠ **实测诚实边界（本函数最要紧的一行）**：我实现的 `jacobi_cn`（AGM/Landen 降变换）
-    在 θ0 ≤ 5° 时与独立 RK4 一致到 **3.7e-05 rad**；但**振幅一大就散**：
-        θ0 = 30° → 7.0e-03 rad；60° → 5.8e-02 rad；120° → **5.3e-01 rad**
-    （原始读数在 `_evidence/factory/raw/gate-physics.json` 的 P4）。
-    按本桥 fail-closed 纪律：**不把"近似"当"精确"用** —— 超过 `tol_deg` 直接 `PhysicsError`，
-    而不是悄悄返回一个错的波形。要更大振幅的精确波形，得先修 `jacobi_cn`（Landen 递推的
-    索引/初值仍需打磨），**这是已知缺陷，不是已知特性**。
-    精确**周期**（`pendulum_truth` 的椭圆积分闭式）不受影响：它只用到 `elliptic_k`，
-    与闭式复算差异 0.0e+00，且与周期定义自洽。
+    释放初速为零；`tol_deg` 可显式收紧振幅上界，物理域始终为 |θ0|<π。
+    使用等价的 `sn(K-u,k)` 形式，且直接保留 `k'=cos(θ0/2)`，避免临近分离点时
+    从 `sqrt(1-k²)` 重建互补模而丢精度。以 atan2 回读角度，避免 asin 在 ±1 附近放大舍入。
+    参考：DLMF 22.19.2、22.4.3 与 22.20.1–4。`PENDULUM_EXACT_MAX_ERR` 只描述回归样本门槛；
+    大时间的周期约减仍受输入浮点相位精度限制。
     """
-    k = math.sin(0.5 * float(theta0_rad))
-    if abs(k) >= 1.0:
-        raise PhysicsError("pendulum_exact_angle：|sin(θ0/2)| 须 < 1（θ0 不能恰好 ±180°）")
-    if math.degrees(abs(float(theta0_rad))) > float(tol_deg):
+    theta0 = _finite_num(theta0_rad, "theta0_rad")
+    omega0 = _finite_num(omega0, "omega0")
+    t = _finite_num(t, "t")
+    tol_deg = _finite_num(tol_deg, "tol_deg")
+    if abs(theta0) >= math.pi:
+        raise PhysicsError("pendulum_exact_angle：|theta0_rad| 须 < π")
+    if not 0.0 <= tol_deg <= 180.0:
+        raise PhysicsError("pendulum_exact_angle：tol_deg 须在 [0,180] 内")
+    if math.degrees(abs(theta0)) > tol_deg:
         raise PhysicsError(
-            "pendulum_exact_angle：|θ0|=%.2f° 超出已实测有效域 %.1f°。"
-            "实测偏差 vs RK4：5°→3.7e-05 rad、30°→7.0e-03、60°→5.8e-02、120°→5.3e-01 —— "
-            "大振幅下 jacobi_cn 的 Landen 递推不达标，按 fail-closed 拒绝（不把近似当精确）。"
-            "该振幅请用 decay_envelope 的小角/阻尼解析解，或先用 RK4 参考。"
-            % (math.degrees(abs(float(theta0_rad))), float(tol_deg)))
-    if k == 0.0:
-        return 0.0
-    return 2.0 * math.asin(k * jacobi_cn(float(omega0) * float(t), k))
+            "pendulum_exact_angle：|θ0|=%.2f° 超出调用者设置的有效域 %.1f°。"
+            "请显式选择 tol_deg 以限制调用振幅。"
+            % (math.degrees(abs(theta0)), tol_deg))
+    u = _finite_num(omega0 * t, "omega0*t")
+    if theta0 == 0.0 or u == 0.0:
+        return theta0
+    k = math.sin(0.5 * theta0)
+    complementary = math.cos(0.5 * theta0)
+    quarter = math.pi / (2.0 * agm(1.0, complementary))
+    phase = abs(math.remainder(u, 4.0 * quarter))
+    direction = 1.0 if phase <= quarter else -1.0
+    shifted_u = abs(quarter - phase)
+    phi = _jacobi_amplitude(shifted_u, k, complementary, stable=True)
+    sn, cn = math.sin(phi), math.cos(phi)
+    return direction * 2.0 * math.atan2(k * sn, math.hypot(complementary, k * cn))
 
 
 def pendulum_truth(decl, where="motion"):
@@ -2565,7 +2697,10 @@ def pendulum_truth(decl, where="motion"):
     out = {"omega0": w, "theta0_rad": theta0, "zeta": z,
            "period_small_angle": small, "k": k}
     if k > 0.0:
-        exact = 4.0 * elliptic_k(k) / w
+        if abs(theta0) < math.pi:
+            exact = 2.0 * math.pi / (w * agm(1.0, math.cos(0.5 * theta0)))
+        else:
+            exact = 4.0 * elliptic_k(k) / w
         out["period_exact_elliptic"] = exact
         out["small_angle_error_pct"] = (small - exact) / exact * 100.0
     if z > 0.0:
@@ -2596,10 +2731,20 @@ def projectile_state(decl, t):
     p0 = _vec3(decl["p0"], "projectile_state.p0")
     v0 = _vec3(decl["v0"], "projectile_state.v0")
     g = _vec3(default_g_vec(up) if decl.get("g") is None else decl["g"], "projectile_state.g")
-    tau = float(t) - float(decl.get("t0") or 0.0)
+    # #2166：标量入口与向量入口（_vec3 族 isfinite 全检）同口径——修前 NaN 穿透：
+    # t0=nan/ground_z=nan 直接产出全 NaN 状态（p0=(0,nan,0) 走向量闸却被
+    # `decl.get("t0") or 0.0` 的标量通路绕过）。
+    def _finite_scalar(v, label):
+        f = float(v)
+        if not math.isfinite(f):
+            raise PhysicsError("projectile_state.%s 须为有限数，得到 %r" % (label, v))
+        return f
+    tau = float(t) - _finite_scalar(float(decl.get("t0") or 0.0), "t0")
     if tau <= 0.0:
         return p0, v0
     ground = decl.get("ground_z")
+    if ground is not None:
+        ground = _finite_scalar(float(ground), "ground_z")
     e = float(decl.get("restitution") or 0.0)
     if not decl.get("bounce") or ground is None or e <= 0.0:
         return (tuple(p0[i] + v0[i] * tau + 0.5 * g[i] * tau * tau for i in range(3)),

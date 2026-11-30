@@ -3,6 +3,7 @@
 Standard library only. Use through structure_service for untrusted workers;
 this in-process API is reserved for the trusted host.
 """
+import os
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -239,8 +240,32 @@ class StructureWriter:
         alone is not a full governance backup. Call outside a transaction.
         """
         from pathlib import Path
-        if self.store.db_path != ":memory:" and Path(path).resolve() == Path(self.store.db_path).resolve():
-            raise WriteError("backup must not overwrite the live database")
+        # #2577（安全 P1）：`Path.resolve()` 不解析硬链接——攻击者在 storage 里
+        # 放一个硬链接指向同卷另一个合法 SQLite 库，别名路径看起来仍在 storage
+        # 内 ⇒ `check_protected_directory` 放行 ⇒ 下方活库守卫对硬链接别名恒
+        # False ⇒ `sqlite3.connect(硬链接别名)` 打开受害库 inode ⇒ 全库页覆写
+        # （实测：受害库 8192→204800 字节、`secret` 表被销毁）。
+        # 三层收口：① `resolve()` 判等（同一路径）；② `samefile`（活库 inode，
+        # `_guard_export_source_path` 现成写法）；③ `st_nlink > 1` 拒绝一切硬
+        # 链接别名——samefile 只对活库生效，**受害库是另一个 SQLite 文件时
+        # inode 不同、samefile 恒 False**，票面复现（victim 8192→204800、
+        # `secret` 表销毁）必须靠 nlink 围栏（#2566/#2568/#2569 同族口径）。
+        if self.store.db_path != ":memory:":
+            if Path(path).resolve() == Path(self.store.db_path).resolve():
+                raise WriteError("backup must not overwrite the live database")
+            try:
+                if os.path.samefile(path, self.store.db_path):
+                    raise WriteError(
+                        "backup must not overwrite the live database (samefile)")
+            except (FileNotFoundError, OSError):
+                pass
+            try:
+                if os.stat(path).st_nlink > 1:
+                    raise WriteError(
+                        "backup 目标是硬链接别名（st_nlink>1）：写入会覆写共享"
+                        " inode 上的另一 SQLite 库——请改用普通文件路径")
+            except (FileNotFoundError, OSError):
+                pass
         with self._lock:
             if self._db.in_transaction:
                 raise WriteError("finish the caller transaction before backup")
@@ -252,12 +277,17 @@ class StructureWriter:
         if capability not in actor.capabilities:
             raise PermissionDenied(capability)
 
-    def _audit(self, actor: ActorContext, action: str, object_id: str, note=""):
+    def _audit(self, actor: ActorContext, action: str, object_id: str, note="",
+               outcome: str = "ok"):
+        # #2160：outcome 列修前恒写 "{}"——业务结果（review 的 decision 等）被塞
+        # 进 summary 列、outcome 列永远占位（实测 proposal.created/reviewed 两行
+        # outcome 全 '{}'）。审计列的语义是「业务结果」：outcome 形参默认 "ok"，
+        # 带真实结果的调用点显式传入。
         import time
         self._db.execute(
             "INSERT INTO action_logs(ts,action_type,summary,node_ids,outcome,context) "
             "VALUES (?,?,?,?,?,?)",
-            (time.time(), action, note, json.dumps([object_id]), "{}",
+            (time.time(), action, note, json.dumps([object_id]), outcome,
              json.dumps({"namespace": actor.namespace, "subject": actor.subject})))
 
     def _proposal(self, actor: ActorContext, proposal_id: str):
@@ -285,6 +315,8 @@ class StructureWriter:
         _text(event.kind, "kind")
         payload = _json(event.payload)
         metadata = _json(event.metadata)
+        if event.occurred_at is not None and not isinstance(event.occurred_at, str):
+            raise WriteError("occurred_at must be an ISO-8601 string or None")
         warnings = []
         try:
             occurred_at = _time(event.occurred_at)
@@ -425,7 +457,8 @@ class StructureWriter:
                 "INSERT INTO structure_reviews VALUES (?,?,?,?,?,?)",
                 (_id(), proposal_id, actor.subject, decision, note, _now()))
             self._db.execute("UPDATE structure_proposals SET state=? WHERE id=?", (state, proposal_id))
-            self._audit(actor, "proposal.reviewed", proposal_id, decision)
+            self._audit(actor, "proposal.reviewed", proposal_id, decision,
+                        outcome=decision)
             return {"proposal_id": proposal_id, "state": state}
 
     def approve(self, actor: ActorContext, proposal_id: str) -> dict:
@@ -433,24 +466,23 @@ class StructureWriter:
         proposal_id = _text(proposal_id, "proposal_id")
         with self._transaction():
             proposal = self._proposal(actor, proposal_id)
-            if proposal["state"] == "committed":
-                return dict(self._db.execute(
-                    "SELECT * FROM structure_records WHERE proposal_id=?", (proposal_id,)).fetchone())
-            if proposal["state"] != "reviewed":
-                raise Conflict("proposal needs an approving review")
-            # #712：互斥判据的基数必须是**全部复核历史**（集合），而非「最新一条」。
-            # 原实现 `ORDER BY rowid DESC LIMIT 1` 把「最后一个复核人」当成「复核人」，
-            # 判据基数从集合退化为单元素 ⇒ 做过 needs_info（或任何早期复核）的主体只要
-            # 不再出现在最后一条 review 上，就能自己终裁，直接违反本行错误文案的契约。
-            # `needs_info` 的提出者必然已写入 structure_reviews（review() 唯一写入方），
-            # 故集合口径天然覆盖「提出补充要求者不得自己终裁」。
-            # 边界（削掉的判别力）：不再区分复核结论（approve / needs_info / reject），
-            # 一律视为「已复核」——即反对票与赞成票在互斥判据上等权。
+            # #2152：幂等早退（committed 直接回读）必须排在**三权互异校验之后**
+            # ——修前早退排在最前 ⇒ 「提报人/复核人/终裁人必须互异」的权限契约对
+            # 已提交提案整体失效：同一批主体在 reviewed 态被拒、在 committed 后
+            # 提报人/复核人/任意第三方全部拿到记录（实测 alice 提报后已提交态
+            # approve 直接返回 revision，未抛 PermissionDenied）——同一函数同一批
+            # 主体因状态不同给出相反的权限裁决。互异校验前置后，幂等回读仍合法
+            # （真正终裁人不在 proposer|reviewers 集合里）。
             reviewers = {row["reviewer"] for row in self._db.execute(
                 "SELECT DISTINCT reviewer FROM structure_reviews WHERE proposal_id=?",
                 (proposal_id,))}
             if actor.subject in {proposal["proposer"]} | reviewers:
                 raise PermissionDenied("proposer, reviewer and approver must be distinct")
+            if proposal["state"] == "committed":
+                return dict(self._db.execute(
+                    "SELECT * FROM structure_records WHERE proposal_id=?", (proposal_id,)).fetchone())
+            if proposal["state"] != "reviewed":
+                raise Conflict("proposal needs an approving review")
             head = self._db.execute(
                 "SELECT * FROM structure_heads WHERE namespace=? AND aggregate_key=?",
                 (actor.namespace, proposal["aggregate_key"])).fetchone()

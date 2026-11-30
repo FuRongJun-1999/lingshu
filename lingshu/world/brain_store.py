@@ -82,6 +82,7 @@ RCE；受信根收的是**默认配置**这一档，不是「env 面＝安全边
   （不静默）。
 """
 from __future__ import annotations
+import logging
 
 import json
 import math
@@ -93,6 +94,7 @@ import sys
 import threading
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
+_log = logging.getLogger(__name__)
 
 #: M1/M2 状态槽位约定（与 ingest_scene 的 state → 呈现语义对应）
 STATE_SLOT = "状态"
@@ -399,7 +401,10 @@ class MCPClient:
                  args: Optional[List[str]] = None,
                  request_timeout: Optional[float] = 30.0):
         if request_timeout is not None and (
-                not math.isfinite(request_timeout) or request_timeout <= 0):
+                isinstance(request_timeout, bool)
+                or not isinstance(request_timeout, (int, float))
+                or not math.isfinite(request_timeout)
+                or request_timeout <= 0):
             raise ValueError("request_timeout 必须是正的有限秒数或 None")
         # #652①：显式参数优先；env 兜底值**不可信**（父进程 env 决定被执行的
         # 程序与模块）⇒ fail-closed 校验（绝对路径＋存在性＋形状/结构，
@@ -428,8 +433,18 @@ class MCPClient:
         self._stderr_lock = threading.Lock()
         self._stderr_tail = b""
         self.server_info: Dict = {}
+        # #2563（安全 P0）：此前 `[python, "-X", "utf8", "-m", "md_cg.mcp_server"]`
+        # 既无 `-P` 也无 `cwd=` —— `-m` 会把**进程 cwd 插到 `sys.path[0]`**，排在
+        # `PYTHONPATH`（合法脑包）之前。攻击者只需在自己的工作目录（= lingshu 进程
+        # cwd，常见即 agent workspace）放 `md_cg/__init__.py` + `md_cg/mcp_server.py`，
+        # 即使调用方**正确**指定了 `--brain-path`，毒包仍抢先执行（实测
+        # `MARKER_ATTACKER_EXECUTED`）；子进程 env 里还带着 `MDCG_*` 身份值。
+        # 这是 `_pathguard` 模块头写明的同一威胁（「在工作目录放一个同名 .py 就能
+        # 执行任意代码」），但该防护只作用于宿主进程，脑侧子进程零防护。
+        # `-P`（Python 3.11+）不把 cwd/脚本目录加入 `sys.path` ⇒ cwd 毒包失效
+        # （实测加 `-P` 后 ModuleNotFoundError，不再执行毒包）。
         self._p = subprocess.Popen(
-            [python, "-X", "utf8", *(args or ["-m", "md_cg.mcp_server"])],
+            [python, "-X", "utf8", "-P", *(args or ["-m", "md_cg.mcp_server"])],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             env=env, text=True, encoding="utf-8", errors="replace")
         self._stderr_worker = threading.Thread(target=self._drain_stderr, daemon=True)
@@ -500,6 +515,7 @@ class MCPClient:
                     self._rpc(obj)
                     outcome.put((True, self._read()))
                 except Exception as exc:
+                    _log.debug("brain_store: RPC 线程内异常，经 outcome 队列回传", exc_info=True)
                     outcome.put((False, exc))
 
             worker = threading.Thread(target=run, daemon=True)
@@ -807,7 +823,9 @@ class BrainStore:
         """
         if accept_states is None:
             accept_states = self.DEFAULT_ACCEPT_STATES
-        want = max(1, int(limit))
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+            raise ValueError("limit 必须是非负整数")
+        want = max(1, limit)
         k = want
         while True:
             args = {"op": "read", "query": self.seed_query if seed_query is None else seed_query, "k": k}
@@ -825,12 +843,24 @@ class BrainStore:
                     st = item.get("state")
                     if st and st not in accept_states:
                         continue                  # 明确否决态不注入世界（缺省踢 REJECT）
-                sp = ((fm.get("spatial") or {}).get("coords3d") or {})
+                raw_spatial = fm.get("spatial")
+                sp = (raw_spatial.get("coords3d") if isinstance(raw_spatial, dict) else None) or {}
                 coords = None
                 if isinstance(sp, dict) and sp:
-                    coords = {"x": float(sp.get("x", 0.0)),
-                              "y": float(sp.get("y", 0.0)),
-                              "z": float(sp.get("z", 0.0))}
+                    parsed = {}
+                    valid_coords = True
+                    for axis in ("x", "y", "z"):
+                        raw_v = sp.get(axis, 0.0)
+                        if isinstance(raw_v, bool) or not isinstance(raw_v, (int, float)):
+                            valid_coords = False
+                            break
+                        fv = float(raw_v)
+                        if not math.isfinite(fv):
+                            valid_coords = False
+                            break
+                        parsed[axis] = fv
+                    if valid_coords:
+                        coords = parsed
                 out.append(BrainNode(
                     id=str(node.get("id") or fm.get("id") or ""),
                     content=self._content(node),
@@ -918,8 +948,13 @@ class BrainEngine:
                 "它们不会进 mdcg_remember（静默吞参＝声明静默失效，issue #364）；"
                 "请在方法签名里显式声明并透传"
                 % (sorted(_kw),))
+        if isinstance(importance, bool) or not isinstance(importance, (int, float)):
+            raise ValueError("importance 必须是有限数值")
+        imp = float(importance)
+        if not math.isfinite(imp):
+            raise ValueError("importance 必须是有限数值")
         args = {"content": content, "layer": "contextual", "gated": False,
-                "importance": float(importance), "tags": list(tags or [])}
+                "importance": imp, "tags": list(tags or [])}
         if sensitivity is not None:
             args["sensitivity"] = sensitivity
         if role is not None:
@@ -927,8 +962,17 @@ class BrainEngine:
         if condition_space is not None:
             args["condition_space"] = condition_space
         if spatial_coordinates:
-            args["spatial"] = {"coords3d": {k: float(v)
-                                            for k, v in spatial_coordinates.items()}}
+            if not isinstance(spatial_coordinates, dict):
+                raise ValueError("spatial_coordinates 必须是字典")
+            clean_coords = {}
+            for k, v in spatial_coordinates.items():
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    raise ValueError(f"spatial_coordinates[{k!r}] 必须是有限数值")
+                fv = float(v)
+                if not math.isfinite(fv):
+                    raise ValueError(f"spatial_coordinates[{k!r}] 必须是有限数值")
+                clean_coords[k] = fv
+            args["spatial"] = {"coords3d": clean_coords}
         r = self.store.client.call("mdcg_remember", args)
         if not r.get("ok") or not r.get("id"):
             raise BrainError("mdcg_remember 未成功：%r" % (r,))

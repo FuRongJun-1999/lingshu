@@ -25,6 +25,8 @@ from .. import _pathguard as _ling_pathguard  # noqa: F401  (import 即执行，
 
 import sqlite3
 import json
+from collections import namedtuple as _namedtuple
+from collections.abc import Mapping
 import time
 import math
 import uuid
@@ -57,6 +59,9 @@ except ImportError:  # 直跑 fallback（裸名互导）
 # 只放开 ① 层（非白名单名的 cwd 解析面）；② 层自 #750 残余修复起不随逃生口
 # 放开——白名单名受控面未命中即失败，不再交还标准 PathFinder（A/D/E 臂封死）。
 from . import contradiction as _contradiction
+import logging
+_log = logging.getLogger(__name__)
+
 
 from .component_resolver import (
     COMPONENT_NAMES as _COMPONENT_NAMES,
@@ -112,6 +117,9 @@ _MAIN_DIVERGENCE_REASON = {"negation": "polarity", "numeric": "number"}
 # 条件空间（四维声明）
 # =============================================================================
 
+_DEDUP_CAND = _namedtuple("_DedupCand", ["id", "content", "tags", "condition_space"])
+
+
 @dataclass
 class ConditionSpace:
     """条件空间声明 · 协议 0.0.4 节"""
@@ -151,6 +159,22 @@ class ConditionSpace:
         elif not isinstance(d['time_window'], (tuple, list)):
             d['time_window'] = (d['time_window'], d['time_window'])
         d['time_window'] = tuple(d['time_window'])
+        # #2610（批一百一十五）：time_window 归一为**二元数值**窗——外部卡可写
+        # 任意长度/任意类型（实测 `[0, 10, 20]` 落成 3-tuple、`["a","b"]` 落成
+        # 混型），`_conditions_mergeable` 的二元组 unpack 对其
+        # ValueError/TypeError（M5 判同链对毒窗口崩）。沿本方法既有健壮性
+        # 口径（缺字段补默认/#267 丢未知键）：非二元或含非数值元素 ⇒ 补默认窗。
+        _tw = d['time_window']
+        # #342 契约形态（全 None 窗）原样保留：core 产出的 [null, null] 经
+        # from_legacy 回落到 created_at（test_342 构造式锚）。
+        if not all(v is None for v in _tw):
+            # #2610（批一百一十五）：非 #342 形态的元数/数值性闸——外部卡
+            # `[0, 10, 20]` 落成 3-tuple、`["a","b"]` 落成混型 tuple ⇒ M5 判同
+            # 链 unpack ValueError/TypeError（实测函数级崩）。补默认窗。
+            if (len(_tw) != 2
+                    or not all(isinstance(v, (int, float))
+                               and not isinstance(v, bool) for v in _tw)):
+                d['time_window'] = (0.0, 0.0)
         return cls(**d)
 
 
@@ -331,10 +355,10 @@ def _json_tags(value) -> list:
 # =============================================================================
 
 def _finite_or(x, default: float) -> float:
-    """有限则返回 `float(x)`，否则（非数 / NaN / ±inf）返回 `default`。见 #185。"""
+    """有限且可转为 float 时返回数值，否则（含溢出）返回 `default`。见 #185。"""
     try:
         v = float(x)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return v if math.isfinite(v) else default
 
@@ -357,10 +381,20 @@ def _require_finite(name: str, x) -> float:
     """
     try:
         v = float(x)
-    except (TypeError, ValueError):
-        raise ValueError(f"{name} 必须是实数，收到 {type(x).__name__}: {x!r}")
+    except (TypeError, ValueError, OverflowError):
+        try:
+            detail = repr(x)
+        except (ValueError, OverflowError):
+            detail = f"<{type(x).__name__} repr unavailable>"
+        raise ValueError(
+            f"{name} 必须是实数，收到 {type(x).__name__}: {detail}")
     if not math.isfinite(v):
-        raise ValueError(f"{name} 必须是有限实数（拒绝 NaN/±inf），收到 {x!r}")
+        try:
+            detail = repr(x)
+        except (ValueError, OverflowError):
+            detail = f"<{type(x).__name__} repr unavailable>"
+        raise ValueError(
+            f"{name} 必须是有限实数（拒绝 NaN/±inf），收到 {detail}")
     return v
 
 
@@ -512,13 +546,19 @@ def _scan_esc_number(text: str, i: int):
     if j < n and text[j] in "+-":
         j += 1
     int_start = j
-    while j < n and text[j].isdigit():
+    # #2607（批一百一十四）：只认 ASCII 数字——`isdigit()` 对全角/阿拉伯-印度
+    # 等非 ASCII 数字也为 True，但**全角小数点 `．` 不被消费** ⇒ 词元在全角
+    # 数字后截断（实测 `"value > ０．９"` 词元="０" ⇒ threshold=0.0，设计者
+    # 意图 0.9——**阈值静默塌缩到 0.0，危机触发器对一切值无条件触发**，#747
+    # 自述的最危险方向）。非 ASCII 数字词元一律"读不准" ⇒ None 回落（不猜，
+    # 与 #747 三闸同纪律）。
+    while j < n and text[j] in "0123456789":
         j += 1
     has_int = j > int_start
     if j < n and text[j] == ".":
         j += 1
         frac_start = j
-        while j < n and text[j].isdigit():
+        while j < n and text[j] in "0123456789":
             j += 1
         if not has_int and j == frac_start:
             return None
@@ -529,7 +569,7 @@ def _scan_esc_number(text: str, i: int):
         if k < n and text[k] in "+-":
             k += 1
         exp_start = k
-        while k < n and text[k].isdigit():
+        while k < n and text[k] in "0123456789":
             k += 1
         if k > exp_start:
             j = k
@@ -542,10 +582,15 @@ def _esc_has_second_comparison(text: str) -> bool:
     #747：本解析器只认**单个**简单比较。`"value > 0.1 and value < 0.2"` 这类复合
     条件若只取首个界，会让后半静默失效 ⇒ 检出即让调用方**回落**（`None`），不猜。
     """
-    if any(ch in "<>=!" for ch in text):
+    if any(ch in "<>=!|&" for ch in text):
+        # #2595（批一百一十三）：检出集补 `|`/`&`——`"value > 0.9 || x"` 的
+        # 管道符不在旧检出集，`||` 也不是独立词 "or" ⇒ 复合 OR 分支静默失效
+        # （闸把设计者的 OR 收紧成 AND，危机该触发时不触发；与 #747 的
+        # 「后半静默失效」失效方向同族）。fail-closed：检出即回落。
         return True
-    return (_find_standalone_word(text, "and") >= 0
-            or _find_standalone_word(text, "or") >= 0)
+    lowered = text.lower()
+    return (_find_standalone_word(lowered, "and") >= 0
+            or _find_standalone_word(lowered, "or") >= 0)
 
 
 def _parse_escalation_value_bound(condition: str):
@@ -617,7 +662,19 @@ def _parse_escalation_value_bound(condition: str):
 
 
 def _eval_escalation_value_bound(op: str, threshold: float, value) -> bool:
-    """按解析出的算符比较 `value` 与 `threshold`（#57 求值侧，纯函数）。"""
+    """按解析出的算符比较 `value` 与 `threshold`（#57 求值侧，纯函数）。
+
+    #2150：`value` 侧补类型/有限性闸（与阈值侧 #747 的三闸同口径）——
+    修前裸比较：非数值对象可用富比较伪造布尔让触发器**无条件命中**、`str`
+    让 TypeError 逃出公开 API（无 error 返回体）。不可判一律 False（fail-closed，
+    与 NaN 比较恒假的既有语义一致）。
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if isinstance(value, float) and math.isnan(value):
+        return False    # NaN 无序（触发器语义不可判）⇒ fail-closed；
+                        # ±inf 的**有序**比较语义保留（-inf < 0.2 照常触发，
+                        # 与 #2162 的边界声明一致）
     if op == ">":
         return value > threshold
     if op == ">=":
@@ -908,6 +965,7 @@ class SelfModel:
         try:
             hook()
         except Exception:  # noqa: BLE001 —— 持久化是旁路，失败不阻断模型变更
+            _log.debug("core.py silent-except：持久化是旁路，失败不阻断模型变更", exc_info=True)
             pass
 
     def update(self, **kwargs):
@@ -1117,11 +1175,23 @@ class SelfModel:
         （待裁清单尚无该条；D-54/D-55 是 #114 的权重与 0 值语义，非本件）。
         """
         t_total = _require_finite("t_total", t_total)
+        # 值域闸（lingshu #206 待裁两分支的「归一信任值」分支，2026-11-07 裁决）：
+        # T ∈ [0,1]（_trust() 声明口径）——有限越界值（如 42.0）不再原样接受，
+        # 长期层不可被越界值无条件推过阈值。既有「累计量」读法（0..99）随裁决
+        # 一并改归一口径（tests/test_self_model_history.py 同步适配）。
+        if not (0.0 <= t_total <= 1.0):
+            raise ValueError(
+                "#206 t_total 须为归一信任值 [0,1]，收到 %r"
+                % (t_total,))
+        validated_p_trust = (
+            None if p_trust is None else _require_finite("p_trust", p_trust))
+        validated_p_gap = (
+            None if p_gap is None else _require_finite("p_gap", p_gap))
         self.trust_state["t_total"] = t_total
-        if p_trust is not None:
-            self.trust_state["p_trust"] = _require_finite("p_trust", p_trust)
-        if p_gap is not None:
-            self.trust_state["p_gap"] = _require_finite("p_gap", p_gap)
+        if validated_p_trust is not None:
+            self.trust_state["p_trust"] = validated_p_trust
+        if validated_p_gap is not None:
+            self.trust_state["p_gap"] = validated_p_gap
         self.trust_history.append({"round": round_no, "t_total": t_total, "at": time.time()})
         if len(self.trust_history) > self.TRUST_HISTORY_MAX:
             self.trust_history = self.trust_history[-self.TRUST_HISTORY_MAX:]
@@ -1262,6 +1332,7 @@ class _ThreadConn:
         try:
             self.conn.close()
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass  # 已关闭/被其它线程回收：关闭是尽力而为，不阻断生命周期收尾
 
     def __del__(self):
@@ -1269,6 +1340,7 @@ class _ThreadConn:
         try:
             self.close()
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
 
 
@@ -1536,8 +1608,10 @@ class LayeredStore:
                 try:
                     self.conn.execute("PRAGMA journal_size_limit=512000000")
                 except Exception:
+                    _log.debug("core.py silent-except：旁路异常", exc_info=True)
                     pass
             except Exception:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 pass
         # ③ 启动重试（2026-09-01 修复③）：建表/初始化失败（写锁竞争超时）
         #    指数退避重试 3 次再退出——不再一次性崩溃
@@ -1621,6 +1695,7 @@ class LayeredStore:
             if not _is_mem:
                 c.execute("PRAGMA journal_size_limit=512000000")
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
         # #93：外键强制是**连接级**开关——SQLite 默认 `foreign_keys=OFF`，建表块里
         # 声明的两条 `FOREIGN KEY ... REFERENCES nodes(id)` 因此**没有约束力**，
@@ -1789,6 +1864,7 @@ class LayeredStore:
                 else:
                     conn.rollback()
             except Exception:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 pass
             raise
         finally:
@@ -1820,6 +1896,7 @@ class LayeredStore:
                                 for t, c in self._SCHEMA_COLUMNS.items())):
                     return
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass  # 只读校验异常 → 保守回退到原建表路径（IF NOT EXISTS 幂等）
         # 节点表（含层标识）
         c.execute('''
@@ -1861,6 +1938,7 @@ class LayeredStore:
             try:
                 c.execute(f"ALTER TABLE nodes ADD COLUMN {col_sql}")
             except Exception:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 pass
         # 边表
         c.execute('''
@@ -1877,6 +1955,7 @@ class LayeredStore:
         try:
             c.execute("ALTER TABLE edges ADD COLUMN source_evidence TEXT DEFAULT 'extracted'")
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
         # 索引
         c.execute('CREATE INDEX IF NOT EXISTS idx_nodes_layer ON nodes(layer)')
@@ -1895,6 +1974,7 @@ class LayeredStore:
         try:
             c.execute("ALTER TABLE blindspots ADD COLUMN predictability TEXT DEFAULT 'pending_assessment'")
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
         c.execute('''
             CREATE TABLE IF NOT EXISTS skills (
@@ -1915,6 +1995,7 @@ class LayeredStore:
         try:
             c.execute("ALTER TABLE promotion_proposals ADD COLUMN content_hash TEXT DEFAULT ''")
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
         # #778-F4（加固不对称）：本表**不声明** `FOREIGN KEY(node_id) REFERENCES
         # nodes(id)`——对照边表（`edges` 有两条 `REFERENCES nodes(id)` ＋ #93 孤儿
@@ -2250,6 +2331,11 @@ class LayeredStore:
 
     def get_meta(self, key: str = None) -> dict:
         """读引擎元数据：key 指定返回 {key: value}，None 返回全部。"""
+        # 自主发现（参数类型，与 set_meta 对称）：key 此前不做类型闸——传 int 会直接
+        # 当 SQL 参数（实测 get_meta(123) -> {}），调用方把「参数写错」误读成「该键不存在」。
+        # 现 fail-loud：非 str 或纯空白 → 可读 TypeError（与 set_meta 的 key 闸同口径）。
+        if key is not None and (not isinstance(key, str) or not key.strip()):
+            raise TypeError("get_meta 的 key 必须是非空字符串或 None，收到 %r" % (key,))
         if key is not None:
             c = self.conn.cursor()
             c.execute("SELECT value FROM engine_meta WHERE key = ?", (key,))
@@ -2311,6 +2397,11 @@ class LayeredStore:
         实例写治理键 ⇒ `PermissionError`（判据与边界见
         `_assert_meta_key_writable` docstring）。非治理键照旧放行。
         """
+        # 自主发现（key 类型）：set_meta 此前不校验 key——传 int 可把非字符串键写进
+        # engine_meta（实测 set_meta(123, "v") 成功），此后按 str 键读取永远查不到，
+        # 形成不可见的脏行。现 fail-loud：非 str 或纯空白 → 可读 TypeError（零写入）。
+        if not isinstance(key, str) or not key.strip():
+            raise TypeError("set_meta 的 key 必须是非空字符串，收到 %r" % (key,))
         self._assert_meta_key_writable(key)
         with self._lock:
             c = self.conn.cursor()
@@ -2821,6 +2912,12 @@ class LayeredStore:
         ⇒ `PermissionError`（fail-closed、零落库）。本地层（knowledge/context/self）
         的增信路径不受影响（SUB 对自己节点的复核照旧放行——`#191` 裁定 SELF 属本地层）。
         """
+        # 自主发现（参数类型/值域）：delta 此前不做类型闸——传 "x"/None 静默返回
+        # None（实测 update_node_confidence(nid, "x") -> None），置信度其实没变。
+        # 现 fail-loud：非实数或非有限 → 可读 TypeError。
+        if (not isinstance(delta, (int, float)) or isinstance(delta, bool)
+                or not math.isfinite(float(delta))):
+            raise TypeError("update_node_confidence 的 delta 必须是有限实数，收到 %r" % (delta,))
         delta = _finite_or(delta, 0.0)
         # 闸落在 UPDATE 之前（本方法已挂 @_transactional ⇒ 被拒时零落库）。
         self.assert_node_writable_by_role(node_id, action="改写共享层节点的 confidence")
@@ -2854,6 +2951,11 @@ class LayeredStore:
         ★本笔合成：两分支都委派给批量单点（不复制实现）——`touch=True` 走与 #571
         逐位一致的默认入口，`touch=False` 多传一个 `touch` 形参；故「单节点入口委派
         批量单点」与「不刷新近因」两套语义并存。"""
+        # 自主发现（参数类型）：node_id 此前不做类型闸——传 int/None 会被当 SQL 参数，
+        # 静默返回 None（实测 increment_access(123) -> None），近因计数实际没写，调用方
+        # 以为刷新成功。现 fail-loud：非 str 或纯空白 → 可读 TypeError（零写入）。
+        if not isinstance(node_id, str) or not node_id.strip():
+            raise TypeError("increment_access 的 node_id 必须是非空字符串，收到 %r" % (node_id,))
         if touch:
             self.increment_access_many([node_id])
         else:
@@ -2889,6 +2991,27 @@ class LayeredStore:
         把「被吞掉的失败」改为「被上报的失败」，**不**改锁等待取向（改锁等待属
         语义变更，见报告「取向题：要不要为访问计数等锁」）。
         """
+        # 自主发现（参数类型 · 批量兄弟入口）：`increment_access` 已在类型闸镜像里补了
+        # 非空 str 闸，但**它委派的批量入口零闸**——三条静默失效：
+        # ① `increment_access_many([123])` 把 int 当 SQL 参数，UPDATE 命中 0 行、
+        #   不抛（实测返回 None，access_count 不变）⇒ 调用方以为刷新成功；
+        # ② `increment_access_many("ab")`（忘包 list）按**逐字符**迭代，实测
+        #   把 `a`/`b` 两个单字符 id 各 +1、目标 `ab` 纹丝不动——**静默写错实体**，
+        #   这是本方法最重的失效方向；
+        # ③ 混批里的非 str/空串被 `if i` 静默丢弃，调用方无从得知少记了几条。
+        # 修法：入口 fail-loud（容器类型 + 逐元素非空 str）——非 list/tuple 容器
+        # 直接拒，逐字符迭代即 ② 的成因。`None`/空序列保持既有「无事可做」语义。
+        if node_ids is None:
+            return
+        if not isinstance(node_ids, (list, tuple)):
+            raise TypeError(
+                "increment_access_many 的 node_ids 必须是 list/tuple（不是单个字符串——"
+                "逐字符迭代会更新错误实体），收到 %r" % (type(node_ids).__name__,))
+        bad = [i for i in node_ids if not isinstance(i, str) or not i.strip()]
+        if bad:
+            raise TypeError(
+                "increment_access_many 的 node_ids 每项必须是非空字符串，收到非法项 %r"
+                % (bad[:3],))
         ids = [i for i in (node_ids or []) if i]
         if not ids:
             return
@@ -3034,6 +3157,11 @@ class LayeredStore:
         `EdgeType(row[3])` / `ConditionSpace.from_json(row[4])` 使单条坏边
         中断所有边读取）。
         """
+        # 自主发现（参数类型）：edge_id 此前不做类型闸——传 int/None 直接当 SQL 参数，
+        # 恒返回 None（实测 get_edge(123) -> None），调用方把「参数写错」误读成
+        # 「该边不存在」。现 fail-loud：非 str 或纯空白 → 可读 TypeError。
+        if not isinstance(edge_id, str) or not edge_id.strip():
+            raise TypeError("get_edge 的 edge_id 必须是非空字符串，收到 %r" % (edge_id,))
         c = self.conn.cursor()
         c.execute("SELECT * FROM edges WHERE id=?", (edge_id,))
         row = c.fetchone()
@@ -3076,6 +3204,11 @@ class LayeredStore:
         SUB 可自行把结构层间的边置为 `verified=1`、`confidence=1.0`。
         判据来源：公开 issue #234「建议修复 2」＋ `_assert_edge_role`。
         """
+        # 自主发现（参数类型）：edge_id 此前不做类型闸——传 None/int 直接当 SQL 参数，
+        # 静默返回 None/False（实测 verify_edge(None) -> None），调用方把「参数写错」
+        # 误读成「该边不存在/未验证」。现 fail-loud：非 str 或纯空白 → 可读 TypeError。
+        if not isinstance(edge_id, str) or not edge_id.strip():
+            raise TypeError("verify_edge 的 edge_id 必须是非空字符串，收到 %r" % (edge_id,))
         if self.role != Role.PRIMARY:
             edge = self.get_edge(edge_id)
             if edge is not None:
@@ -3149,6 +3282,11 @@ class LayeredStore:
         """
         conditions = []
         params = []
+        # 自主发现（参数类型）：layer 此前直接读 `.value`——传 str/int 抛不可读
+        # AttributeError（'str' object has no attribute 'value'）。现 fail-loud：
+        # 非 MemoryLayer 且非 None → 可读 TypeError（不查库）。
+        if layer is not None and not isinstance(layer, MemoryLayer):
+            raise TypeError("layer 必须是 MemoryLayer 或 None，收到 %r" % (layer,))
         if layer is not None:
             conditions.append("layer=?")
             params.append(layer.value)
@@ -3185,9 +3323,11 @@ class LayeredStore:
             try:
                 nodes.append(STNode.from_row(tuple(row)))
             except Exception:      # noqa: BLE001 —— 坏行不该毒化整层（#267）
+                _log.debug("core.py silent-except：坏行不该毒化整层（#267）", exc_info=True)
                 try:
                     skipped.append(row[0])
                 except Exception:  # noqa: BLE001
+                    _log.debug("core.py silent-except：旁路异常", exc_info=True)
                     skipped.append(None)
         return nodes, skipped
 
@@ -3212,11 +3352,68 @@ class LayeredStore:
             try:
                 edges.append(STEdge.from_row(tuple(row)))
             except Exception:      # noqa: BLE001 —— 坏行不该毒化整批（#653）
+                _log.debug("core.py silent-except：坏行不该毒化整批（#653）", exc_info=True)
                 try:
                     skipped.append(row[0])
                 except Exception:  # noqa: BLE001
+                    _log.debug("core.py silent-except：旁路异常", exc_info=True)
                     skipped.append(None)
         return edges, skipped
+
+    def _dedup_candidates(self, modality: str):
+        """#661：M5 去重候选的窄列投影（id / content / tags / condition_space）。
+
+        修前 `add_perception` 经 `query_nodes(layer=KNOWLEDGE, limit=-1)` 全列
+        装载候选——每行 `STNode.from_row` 严格反序列化（spatial/semantic/state
+        三处 json.loads ＋ 全字段构造），而判同循环实际只访问 4 个字段 ⇒ 写入
+        代价随知识层规模线性增长且大头花在「判同根本不用的列」上（issue #661
+        实测 7.1→52.6 ms/条随规模增长）。
+
+        本方法保持与 `query_nodes` **同 WHERE**（layer=KNOWLEDGE ＋ modality ＋
+        importance≥0）、**同 ORDER**（importance DESC, last_access DESC）、
+        **同 LIMIT -1 语义**，仅把投影收窄到判同四列 ⇒ 候选集合与顺序逐位等价、
+        判同输入逐位不变 ⇒ 判同结果逐位不变。坏行容错与 #267 同款（跳过该行，
+        id 如实计入 `last_skipped_rows`）。命中后的合并路径仍由
+        `get_node(best.id)` 回捞完整节点（#223 并面），不经窄行——窄行仅允许
+        在判同循环内使用（守卫
+        `tests/test_issue661_dedup_narrow_projection_guard.py` 钉源码锚）。
+
+        判据来源：issue #661（写入代价随库规模线性增长）＋「零语义风险窄列
+        优化」路径（判同输入不变 ⇒ 判同结果不变；预筛/截断类修法须先有召回
+        等价判据，另案）。
+        边界（如实标注）：①仍是全表行扫描——`nodes.content` 无索引，`LIKE`
+        预筛同样全扫（#297 边界已声明），本修只省「判同不用的列的反序列化」，
+        不改线性复杂度，根治（倒排索引）待召回判据补齐；②`_conditions_mergeable`
+        的 `cs` 侧（新写入侧）不受影响；③`last_skipped_rows` 与全列装载共用
+        同一槽位——`add_perception` 内无其它 query_nodes 调用，语义不变。
+        """
+        c = self.conn.cursor()
+        c.execute(
+            "SELECT id, content, tags, condition_space FROM nodes"
+            " WHERE layer=? AND modality=? AND importance>=?"
+            " ORDER BY importance DESC, last_access DESC",
+            (MemoryLayer.KNOWLEDGE.value, modality, 0.0),
+        )
+        out, skipped = [], []
+        for row in c.fetchall():
+            try:
+                out.append(_DEDUP_CAND(
+                    id=row[0],
+                    content=row[1],
+                    # #2380：tags 列与 from_row 同口径（无条件 json.loads）——
+                    # 修前 `if row[2] else []` 对 tags=NULL 宽容收进候选，而
+                    # from_row 对同一行抛 TypeError 跳过 ⇒ 候选集合不等价、
+                    # M5 判同结果变化（违背 #1265「逐位不变」承诺）。
+                    tags=json.loads(row[2]),
+                    condition_space=ConditionSpace.from_json(row[3]),
+                ))
+            except (IndexError, ValueError, TypeError, KeyError):
+                # 坏行真实面：坏 JSON（JSONDecodeError ⊂ ValueError）/缺字段
+                # （KeyError/TypeError）/列越界（IndexError）——收窄类型而非
+                # 宽 except（#170 口径：新增不进基线）。跳过该行并如实计数。
+                skipped.append(row[0])
+        self.last_skipped_rows = skipped
+        return out
 
     def query_nodes_by_time(self, start_ts: float = None, end_ts: float = None,
                             limit: int = None) -> List[STNode]:
@@ -3237,6 +3434,17 @@ class LayeredStore:
         ——`session_summary` 本就需全量分窗，代价与既有行为同阶（旧实现也扫表，
         只是多了 500 截断）。
         """
+        # 自主发现（参数类型）：start_ts/end_ts/limit 此前都不做类型闸——传 str 的时间边界
+        # 静默返回 []（实测 query_nodes_by_time("x", "y") -> []）；limit 传 str 直接进 SQL
+        # 抛不可读 `IntegrityError: datatype mismatch`。现 fail-loud：可读 TypeError。
+        for _n, _v in (("start_ts", start_ts), ("end_ts", end_ts)):
+            if _v is not None and (isinstance(_v, bool) or not isinstance(_v, (int, float))
+                                   or not math.isfinite(float(_v))):
+                raise TypeError("query_nodes_by_time 的 %s 必须是有限实数或 None，收到 %r"
+                                % (_n, _v))
+        if limit is not None and (isinstance(limit, bool)
+                                 or not isinstance(limit, (int, float))):
+            raise TypeError("query_nodes_by_time 的 limit 必须是数值或 None，收到 %r" % (limit,))
         conds, params = [], []
         if start_ts is not None:
             conds.append("temporal_coordinate >= ?")
@@ -3288,6 +3496,11 @@ class LayeredStore:
         ② `subgraph` 的同款 IN 查询（其候选集来自本函数返回的 ≤max_nodes 条，天然
         有界）不在本件。
         """
+        # 自主发现（参数类型）：start_id 此前不做类型闸——传 int/None 直接当 SQL 参数，
+        # 恒返回 []（实测 traverse(123) -> []），调用方把「参数写错」误读成「该起点无后继」。
+        # 现 fail-loud：非 str 或纯空白 → 可读 TypeError。
+        if not isinstance(start_id, str) or not start_id.strip():
+            raise TypeError("traverse 的 start_id 必须是非空字符串，收到 %r" % (start_id,))
         c = self.conn.cursor()
         rel_clause, params = "", []
         if relation_types:
@@ -3374,6 +3587,11 @@ class LayeredStore:
         返回 {root, node_count, edge_count, nodes: {id: {name, importance}}, edges}
         """
         # ① 递归遍历收集子图节点（默认沿归属/因果/相似三类边向指定方向扩展）
+        # 自主发现（参数类型）：root_id 此前不做类型闸——传 int/None 会被原样回填进
+        # 结果（实测 subgraph(123) -> {'root': 123, 'node_count': 1, ...}），调用方拿到
+        # 一个「根是整数」的伪子图。现 fail-loud：非 str 或纯空白 → 可读 TypeError。
+        if not isinstance(root_id, str) or not root_id.strip():
+            raise TypeError("subgraph 的 root_id 必须是非空字符串，收到 %r" % (root_id,))
         nodes = self.traverse(root_id, relation_types=relation_types or
                               ["hierarchical", "causal", "similar"],
                               direction=direction, max_depth=max_depth)
@@ -3397,6 +3615,7 @@ class LayeredStore:
                 nm = json.loads(row["state_attributes"] or "{}").get("name", "") \
                     or row["id"][:24]
             except Exception:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 nm = row["id"][:24]
             names[row["id"]] = {"name": nm, "importance": row["importance"]}
         return {"root": root_id, "node_count": len(node_ids),
@@ -3418,14 +3637,45 @@ class LayeredStore:
         200：总节点=200 找到目标，201 起一律找不到（9/9 与候选集一致）。
         改为全量候选（`limit=-1`，SQLite `LIMIT -1` = 不限条数，与同文件
         `get_layer_nodes` / #258 / #297 同款口径），本机实测总节点 502 时仍能命中。
+        if (isinstance(time_radius, bool) or not isinstance(time_radius, (int, float))
+                or not math.isfinite(time_radius) or time_radius < 0):
+            raise ValueError("spatiotemporal_query：time_radius 须为非负有限值，收到 %r"
+                             % (time_radius,))
+        if (isinstance(space_radius, bool) or not isinstance(space_radius, (int, float))
+                or not math.isfinite(space_radius) or space_radius < 0):
+            raise ValueError("spatiotemporal_query：space_radius 须为非负有限值，收到 %r"
+                             % (space_radius,))
         判据来源：公开 issue #264（「低 importance 但时空紧邻的记忆永远查不到」）
         ＋ 分诊表 `triage_lingshu_ALL.md` 行 264。
+
+        #2163：两半径此前零校验——`abs(...) > time_radius` 对 NaN 恒 False ⇒
+        半径传 NaN 等价于「无限大」（实测把时间相隔 365 天、空间相隔 1000 的节点
+        拉进结果）；±inf 时分数 `t_dist/radius + s_dist/radius` 的分母为 inf
         边界（削掉的判别力/代价，如实标注）：①全量候选使每次调用为 O(N) 全表
         扫描并逐行反序列化，代价随库规模线性增长（旧实现固定 ≤200 条）；②issue
         建议 1 的「几何/时间谓词下推 SQL」**未**采纳——那属取数路径的独立面，
         本件只做「候选视野与 docstring 声明对齐」这一最小修法；③仍不返回
         `truncated` 标记（issue 建议 2），因为本修法后已无截断。
+
+        #2163：两半径 fail-closed——`abs(...) > time_radius` 对 NaN 恒 False ⇒
+        半径传 NaN 等价于「无限大」（实测把时间相隔 365 天、空间相隔 1000 的节点
+        拉进结果）；±inf 时分数 `t_dist/radius + s_dist/radius` 分母为 inf ⇒
+        相隔一年的节点被评为 0.0 零距离排最前。半径必须非负有限。
         """
+        # 自主发现（参数类型）：center_node_id 此前不做类型闸——传 int/None 直接当 SQL
+        # 参数（实测 spatiotemporal_query(123) -> []），调用方把「参数写错」误读成
+        # 「该中心无时空近邻」。现 fail-loud：非 str 或纯空白 → 可读 TypeError。
+        if not isinstance(center_node_id, str) or not center_node_id.strip():
+            raise TypeError("spatiotemporal_query 的 center_node_id 必须是非空字符串，收到 %r"
+                            % (center_node_id,))
+        if (isinstance(time_radius, bool) or not isinstance(time_radius, (int, float))
+                or not math.isfinite(time_radius) or time_radius < 0):
+            raise ValueError("spatiotemporal_query：time_radius 须为非负有限值，收到 %r"
+                             % (time_radius,))
+        if (isinstance(space_radius, bool) or not isinstance(space_radius, (int, float))
+                or not math.isfinite(space_radius) or space_radius < 0):
+            raise ValueError("spatiotemporal_query：space_radius 须为非负有限值，收到 %r"
+                             % (space_radius,))
         center = self.get_node(center_node_id)
         if center is None:
             return []
@@ -3462,6 +3712,11 @@ class LayeredStore:
         等图算法的取边都经本入口，一条坏边即整体中断的历史（issue #653 读数）
         就此消除。跳过的边 id 记入 `self.last_skipped_edges`（每次调用刷新）。
         """
+        # 自主发现（参数类型）：node_id 此前不做类型闸——传 int/None 直接当 SQL 参数，
+        # 恒返回 []（实测 get_outgoing_edges(123) -> []），调用方把「参数写错」误读成「该节点无出边」。
+        # 现 fail-loud：非 str 或纯空白 → 可读 TypeError。
+        if not isinstance(node_id, str) or not node_id.strip():
+            raise TypeError("get_outgoing_edges 的 node_id 必须是非空字符串，收到 %r" % (node_id,))
         c = self.conn.cursor()
         c.execute("SELECT * FROM edges WHERE source_id=?", (node_id,))
         edges, skipped = self._tolerant_edges(c.fetchall())
@@ -3473,6 +3728,11 @@ class LayeredStore:
 
         #653：与 `get_outgoing_edges` 同款逐行容错（见其 docstring）。
         """
+        # 自主发现（参数类型）：node_id 此前不做类型闸——传 int/None 直接当 SQL 参数，
+        # 恒返回 []（实测 get_incoming_edges(123) -> []），调用方把「参数写错」误读成「该节点无入边」。
+        # 现 fail-loud：非 str 或纯空白 → 可读 TypeError。
+        if not isinstance(node_id, str) or not node_id.strip():
+            raise TypeError("get_incoming_edges 的 node_id 必须是非空字符串，收到 %r" % (node_id,))
         c = self.conn.cursor()
         c.execute("SELECT * FROM edges WHERE target_id=?", (node_id,))
         edges, skipped = self._tolerant_edges(c.fetchall())
@@ -3635,6 +3895,11 @@ class LayeredStore:
         语义（#145/#215 判据不动），也**不**把 `find_cycles` 改成生成器（保留列表
         返回以兼容既有调用）。
         """
+        # 自主发现（参数类型）：max_depth 此前不做类型闸——传 str 的深度上限静默返回 []
+        # （实测 find_cycles("x") -> []），调用方把「参数写错」误读成「无环」。现 fail-loud：
+        # 非整数 → 可读 TypeError。
+        if isinstance(max_depth, bool) or not isinstance(max_depth, int):
+            raise TypeError("find_cycles 的 max_depth 必须是整数，收到 %r" % (max_depth,))
         out_edges: Dict[str, List[STEdge]] = {}
         nodes: Set[str] = set()
         # #653：批量读经 `_tolerant_edges`——坏边（如 condition_space 非法 JSON
@@ -3853,11 +4118,52 @@ class LayeredStore:
         """
         if x is None:
             return 0.0
+        # 自主发现（衰减因子值域）：`factor` 是**每周期衰减量**，契约 ∈[0,1]
+        # （见 `time_core.cred_step` docstring「decay 是每周期衰减量」），但本入口
+        # 旧实现不做任何值域闸：
+        #   · factor < 0 ⇒ ratio > 1 ⇒ gamma < 0 ⇒ cred 按 e^{+|γ|dt} **放大**，
+        #     confidence/importance 越过 [0,1] 上界（实测 factor=-0.5 把 0.8 抬到
+        #     1.2，随后阈值/排序都把它当「最高可信」）；
+        #   · factor = NaN ⇒ ratio = NaN ⇒ gamma = NaN ⇒ cred 返回 NaN ⇒ 写库为
+        #     NULL——本函数**自己造出** #185 那类坏行（该 issue 的前提正是「不得让
+        #     已入库数据把整轮衰减打断」）；
+        #   · factor > 1 经 `ratio <= 0` 分支静默归 0 ⇒ 一次调用清空全部置信度，
+        #     调用方无法察觉参数写错。
+        # 现 fail-loud：非有限或越界一律拒绝（零写入），合法 [0,1] 行为不变。
+        try:
+            _f = float(factor)
+        except (TypeError, ValueError) as exc:
+            raise TypeError("decay factor 必须是实数，收到 %r" % (factor,)) from exc
+        if not math.isfinite(_f) or not (0.0 <= _f <= 1.0):
+            raise ValueError("decay factor 必须是 [0, 1] 内的有限值，收到 %r" % (factor,))
+        factor = _f
+        if dt == 0.0:
+            return x
         ratio = 1.0 - factor
         if ratio <= 0.0:
             return 0.0
         gamma = -math.log(ratio) / self._DECAY_PERIOD_SECONDS
         return cred(x, 0.0, gamma, dt)
+
+    @staticmethod
+    def _row_decay_dt(created_at, interval_start, now, dt: float) -> float:
+        """Do not age a comparable newborn row before its creation.
+
+        An existing cursor and ``start < created_at <= now`` establish that the
+        row was born during this interval. A first clock tick retains #176's
+        one-period bootstrap. Missing/nonfinite/future timestamps retain the
+        existing interval: injected clocks need not share the creation clock's
+        epoch, so those timestamps do not establish a comparable birth time.
+        """
+        if interval_start is None:
+            return dt
+        try:
+            born = float(created_at)
+        except (TypeError, ValueError, OverflowError):
+            return dt
+        if math.isfinite(born) and interval_start < born <= now:
+            return min(dt, now - born)
+        return dt
 
     @_transactional
     def decay_cycle(self, factor: float = 0.02, min_confidence: float = 0.1, now=None):
@@ -3924,6 +4230,33 @@ class LayeredStore:
         ③仅把「周期」钉为 `_DECAY_PERIOD_SECONDS`（默认 60s，与
         `start_auto_decay` 默认 interval 同源），未把 γ 拆成独立配置项。
         """
+        # 自主发现（删除阈值值域）：`min_confidence` 是「低于即删」的阈值，契约
+        # ∈[0,1]；旧实现不校验——`>1` 时 `new_conf < min_confidence` 恒真 ⇒ 一次
+        # 删光全部未验证边与低于阈值的节点（实测 5 ⇒ 边 1→0、情境节点 3→0）；
+        # `<0` 时永不删除，遗忘机制整体失效且无任何信号。现 fail-loud：非实数
+        # TypeError、非有限或越界 ValueError（零写入）。
+        try:
+            _mc = float(min_confidence)
+        except (TypeError, ValueError) as exc:
+            raise TypeError("min_confidence 必须是实数，收到 %r" % (min_confidence,)) from exc
+        if not math.isfinite(_mc) or not (0.0 <= _mc <= 1.0):
+            raise ValueError("min_confidence 必须是 [0, 1] 内的有限值，收到 %r" % (min_confidence,))
+        min_confidence = _mc
+        # A whole-store cursor predates rows written between ticks (including
+        # the first writes after downtime). Apply only their post-birth span,
+        # when created_at is comparable with this clock interval. Read before
+        # _decay_dt advances the cursor; the enclosing write transaction keeps
+        # these two reads on the same snapshot. No cursor / now=None preserve
+        # the bootstrap / discrete-step contracts respectively.
+        interval_start = None
+        if now is not None:
+            last = self.get_meta(self._LAST_DECAY_META_KEY).get(self._LAST_DECAY_META_KEY)
+            try:
+                candidate_start = float(last)
+            except (TypeError, ValueError, OverflowError):
+                candidate_start = None
+            if candidate_start is not None and math.isfinite(candidate_start):
+                interval_start = candidate_start
         dt = self._decay_dt(now)
         # #720：本轮逐行容错计数（写路径也刷新一次；语义＝「本次调用跳过的坏行 id」，
         # 与装载面 `_tolerant_nodes` 的刷新口径同名同义）。下方情境段/知识段遇到
@@ -4001,7 +4334,8 @@ class LayeredStore:
                 if row[5] is None or not math.isfinite(conf):
                     conf = 0.0
                 # #176：连续核按流逝时间 dt 演化（dt=周期时 == 旧 cred_step）。
-                new_conf = self._decay_value(conf, factor, dt)
+                row_dt = self._row_decay_dt(edge.created_at, interval_start, now, dt)
+                new_conf = self._decay_value(conf, factor, row_dt)
                 if new_conf < min_confidence:
                     # 低于最小置信度，删除边
                     c.execute("DELETE FROM edges WHERE id=?", (edge.id,))
@@ -4029,10 +4363,10 @@ class LayeredStore:
             # 边界（削掉的判别力）：阈值本体**未改**（仍是 `min_confidence`）；
             # 受保护件仍经 `_is_forget_protected` 跳过（#36 不变）。判别力变化只在
             # 「≤ 阈值的低价值情境节点现在会进入遗忘面」——这正是本件要修的死区。
-            c.execute("SELECT id, importance, tags FROM nodes WHERE layer='context'")
+            c.execute("SELECT id, importance, tags, created_at FROM nodes WHERE layer='context'")
             # #720：本轮逐行容错跳过的坏行 id（两段共用，末尾一次性如实上报）。
             _bad_rows: List[str] = []
-            for nid, imp, _tags in c.fetchall():
+            for nid, imp, _tags, created_at in c.fetchall():
                 # ★优化（本笔）：旧实现传 `self.get_node(nid)` —— 那是
                 # `SELECT * FROM nodes WHERE id=?`（读**整行** + 建 `STNode`），
                 # 每节点一次；而本谓词只用 `tags` 与 `id` 两字段。现由本查询带出
@@ -4061,7 +4395,8 @@ class LayeredStore:
                 if imp is None or not math.isfinite(imp):
                     imp = 0.0
                 # #176：连续核按流逝时间 dt 演化（dt=周期时 == 旧 cred_step）。
-                new_imp = self._decay_value(imp, factor, dt)
+                row_dt = self._row_decay_dt(created_at, interval_start, now, dt)
+                new_imp = self._decay_value(imp, factor, row_dt)
                 if new_imp < min_confidence:
                     # #93：先删边再删节点（外键开启后顺序反了会 FK constraint failed）。
                     # #168：删边经唯一真源（对不可变层对端的边先落审计）
@@ -4083,10 +4418,10 @@ class LayeredStore:
             # ③ 置信度已达上限（1.0）者视为已确证，不衰减；④ 只降 confidence，
             # **不删节点**（知识层不适用情境层的自然遗忘删除）。
             c.execute('''
-                SELECT id, confidence, tags FROM nodes
+                SELECT id, confidence, tags, created_at FROM nodes
                 WHERE layer='knowledge' AND confidence > ? AND confidence < 1.0
             ''', (min_confidence,))
-            for nid, conf, _tags in c.fetchall():
+            for nid, conf, _tags, created_at in c.fetchall():
                 # ★优化（本笔）：与上一段同款——`tags` 由本查询带出，不再逐节点
                 # `get_node`（读整行 + 建 STNode）。
                 # #720：与情境段同款逐行容错——坏 `tags` 此前抛 `JSONDecodeError`
@@ -4102,8 +4437,9 @@ class LayeredStore:
                                              node_id=nid,
                                              tags=_k_tags):
                     continue
+                row_dt = self._row_decay_dt(created_at, interval_start, now, dt)
                 c.execute("UPDATE nodes SET confidence=? WHERE id=?",
-                          (self._decay_value(conf, factor, dt), nid))
+                          (self._decay_value(conf, factor, row_dt), nid))
             if _bad_rows:
                 # #720：与 `_strip_incident_edges` 本轮已记的坏 layer 行**合并**
                 # （同一轮内删边助手也往 `last_skipped_rows` 记账）——不覆盖，避免漏报。
@@ -4116,6 +4452,9 @@ class LayeredStore:
     @staticmethod
     def char_bigram_jaccard(a: str, b: str) -> float:
         """中文二元组 Jaccard 相似度（对中文友好，解决按词分割失效问题）"""
+        for _n, _v in (("a", a), ("b", b)):
+            if not isinstance(_v, str):
+                raise TypeError("char_bigram_jaccard 的 %s 必须是字符串，收到 %r" % (_n, _v))
         if not a or not b:
             return 0.0
         def bigrams(s):
@@ -4182,6 +4521,8 @@ class LayeredStore:
         """查询同义词展开：原查询整句 + 命中组词（含命中词本身，词级预筛）+ 组内同义词。
         命中词本身必须加入——整句 LIKE 无法命中只含词级的节点。
         触发判据见 `_synonym_trigger_hit`（#132：ASCII 词边界，杜绝 EMAIL→AI）。"""
+        if not isinstance(query, str):
+            raise TypeError("expand_query_terms 的 query 必须是字符串，收到 %r" % (query,))
         terms = [query]
         for group in LayeredStore.SYNONYM_GROUPS:
             for w in group:
@@ -4236,6 +4577,22 @@ class LayeredStore:
         打分输入（检索只计数、不刷新近因），分数即成为固定输入的纯函数。"""
         # dsh-bounty #1795：#658「None／-1＝全量」口径在此入口收口（FTS 腿
         # `int(limit)` 对 None 崩、两腿 `scored[:limit]` 对 -1 负切片丢尾条）。
+        # 自主发现（参数类型）：query 此前直接 `.strip()`——传 None/非字符串抛不可读
+        # AttributeError（'NoneType' object has no attribute 'strip'）。现 fail-loud：
+        # 非字符串 → 可读 TypeError（空串语义不变：返回空列表）。
+        if not isinstance(query, str):
+            raise TypeError("search_content 的 query 必须是字符串，收到 %s"
+                            % type(query).__name__)
+        # 自主发现（参数类型）：layers 此前直接迭代并读 `.value`——传 str/元素非
+        # MemoryLayer 抛不可读 AttributeError（'str' object has no attribute 'value'）。
+        # 现 fail-loud：非列表/元组，或元素非 MemoryLayer → 可读 TypeError（不查库）。
+        if layers is not None:
+            if not isinstance(layers, (list, tuple)):
+                raise TypeError("layers 必须是列表/元组或 None，收到 %s"
+                                % type(layers).__name__)
+            for _lay in layers:
+                if not isinstance(_lay, MemoryLayer):
+                    raise TypeError("layers 的元素必须是 MemoryLayer，收到 %r" % (_lay,))
         limit = _normalize_limit(limit)
         q = query.strip()
         if not q:
@@ -4299,6 +4656,28 @@ class LayeredStore:
                   f"ORDER BY importance DESC, last_access DESC, id ASC LIMIT 300",
                   params + like_params)
         rows = c.fetchall()
+        # #2111：同义词展开预筛 × 300 候选池按 importance 截断 ⇒ 正文**逐字包含
+        # 查询原文**的节点在打分之前就被同义词强命中者挤出池——FTS 腿「逐字含
+        # 原文者排最前」的仓内检索契约在默认 LIKE 腿被截断面整个打破（实测 320 条
+        # 填充（importance 0.95）+ 1 条逐字命中（importance 0.1）⇒ needle 整条
+        # 不可见，返回全是同义词弱命中）。修法：预筛池拆**两段**——①逐字含原文池
+        # （content LIKE 整句原文，同款 #35/#613 定序 + LIMIT 300）置前；②同义词
+        # 池（原口径不变）；合并去重（同 id 以逐字段为准）。打分仍是 Jaccard 排序
+        # ——本修只保证「进打分池的资格」，最终次序由打分决定（逐字命中分值必然
+        # 高，契约由打分自然成立，不硬抬次序）。
+        # 边界（如实标注）：①查询超 1000 字节或纯通配符时不新增逐字段（与修前单
+        # 段口径一致——#266 的模式长度现实与 #183 的转义面都不放大）；②两段合并
+        # 最坏 600 行，打分量翻倍但在同量级。
+        _q_esc = self._escape_like(q)
+        if q and len(q.encode("utf-8")) <= 1000 and any(ch not in "%_" for ch in q):
+            c.execute("SELECT * FROM nodes WHERE "
+                      + " AND ".join(conds + ["content LIKE ? ESCAPE '\\'"])
+                      + " ORDER BY importance DESC, last_access DESC, id ASC LIMIT 300",
+                      params + ["%" + _q_esc + "%"])
+            _exact_rows = c.fetchall()
+            if _exact_rows:
+                _exact_ids = {r[0] for r in _exact_rows}
+                rows = _exact_rows + [r for r in rows if r[0] not in _exact_ids]
         # #183：预筛已转义（`%`/`_` 按字面匹配）。但**空结果会触发下面的全表
         # 二元组兜底**，把整库当零分候选返回 ⇒ `search_content("%")` /
         # `search_content("_")` 在库内无字面 `%`/`_` 时仍返回全库（issue 判据
@@ -4553,6 +4932,13 @@ class LayeredStore:
         `no_forget` 加配额或审批——后两条属设计取向（谁有权把一条记忆标成不可
         遗忘），见 issue #781 回帖。
         """
+        # 自主发现（静默失败）：tag_node 此前不校验节点是否存在——对不存在的 nid
+        # 调用（实测 tag_node("nope", "x") -> None）静默成功，调用方以为标签已写入。
+        # 现 fail-loud：节点不存在 → 可读 LookupError（零写入）。
+        if not isinstance(node_id, str) or not node_id.strip():
+            raise TypeError("tag_node 的 node_id 必须是非空字符串，收到 %r" % (node_id,))
+        if self.get_node(node_id) is None:
+            raise LookupError("tag_node 的节点不存在：%r" % (node_id,))
         if self.role != Role.PRIMARY:
             n = self.get_node(node_id)
             if n is not None and n.layer in self.SHARED_LAYERS:
@@ -4618,6 +5004,13 @@ class LayeredStore:
         扩张与收缩都应可追）；撤销 `archived` 本方法不单独记——经
         `restore_archived` 走时会落 `archived_restored`，直接调本方法属普通编辑。
         """
+        # 自主发现（参数类型）：node_id 此前不做类型闸——把 STNode 当 id 传入时，
+        # 值会一路进 SQL 绑定，抛不可读 `sqlite3.ProgrammingError: Error binding
+        # parameter 1: type 'STNode' is not supported`（实测 untag_node(节点对象) 即如此）。
+        # 现 fail-loud：非 str → 可读 TypeError（零写入）。
+        if not isinstance(node_id, str):
+            raise TypeError("untag_node 的 node_id 必须是字符串，收到 %s"
+                            % type(node_id).__name__)
         self.assert_node_writable_by_role(node_id, action="移除共享层节点的标签")
         own_tx = not self.conn.in_transaction
         if own_tx:
@@ -4740,10 +5133,9 @@ class LayeredStore:
         # `set_context_cap` 已被 `_to_int_or(..., lo=1)` 夹到 ≥1：两条路径对同一
         # 参数结论相反。现 fail-loud：非整数类型 TypeError、负值 ValueError，
         # 零删除；0 与正数行为不变（0 = 清空，是明确可表达的语义）。
-        try:
-            _cap = int(max_size)
-        except (TypeError, ValueError) as exc:
-            raise TypeError("情境层上限必须是整数，收到 %r" % (max_size,)) from exc
+        if not isinstance(max_size, int) or isinstance(max_size, bool):
+            raise TypeError("情境层上限必须是整数，收到 %r" % (max_size,))
+        _cap = max_size
         if _cap < 0:
             raise ValueError("情境层上限不能为负，收到 %r" % (max_size,))
         max_size = _cap
@@ -4763,6 +5155,11 @@ class LayeredStore:
         #267：经 `_tolerant_nodes` 逐行容错——单条坏行不毒化整层读取。
         #658：`limit=None` ⇒ 全量返回（与同族 `query_nodes_by_time` 同口径）。
         """
+        # 类型闸（#1409）：只拦非整数——None/负数**放行**（#658 已定谳：
+        # `limit=None` ⇒ 全量、`limit=-1` ⇒ 同全量（SQLite LIMIT -1 语义）；
+        # bool 是 int 子类须显式排除）。负数 ValueError 口径与 #658 G2 冲突，不采。
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int)):
+            raise TypeError("get_recent_context 的 limit 必须是整数，收到 %r" % (limit,))
         c = self.conn.cursor()
         sql = "SELECT * FROM nodes WHERE layer='context' ORDER BY rowid DESC"
         if limit is not None:
@@ -4787,9 +5184,27 @@ class LayeredStore:
         `e.store.add_blindspot(category='meta')` 原样把元盲区落库（宣称的「零记录」
         约束可被绕过）。现与门面同闸：`_is_meta_category` 命中即 `ValueError`。
         """
+        # 自主发现（空标识）：code/description 是盲区注册表的**标识与说明**，旧实现
+        # 照收空串（实测 add_blindspot("", "") 返回 bs_xxx）——一条无代码、无说明
+        # 的盲区记录既无法被 resolve 引用，也无法被人读懂。现 fail-loud：非 str 或
+        # 纯空白 ValueError（零写入）。
+        if not isinstance(code, str) or not code.strip():
+            raise ValueError("add_blindspot 需要非空 code，收到 %r" % (code,))
+        if not isinstance(description, str) or not description.strip():
+            raise ValueError("add_blindspot 需要非空 description，收到 %r" % (description,))
         if _is_meta_category(category):
             raise ValueError(
                 "元盲区零记录（#386）：拒绝把 category 规范化后为 meta 的盲区写入注册表")
+        # 自主发现（参数类型）：severity/category 此前不做类型闸——传 int 会被原样
+        # 写入 blindspots 表（实测 severity=123 / category=123 均成功），此后按 str
+        # 过滤（severity='high'、category='operational'）永远查不到，形成脏行。
+        # 现 fail-loud：非 str 或纯空白 → 可读 TypeError（零写入）。
+        if not isinstance(severity, str) or not severity.strip():
+            raise TypeError("add_blindspot 的 severity 必须是非空字符串，收到 %r"
+                            % (severity,))
+        if not isinstance(category, str) or not category.strip():
+            raise TypeError("add_blindspot 的 category 必须是非空字符串，收到 %r"
+                            % (category,))
         bid = f"bs_{uuid.uuid4().hex[:8]}"
         c = self.conn.cursor()
         c.execute("INSERT INTO blindspots (id, code, description, severity, category, status, created_at, resolved_at, predictability) VALUES (?,?,?,?,?,?,?,?,?)",
@@ -4878,6 +5293,11 @@ class LayeredStore:
         的**模糊**检索，`record_action_sequence` 用它绑定技能 ⇒ hint「备份」会
         命中「删除备份」，把备份步骤拼进删除技能并为其增信（分诊表行 200 第 1 条）。
         """
+        # 自主发现（参数类型）：name 此前不做类型闸——传 int/None 直接当 SQL 参数，
+        # 恒返回 None（实测 get_skill_by_name(123) -> None），调用方把「参数写错」
+        # 误读成「该技能不存在」。现 fail-loud：非 str 或纯空白 → 可读 TypeError。
+        if not isinstance(name, str) or not name.strip():
+            raise TypeError("get_skill_by_name 的 name 必须是非空字符串，收到 %r" % (name,))
         c = self.conn.cursor()
         c.execute("SELECT * FROM skills WHERE name = ? LIMIT 1", (name,))
         r = c.fetchone()
@@ -4925,6 +5345,18 @@ class LayeredStore:
         有界候选池（`LIMIT 100`）的取舍同族，属已知边界。
         判据来源：公开 issue #492（复现条件与读数为本件复核实测）。
         """
+        # 自主发现（参数类型 · 公开 API 直通面）：`recall_skill`（引擎公开入口）
+        # 原样转发到本方法，而本方法 `query.strip()` 裸调用——`recall_skill(None)`
+        # 抛 `AttributeError: 'NoneType' object has no attribute 'strip'`，
+        # `recall_skill(123)` 抛 `'int' object has no attribute 'strip'`——不可读且
+        # 不指参数名。同文件 `search_content` 早有 `"search_content 的 query 必须是
+        # 字符串"` 闸（#1396 类型闸族同款纪律），本方法零闸属同族漏网。修法同款
+        # fail-loud；空串/纯空白保持既有「列出前 100 张」语义（不改为报错）。
+        # #658 / #1795：与其它检索切片入口一致，None/负数表示全量，0 表示空。
+        limit = _normalize_limit(limit)
+        if not isinstance(query, str):
+            raise TypeError("search_skills 的 query 必须是字符串，收到 %r"
+                            % (type(query).__name__,))
         q = query.strip()
         c = self.conn.cursor()
         if q:
@@ -4956,6 +5388,12 @@ class LayeredStore:
     @_transactional
     def update_skill_confidence(self, skill_id: str, delta: float):
         """技能置信度增量更新（clamp 到 [0,1]，正=成功经验/负=失败经验）。"""
+        if not isinstance(skill_id, str) or not skill_id.strip():
+            raise TypeError("update_skill_confidence 的 skill_id 必须是非空字符串，收到 %r"
+                            % (skill_id,))
+        if (not isinstance(delta, (int, float)) or isinstance(delta, bool)
+                or not math.isfinite(float(delta))):
+            raise TypeError("update_skill_confidence 的 delta 必须是有限实数，收到 %r" % (delta,))
         c = self.conn.cursor()
         c.execute("UPDATE skills SET confidence = MIN(1.0, MAX(0.0, confidence + ?)), updated_at=? WHERE id=?",
                   (delta, time.time(), skill_id))
@@ -5144,6 +5582,7 @@ class LayeredStore:
                     outcome={"proposal_id": proposal_id, "node_id": node_id,
                              "adjudicated_by": adjudicated_by})
             except Exception:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 pass
             return None
         if bound_hash and self._content_hash(node.content if node else "") != bound_hash:
@@ -5198,6 +5637,12 @@ class LayeredStore:
         保护名单可被非属主单向扩张却无留痕。审计只加在**本方法**与 `tag_node` 的
         `no_forget` 一支，**不**扩到全部标签面（避免大面积行为变更）。
         """
+        # 自主发现（空理由）：`reason` 是保护登记的**唯一审计理由**（protections
+        # 表第二列，供事后追「为什么不可遗忘」）；旧实现照收空串/None/纯空白，
+        # 登记行成为无可解释的永久保护。现 fail-loud：非 str 或纯空白 ValueError。
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("protect_node 需要非空理由（记入 protections.reason），"
+                             "收到 %r" % (reason,))
         own_tx = not self.conn.in_transaction
         if own_tx:
             self.conn.execute("BEGIN IMMEDIATE")
@@ -5344,6 +5789,12 @@ class LayeredStore:
                         f"{_l0.value}）的冲突，共享层由父节点主控（#234）")
         if _lay[a_id] is None or _lay[b_id] is None:
             return None
+        # 自主发现（参数类型）：condition_space 此前直接进 STEdge，落库时 `.to_json()`
+        # 对非 ConditionSpace 抛不可读 AttributeError。现 fail-loud：非 ConditionSpace
+        # 且非 None → 可读 TypeError（零写入）。
+        if condition_space is not None and not isinstance(condition_space, ConditionSpace):
+            raise TypeError("register_conflict condition_space 必须是 ConditionSpace 或 None，"
+                            "收到 %s" % type(condition_space).__name__)
         edge = STEdge(
             id=f"edge_{uuid.uuid4().hex[:8]}_{int(time.time()*1000)}",
             source_id=a_id, target_id=b_id,
@@ -5411,6 +5862,13 @@ class LayeredStore:
         # 本件只补**保护谓词**（选面 `tags LIKE '%self_snapshot%'` 口径不动，
         # 不顺手扩大改动面）；受保护件既不计入 `doomed` 也不删其关联边。
         # 谓词直传入口（`node_id` + `tags`）与 `decay_cycle` 同款，判据本体同一段。
+        # 自主发现（参数类型）：keep 此前不做类型闸——传 str 会一路走到比较运算，抛不可读
+        # `TypeError: '>' not supported between instances of 'int' and 'str'`
+        # （实测 prune_self_snapshots("x")）。现 fail-loud：非整数/负数 → 可读错误。
+        if isinstance(keep, bool) or not isinstance(keep, int):
+            raise TypeError("prune_self_snapshots 的 keep 必须是整数，收到 %r" % (keep,))
+        if keep < 0:
+            raise ValueError("prune_self_snapshots 的 keep 不能为负，收到 %r" % (keep,))
         c = self.conn.cursor()
         # #201 残留③：选面从**单标签**扩到**两类自动快照**——旧实现只选
         # `self_snapshot`，而 `update_trust_state` 落的 `trust_snapshot` 永不入选
@@ -5475,6 +5933,12 @@ class LayeredStore:
         return len(doomed)
 
     def count_layer(self, layer: MemoryLayer) -> int:
+        # 自主发现（参数类型）：layer 此前直接读 `.value`——传 str/None 抛不可读
+        # AttributeError（实测 count_layer("knowledge") / (None) 各抛 'str'/'NoneType'
+        # object has no attribute 'value'）。现 fail-loud：非 MemoryLayer → 可读
+        # TypeError（不查库）。
+        if not isinstance(layer, MemoryLayer):
+            raise TypeError("count_layer 的 layer 必须是 MemoryLayer，收到 %r" % (layer,))
         """统计指定记忆层的节点数。"""
         c = self.conn.cursor()
         c.execute("SELECT COUNT(*) FROM nodes WHERE layer=?", (layer.value,))
@@ -5509,6 +5973,17 @@ class LayeredStore:
 
         #658：`limit=None` ⇒ 全量返回（与同族 `query_nodes_by_time` 同口径）。
         """
+        # 自主发现（参数类型）：tag 此前不做类型闸——传 int/None 直接进 SQL 参数，
+        # 恒返回 []（实测 get_nodes_by_tag(123) -> []），调用方会把「参数写错」误读成
+        # 「没有该标签的节点」，形成静默假阴性。现 fail-loud：非 str/纯空白 → 可读
+        # TypeError（不查库）。
+        if not isinstance(tag, str) or not tag.strip():
+            raise TypeError("get_nodes_by_tag 的 tag 必须是非空字符串，收到 %r" % (tag,))
+        # 类型闸（#1415）：只拦非整数——None/负数**放行**（#658 G2 已定谳：
+        # `limit=None`/`limit=-1` ⇒ 全量；bool 是 int 子类须显式排除）。
+        # 旧实现 str/float limit 落进 SQL 参数抛不可读 IntegrityError:datatype mismatch。
+        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int)):
+            raise TypeError("get_nodes_by_tag 的 limit 必须是整数，收到 %r" % (limit,))
         c = self.conn.cursor()
         sql = ("SELECT * FROM nodes WHERE EXISTS ("
                "SELECT 1 FROM json_each("
@@ -5560,6 +6035,18 @@ class LayeredStore:
 
         #658：`limit=None` ⇒ 全量返回（与同族 `query_nodes_by_time` 同口径）。
         """
+        # 自主发现（参数类型）：start_ts/end_ts/layer 此前都不做类型闸——传 str 或 NaN
+        # 的边界静默返回 []（实测 get_nodes_in_range("x", "y") -> []），layer 传 str 则
+        # 抛不可读 AttributeError。两者都把「参数写错」伪装成「无数据」。现 fail-loud：
+        # 非有限实数 / 非 MemoryLayer → 可读 TypeError（None 仍表示无边界/全层）。
+        for _n, _v in (("start_ts", start_ts), ("end_ts", end_ts)):
+            if _v is not None and (isinstance(_v, bool) or not isinstance(_v, (int, float))
+                                   or not math.isfinite(float(_v))):
+                raise TypeError("get_nodes_in_range 的 %s 必须是有限实数或 None，收到 %r"
+                                % (_n, _v))
+        if layer is not None and not isinstance(layer, MemoryLayer):
+            raise TypeError("get_nodes_in_range 的 layer 必须是 MemoryLayer 或 None，收到 %r"
+                            % (layer,))
         conds, params = ["temporal_coordinate >= ?", "temporal_coordinate <= ?"], [start_ts, end_ts]
         if layer is not None:
             conds.append("layer=?")
@@ -5591,6 +6078,12 @@ class LayeredStore:
         `add_perception` 去重 / 巩固周期）一律先经各自入口的层判，故本闸对它们
         只做**兜底**，不改变 PRIMARY 侧读数。
         """
+        # 自主发现（参数类型/值域）：delta 此前不做类型闸——传 "x"/None 静默返回
+        # None（实测 update_node_importance(nid, "x") -> None），重要度其实没变，
+        # 调用方却以为更新成功。现 fail-loud：非实数或非有限 → 可读 TypeError。
+        if (not isinstance(delta, (int, float)) or isinstance(delta, bool)
+                or not math.isfinite(float(delta))):
+            raise TypeError("update_node_importance 的 delta 必须是有限实数，收到 %r" % (delta,))
         delta = _finite_or(delta, 0.0)
         self.assert_node_writable_by_role(node_id, action="改写共享层节点的 importance")
         c = self.conn.cursor()
@@ -5829,6 +6322,7 @@ class LayeredStore:
             try:
                 sa = json.loads(row[0])
             except Exception:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 sa = {}
         sa[key] = infl
         c.execute("UPDATE nodes SET state_attributes=? WHERE id=?",
@@ -5906,13 +6400,32 @@ class LayeredStore:
 
     def _normalize_conditions(self, conditions: dict) -> dict:
         """规范化条件快照（C1–C8 + confidence）：显式提供=0.7，默认值=0.3（未自动提取）。"""
+        # 自主发现（参数类型）：conditions 此前直接 `.items()`——传 list/str 抛不可读
+        # AttributeError（'list' object has no attribute 'items'）。现 fail-loud：非映射
+        # 且非 None → 可读 TypeError；None 仍等价「未提供」。
+        if conditions is not None and not isinstance(conditions, Mapping):
+            raise TypeError("insight conditions 必须是映射或 None，收到 %s"
+                            % type(conditions).__name__)
         vals = dict(self.INSIGHT_DEFAULT_CONDITIONS)
         given = set()
         if conditions:
             for k, v in conditions.items():
-                if k in vals:
-                    vals[k] = v
-                    given.add(k)
+                if k not in vals:
+                    # #2591（批一百一十）：未知键 fail-loud——旧实现静默丢弃，
+                    # 调用方以为条件已记录实则无痕丢失（对照同方法对
+                    # content/importance 的 fail-loud 纪律）。
+                    raise ValueError(
+                        "insight conditions 未知键 %r（合法键 %s）——静默丢弃"
+                        "会让调用方以为条件已记录" % (k, sorted(vals)))
+                vals[k] = v
+                given.add(k)
+        # #2591：非有限值 fail-loud——NaN/inf 落库会序列化成非标准 JSON
+        # 字面量（strict 解析必崩，实测 DB 行 `"memory_retrievability": NaN`），
+        # 且按「显式提供=0.7」拿到高置信度——NaN 冒充已测可靠条件。
+        for k, v in vals.items():
+            if isinstance(v, float) and not math.isfinite(v):
+                raise ValueError(
+                    "insight conditions %s 须为有限值，收到 %r" % (k, v))
         conf = {k: (0.7 if k in given else 0.3) for k in vals}
         return {"values": vals, "confidence": conf}
 
@@ -5922,6 +6435,23 @@ class LayeredStore:
 
         conditions 可显式提供（自动提取待 I2 接入）；未提供时用中性默认 + 低置信。
         """
+        # 自主发现（值域/类型）：importance 此前不校验——传 "x" 时**返回值**原样回
+        # "x"、而落库被 STNode 的 _finite_clamp 兜成 0.5（返回与存储不一致，调用方
+        # 会以为写入成功）；传 2.0 则落库被 clamp 到上限、返回值仍是 2.0。
+        # 现 fail-loud：非实数 TypeError、非有限或越界 ValueError（零写入）。
+        # 自主发现（参数类型）：content 此前不做类型闸——传 int/None 会被 f-string
+        # 原样字符串化后落库（实测 insight_record(123) 成功生成洞见节点），洞见
+        # 内容变成 "123"，下游按内容检索/取证永远对不上。现 fail-loud：非 str
+        # 或纯空白 → 可读 TypeError（零写入）。
+        if not isinstance(content, str) or not content.strip():
+            raise TypeError("insight_record 的 content 必须是非空字符串，收到 %r" % (content,))
+        try:
+            _imp = float(importance)
+        except (TypeError, ValueError) as exc:
+            raise TypeError("insight importance 必须是实数，收到 %r" % (importance,)) from exc
+        if not math.isfinite(_imp) or not (0.0 <= _imp <= 1.0):
+            raise ValueError("insight importance 必须是 [0, 1] 内的有限值，收到 %r" % (importance,))
+        importance = _imp
         now = time.time()
         nid = f"insight_{uuid.uuid4().hex[:8]}_{int(now * 1000)}"
         cond_pack = self._normalize_conditions(conditions)
@@ -5929,6 +6459,10 @@ class LayeredStore:
             "conditions": cond_pack,
             "verification": {"level": None, "evidence": [], "status": "pending", "updated_at": now},
             "source": source,
+            # #281（附带 3）：REFUTED 时要能回落到**记录时的初始值**——
+            # 旧实现只在 verified 时把 importance 抬到 0.9，之后即使被证伪也不回落，
+            # 被证伪的洞见继续以高重要度排在检索前面。初始值随快照落库。
+            "initial_importance": importance,
         }}
         node = STNode(
             id=nid, content=f"【洞见事件】{content}", modality="text",
@@ -6013,12 +6547,28 @@ class LayeredStore:
             # importance 直升 0.9。改为「与已合并结果比」逐条去重（保持出现顺序），
             # 同时覆盖旧列表与本次提交内部两处重复。
             for e in add:
+                # 自主发现（证据类型）：证据此前只有「去重」没有类型闸——传 [1, 2]
+                # 会把整数塞进 evidence 列表（实测 status=verified），随后按证据
+                # 文本取证的查询永远匹配不到，证据链出现不可读条目。现 fail-loud：
+                # 非 str 或纯空白 → 可读 TypeError（整个 verify 回滚）。
+                if not isinstance(e, str) or not e.strip():
+                    raise TypeError("insight evidence 的每条必须是非空字符串，收到 %r" % (e,))
                 if e not in ev:
                     ev.append(e)
+        # 自主发现（参数类型）：level 此前直接 `.upper()`——传非字符串（数字/列表）
+        # 抛不可读 AttributeError（'int' object has no attribute 'upper'）。现 fail-loud：
+        # 非 str 且非 None → 可读 TypeError（None 仍按既有语义归一为空串）。
+        if level is not None and not isinstance(level, str):
+            raise TypeError("insight_verify 的 level 必须是字符串或 None，收到 %s"
+                            % type(level).__name__)
         level = (level or "").upper()
         status = "pending"
         if level in ("REFUTED", "X"):
-            status = "refuted"
+            # #2593（批一百一十一，#38 同族补完）：零证据不得自报**证伪**——
+            # B-9/D-34 口径对称扩展：REFUTED/X 同样是自报裁定（X 更是任意调用
+            # 方字符串），零证据证伪让任何调用方无成本打压有效洞见（importance
+            # 回落 + refuted 标签）。有任意证据（本次或历史）才认 refuted。
+            status = "refuted" if len(ev) >= 1 else "pending"
         elif level == "V1":
             status = "verified" if len(ev) >= 3 else "pending"
         elif level in ("V2", "V3"):
@@ -6039,6 +6589,16 @@ class LayeredStore:
         new_imp = node.importance
         if status == "verified" and (new_imp is None or new_imp < 0.9):
             new_imp = 0.9
+        # #281（附带 3）：被证伪的洞见回落到记录时的初始重要度——旧实现
+        # 只抬不落，refuted 的洞见仍以 0.9 排在检索前面（实测 20 条 refuted
+        # 全部保持 importance=0.9）。没有初始值记录（旧库样本/裸 SQL 构造）时
+        # 回落到 insight_record 的默认 0.7。
+        if status == "refuted":
+            try:
+                _base = float(ins.get("initial_importance", 0.7))
+            except (TypeError, ValueError):
+                _base = 0.7
+            new_imp = min(node.importance if node.importance is not None else 0.9, _base)
         c = self.conn.cursor()
         c.execute("UPDATE nodes SET state_attributes=?, tags=?, importance=? WHERE id=?",
                   (_dumps_json(sa, ensure_ascii=False, where="state_attributes"),
@@ -6099,6 +6659,13 @@ class LayeredStore:
         cer = nv / n if n else 0.0
         se = math.sqrt(cer * (1 - cer) / n) if n else 0.0
         layer_status = "degraded" if n < 20 else ("watch" if n < 40 else "reliable")
+        # #281（根因 2/3）：`pressure` / `tone` 是**分类条件**——真值分组会把
+        # low/medium/high 全并进同一组，「低压力 vs 非低压力」这个对比在分组方式上
+        # 就做不出来；且 `_normalize_conditions` 的默认值是恒真字符串（medium /
+        # calm），without 组永远是 0 条 ⇒ 这两个条件**永远不出统计**。分类条件改按
+        # **取值**分组：每个出现 ≥5 的取值 vs「显式提供且取值为其它值」的样本；
+        # 布尔条件保持真值分组。判据来源：公开 issue #281「修复建议 1」。
+        _CATEGORICAL_CONDS = ("pressure", "tone")
         cond_stats = []
         for k in ("premise_questioned", "externalized", "pressure", "tone", "cross_domain"):
             # #281：旧实现 `x["conditions"].get(k)` 按**真值**分组，把「键存在但值为
@@ -6116,13 +6683,35 @@ class LayeredStore:
                         return False
                 return _k in (x["conditions"] or {})     # 回落：旧库样本 / 裸 SQL 构造
             present = [x for x in candidates if _explicit(x)]
+
+            def _rate(rows):
+                p = sum(1 for x in rows if x["status"] == "verified") / len(rows)
+                se_ = math.sqrt(max(p * (1 - p) / len(rows), 1e-4))
+                return p, se_
+
+            if k in _CATEGORICAL_CONDS:
+                values = sorted({str(x["conditions"].get(k)) for x in present})
+                for _val in values:
+                    grp = [x for x in present if str(x["conditions"].get(k)) == _val]
+                    rest = [x for x in present if str(x["conditions"].get(k)) != _val]
+                    if len(grp) < 5 or len(rest) < 5:
+                        continue
+                    p1, se1 = _rate(grp)
+                    p0, se0 = _rate(rest)
+                    diff = p1 - p0
+                    sig = abs(diff) >= 2 * math.sqrt(se1 ** 2 + se0 ** 2)
+                    cond_stats.append({
+                        "condition": k, "value": _val,
+                        "n_with": len(grp), "n_without": len(rest),
+                        "cer_with": round(p1, 3), "cer_without": round(p0, 3),
+                        "diff": round(diff, 3), "significant": sig,
+                        "judge": "确认" if (sig and diff > 0) else ("反证" if sig else "不判定")})
+                continue
             with_ = [x for x in present if x["conditions"].get(k)]
             without = [x for x in present if not x["conditions"].get(k)]
             if len(with_) >= 5 and len(without) >= 5:
-                p1 = sum(1 for x in with_ if x["status"] == "verified") / len(with_)
-                p0 = sum(1 for x in without if x["status"] == "verified") / len(without)
-                se1 = math.sqrt(max(p1 * (1 - p1) / len(with_), 1e-4))
-                se0 = math.sqrt(max(p0 * (1 - p0) / len(without), 1e-4))
+                p1, se1 = _rate(with_)
+                p0, se0 = _rate(without)
                 diff = p1 - p0
                 sig = abs(diff) >= 2 * math.sqrt(se1 ** 2 + se0 ** 2)
                 cond_stats.append({
@@ -6130,7 +6719,11 @@ class LayeredStore:
                     "cer_with": round(p1, 3), "cer_without": round(p0, 3),
                     "diff": round(diff, 3), "significant": sig,
                     "judge": "确认" if (sig and diff > 0) else ("反证" if sig else "不判定")})
-        return {"total": n, "verified": nv, "pending": n - nv,
+        # #281（附带 1）：`pending = n - nv` 把被证伪的洞见也算成 pending（实测
+        # 20 条 refuted 全报 pending，报告没有 refuted 计数）。现按状态分计。
+        n_ref = sum(1 for x in candidates if x["status"] == "refuted")
+        n_pending = sum(1 for x in candidates if x["status"] == "pending")
+        return {"total": n, "verified": nv, "refuted": n_ref, "pending": n_pending,
                 "cer": round(cer, 3), "se": round(se, 4),
                 "layer_status": layer_status,
                 "note": "样本<20 不判定（与迁移测试同标准）" if n < 20 else "样本达标，可出显著性",
@@ -6142,6 +6735,12 @@ class LayeredStore:
 
         conditions 传入当前会话快照；缺省字段不参与判定。
         """
+        # 自主发现（参数类型）：conditions 此前直接当映射用——传 str/list 抛不可读
+        # AttributeError（'str' object has no attribute 'get'）。现 fail-loud：非映射
+        # 且非 None → 可读 TypeError；None 仍等价「未提供」（缺省字段不参与判定）。
+        if conditions is not None and not isinstance(conditions, Mapping):
+            raise TypeError("insight_window conditions 必须是映射或 None，收到 %s"
+                            % type(conditions).__name__)
         cond = conditions or {}
         c1 = cond.get("memory_retrievability")
         c3 = cond.get("cross_domain")
@@ -6156,6 +6755,11 @@ class LayeredStore:
     @_transactional
     def append_skill_procedure(self, skill_id: str, step: str):
         """技能程序追加（P1-3 技能获取：版本+1）"""
+        if not isinstance(skill_id, str) or not skill_id.strip():
+            raise TypeError("append_skill_procedure 的 skill_id 必须是非空字符串，收到 %r"
+                            % (skill_id,))
+        if not isinstance(step, str) or not step.strip():
+            raise TypeError("append_skill_procedure 的 step 必须是非空字符串，收到 %r" % (step,))
         c = self.conn.cursor()
         c.execute("SELECT procedure FROM skills WHERE id=?", (skill_id,))
         row = c.fetchone()
@@ -6177,6 +6781,13 @@ class LayeredStore:
     def add_rejected_path(self, path_type: str, description: str, reason: str,
                           evidence: str = "") -> str:
         """登记被否决的路径（负路由沉淀：错误答案留档防重蹈），返回 id。"""
+        # 自主发现（参数类型）：path_type 此前不做类型闸——传 int 会原样写进
+        # rejected_paths 表（实测 add_rejected_path(123, ...) 成功），此后按 str
+        # 过滤（path_type='promotion'）永远查不到，负记忆面出现不可见脏行。
+        # 现 fail-loud：非 str 或纯空白 → 可读 TypeError（零写入）。
+        if not isinstance(path_type, str) or not path_type.strip():
+            raise TypeError("add_rejected_path 的 path_type 必须是非空字符串，收到 %r"
+                            % (path_type,))
         rid = f"rp_{uuid.uuid4().hex[:8]}"
         c = self.conn.cursor()
         c.execute("INSERT INTO rejected_paths VALUES (?,?,?,?,?,?,?,?)",
@@ -6436,8 +7047,22 @@ class LayeredStore:
         删」这件事反而不可审计；该审计行是删后插入的，必在保留窗口内，不会自删）；
         ④不动 `engine_meta` 等其它表。
         """
+        # 自主发现（参数类型）：keep_rows 此前不做类型闸——传 str 会一路走到比较运算，
+        # 抛不可读 `TypeError: '>' not supported between instances of 'int' and 'str'`
+        # （实测 prune_action_logs("x")）。现 fail-loud：非整数或负数 → 可读 TypeError/ValueError。
+        if keep_rows is not None and (isinstance(keep_rows, bool)
+                                      or not isinstance(keep_rows, int)):
+            raise TypeError("prune_action_logs 的 keep_rows 必须是整数或 None，收到 %r"
+                            % (keep_rows,))
         if keep_rows is None:
             keep_rows = self.ACTION_LOGS_KEEP_ROWS
+        # #2103：负 keep_rows 无治理语义——SQLite LIMIT -1 = 无上限 ⇒ 子查询取
+        # 全部 id ⇒ DELETE 删 0 行，但 removed = before - keep_rows 照报
+        # before+1，且落一条内容为假的 action_logs_pruned 审计（append-only
+        # 表被永久写入假记录）。fail-closed：显式拒绝。
+        if keep_rows < 0:
+            raise ValueError("prune_action_logs：keep_rows 不得为负，得到 %r"
+                             % (keep_rows,))
         c = self.conn.cursor()
         c.execute("SELECT COUNT(*) FROM action_logs")
         before = c.fetchone()[0]
@@ -6517,6 +7142,11 @@ class LayeredStore:
         才按 `enabled=1` 过滤）；③返回形状与 `list_escalation_points` 的单行同形
         （NULL 经 `or ""` 归一，与 #656 同口径）。
         """
+        # 自主发现（参数类型）：code 此前不做类型闸——传 int/None 直接当 SQL 参数，
+        # 恒返回 None（实测 get_escalation_point_by_code(123) -> None），调用方把
+        # 「参数写错」误读成「该升级点不存在」。现 fail-loud：非 str 或纯空白 → 可读 TypeError。
+        if not isinstance(code, str) or not code.strip():
+            raise TypeError("get_escalation_point_by_code 的 code 必须是非空字符串，收到 %r" % (code,))
         c = self.conn.cursor()
         c.execute("SELECT * FROM escalation_points WHERE code=? ORDER BY rowid LIMIT 1",
                   (code,))
@@ -6923,6 +7553,7 @@ class SpacetimeMemoryEngine:
                 return p
             self._vision_error = "ultralytics 未安装（pip install ultralytics）"
         except Exception as e:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             # #602：无消息异常（bare `raise ImportError`）str(e)=="" ⇒ 回落 repr/类名，
             # 保证失败一定带**可读**标识（空串会被状态面误读成「从未尝试」）。
             self._vision_error = str(e) or repr(e) or type(e).__name__
@@ -6938,6 +7569,7 @@ class SpacetimeMemoryEngine:
             self._body_registry = build_default_registry(
                 workspace=_os.environ.get("AEIS_WORKSPACE", ""))
         except Exception as e:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             self._body_error = str(e)
 
     def _setup_v111(self):
@@ -6947,6 +7579,7 @@ class SpacetimeMemoryEngine:
             from flywheel_engine import FlywheelEngine
             self._flywheel = FlywheelEngine(self, self._prediction)
         except Exception as e:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             self._flywheel_error = str(e)
 
     def _setup_v112(self):
@@ -6956,6 +7589,7 @@ class SpacetimeMemoryEngine:
             from self_cognition_engine import SelfCognitionEngine
             self._self_cognition = SelfCognitionEngine(self)
         except Exception as e:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             self._self_cognition_error = str(e)
 
     def _note_action(self, action_type: str, summary: str = "",
@@ -6967,6 +7601,7 @@ class SpacetimeMemoryEngine:
         try:
             self._self_cognition.log_action(action_type, summary, node_ids, outcome, context)
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
 
     def _setup_v110(self):
@@ -6977,6 +7612,7 @@ class SpacetimeMemoryEngine:
             self._lifecycle = LifecycleEngine(self, self._prediction,
                                               self._learning_loop, self._attention_policy)
         except Exception as e:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             self._lifecycle_error = str(e)
 
     def _setup_v19(self):
@@ -6999,6 +7635,7 @@ class SpacetimeMemoryEngine:
             try:
                 from prediction_engine import PredictionEngine
             except Exception:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 # 本仓形态：无顶层 `prediction_engine` 模块 ⇒ 回退仓内自带实现
                 from ..world.prediction import PredictionEngine
             self._prediction = PredictionEngine(self, self._attention_policy)
@@ -7011,8 +7648,10 @@ class SpacetimeMemoryEngine:
                 if hits:
                     self._prediction._hit_history = hits[-200:]
             except Exception:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 pass
         except Exception as e:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             self._prediction_error = str(e)
 
     def _setup_v18(self):
@@ -7022,6 +7661,7 @@ class SpacetimeMemoryEngine:
             from attention_policy import AttentionPolicy
             self._attention_policy = AttentionPolicy()
         except Exception as e:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             self._attention_error = str(e)
 
     def _setup_v16(self):
@@ -7031,6 +7671,7 @@ class SpacetimeMemoryEngine:
             from semantic_space import SemanticSpaceProvider
             self._semantic_provider = SemanticSpaceProvider()
         except Exception as e:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             self._semantic_error = str(e)
 
     def _setup_v13(self):
@@ -7049,6 +7690,7 @@ class SpacetimeMemoryEngine:
             self._cognition = CognitiveOrchestrator(self, self.entity_registry)
             self._v13_ready = True
         except Exception as e:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             self._v13_error = str(e)
 
     # ==================== 感知入口 ====================
@@ -7283,6 +7925,13 @@ class SpacetimeMemoryEngine:
                 "#805 add_perception 拒绝非白名单 modality %r：合法值 "
                 "text/audio/image/code（感知通道模态，防下游按 modality 过滤出现"
                 "意外分组；白名单定义见 _PERCEPTION_MODALITIES 注释）" % (modality,))
+        # 自主发现（参数类型）：spatial_coordinates 此前不做类型闸——传 list 会被
+        # json.dumps 原样存成 `[1, 2, 3]`，读回成 list ⇒ 节点上的
+        # `spatial_coordinates.get(...)` 抛 AttributeError（坏行注入）。现 fail-loud：
+        # 非映射且非 None → 可读 TypeError（零落库）。
+        if spatial_coordinates is not None and not isinstance(spatial_coordinates, Mapping):
+            raise TypeError("spatial_coordinates 必须是映射或 None，收到 %s"
+                            % type(spatial_coordinates).__name__)
         self._interaction_count += 1
         self._note_action("perception", content, None,
                           {"importance": importance, "modality": modality})
@@ -7363,8 +8012,11 @@ class SpacetimeMemoryEngine:
                 # （本仓索引只有 `idx_nodes_layer/idx_edges_source/idx_edges_target`，
                 # core.py:988-990），故不引入；③issue 建议 3（维持 200 并显式声明）**不**
                 # 采纳——那只是把漏去重写进文档，缺陷仍在；④仍按 `modality` 过滤（#223）。
-                candidates = self.store.query_nodes(layer=MemoryLayer.KNOWLEDGE,
-                                                    modality=modality, limit=-1)
+                # #661（叠加）：候选装载改走窄列投影 `_dedup_candidates`（判同四列，
+                # 同 WHERE/ORDER/LIMIT 语义 ⇒ 判同结果逐位不变），免掉全列
+                # `STNode.from_row` 的三处 JSON 解析；命中后合并面仍走
+                # `get_node(best.id)` 回捞完整节点（见下），窄行不逃出判同循环。
+                candidates = self.store._dedup_candidates(modality)
                 best, best_sim = None, 0.0
                 # #225：极性闸——**成败极性不同的节点不得合并**。旧实现只比正文二元组，
                 # 而 `record_action_sequence` 把成败写成正文前缀（`成功：`/`失败：`，且
@@ -7664,6 +8316,23 @@ class SpacetimeMemoryEngine:
         ③`LayeredStore.add_edge(STEdge)` 直写面不去重（同步/导入路径须保真，非本件
         收口面）；④查重是 check-then-act，与 `add_node` 的旧行检查同款并发口径。"""
         rt = relation_type if isinstance(relation_type, EdgeType) else EdgeType(relation_type)
+        # 自主发现（参数类型）：condition_space 此前直接交给 STEdge.to_row 调 `.to_json()`——
+        # 传字符串抛不可读 AttributeError（'str' object has no attribute 'to_json'）。
+        # 现 fail-loud：非 ConditionSpace 且非 None → 可读 TypeError（零落库）。
+        if condition_space is not None and not isinstance(condition_space, ConditionSpace):
+            raise TypeError("condition_space 必须是 ConditionSpace 或 None，收到 %s"
+                            % type(condition_space).__name__)
+        # 自主发现（端点存在性）：旧实现把两端 id 直接交给 `LayeredStore.add_edge`
+        # 的 `INSERT OR REPLACE`，不存在的一端由 SQLite 外键约束抛裸
+        # `sqlite3.IntegrityError: FOREIGN KEY constraint failed`——调用方无法区分
+        # 「节点不存在」与其它完整性错误，且异常类型泄漏存储实现（同仓
+        # `TruthMaintenance.add_justification` 对同一形态已用
+        # `KeyError("节点不存在：...")"` 先行判存在性）。此处**先判后写**：两端
+        # 任一缺失即 KeyError，零落库。`store.add_edge(STEdge)` 直写面（同步/导入
+        # 路径，须允许「先边后节点」的批量导入顺序）**不改**。
+        for _nid in (source_id, target_id):
+            if self.store.get_node(_nid) is None:
+                raise KeyError("节点不存在：%r（add_edge 需要两端节点都已落库）" % (_nid,))
         if dedup:
             row = self.store.conn.execute(
                 "SELECT * FROM edges WHERE source_id=? AND target_id=? AND relation_type=? "
@@ -7755,8 +8424,11 @@ class SpacetimeMemoryEngine:
           truncated；链尾遇回边/自环 ⇒ 存链并标 cyclic（可达部分不丢弃）；
           空列表=确无因果后果，不再混同于「链太长/有环」（issue #145）
         - max_depth：正整数=深度预算；**None=不限深度**（显式要求「必须找到」）
-        - causal_stats：可选出参 dict，两分支同口径填充
-          `{max_depth, truncated, complete, truncated_dropped}`——截断事实外传
+        - causal_stats：可选出参 dict，两分支填充——但**键集随是否传 `end_id`
+          而不同**（#2128 实测）：传 `end_id` 分支含 `budget_exhausted`/
+          `enumerated`；不传分支含 `cyclic`；共有四键为
+          `{max_depth, truncated, complete, truncated_dropped}`——截断事实外传。
+          调用方按单一键集读取会 KeyError（如无 `end_id` 时读 `budget_exhausted`）。
 
         #327：两个分支都受 `max_paths`（默认 `_CAUSAL_MAX_PATHS`）约束。旧实现
         无上限——同一条因果事实被记录 k 次时路径数是 k⁵，6 节点无环链 k=24 约
@@ -7871,6 +8543,7 @@ class SpacetimeMemoryEngine:
                 try:
                     sg = self.store.subgraph(tail, max_depth=2)
                 except Exception:
+                    _log.debug("core.py silent-except：旁路异常", exc_info=True)
                     sg = None
                 decorated.append({"path": p, "subgraph": sg})
             return decorated
@@ -8086,6 +8759,7 @@ class SpacetimeMemoryEngine:
             try:
                 return json.loads(raw), self.SELF_MODEL_META_KEY
             except Exception:  # noqa: BLE001 —— 权威键损坏则继续走回退腿
+                _log.debug("core.py silent-except：权威键损坏则继续走回退腿", exc_info=True)
                 pass
         c = self.store.conn.cursor()
         c.execute("SELECT content FROM nodes WHERE layer='self' AND tags LIKE ? "
@@ -8118,6 +8792,7 @@ class SpacetimeMemoryEngine:
         try:
             loaded = self._load_self_snapshot()
         except Exception as e:  # noqa: BLE001 —— 坏快照：回退默认 + 显式标注
+            _log.debug("core.py silent-except：坏快照：回退默认 + 显式标注", exc_info=True)
             info.update(status="failed", error=str(e))
             return info
         if not loaded:
@@ -8126,6 +8801,7 @@ class SpacetimeMemoryEngine:
         try:
             model = SelfModel.from_dict(data)
         except Exception as e:  # noqa: BLE001
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             info.update(status="failed", error=str(e))
             return info
         snap_identity = getattr(model, "identity", "")
@@ -8434,6 +9110,19 @@ class SpacetimeMemoryEngine:
     # ==================== 去重配置（M5 · D-004 动态阈值） ====================
 
     def set_dedup_config(self, static_threshold: float = 0.85, window: int = 30):
+        # 自主发现（参数类型）：阈值/窗口此前直接参与 min/max——传字符串抛不可读
+        # TypeError（'>' not supported between 'float' and 'str'）。现 fail-loud：
+        # 非实数 TypeError、非有限阈值 ValueError、非整数窗口 TypeError。
+        try:
+            _st = float(static_threshold)
+        except (TypeError, ValueError) as exc:
+            raise TypeError("static_threshold 必须是实数，收到 %r"
+                            % (static_threshold,)) from exc
+        if not math.isfinite(_st):
+            raise ValueError("static_threshold 必须是有限值，收到 %r" % (static_threshold,))
+        if not isinstance(window, int) or isinstance(window, bool):
+            raise TypeError("window 必须是整数，收到 %r" % (window,))
+        static_threshold = _st
         self._dedup_static = min(0.95, max(0.5, static_threshold))
         self._dedup_window = max(5, window)
 
@@ -8758,6 +9447,7 @@ class SpacetimeMemoryEngine:
             # 只有最外层真提交）。此处位于 try 内：观测落库失败仍静默。
             self._commit_locked()
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass  # 观测落库失败静默（不阻断检索）
 
     def notify_event(self, event_type: str, payload: Dict = None):
@@ -8789,6 +9479,7 @@ class SpacetimeMemoryEngine:
                     self._flywheel.distill_cycle()
                     consumed += 1
                 except Exception:
+                    _log.debug("core.py silent-except：旁路异常", exc_info=True)
                     pass
         return {"status": "ok", "consumed": consumed, "pending": len(self._event_queue)}
 
@@ -8880,8 +9571,39 @@ class SpacetimeMemoryEngine:
             return _pi(self, image_path, provider,
                        conf_threshold, importance, classes)
         except Exception as e:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             # 视觉实现已迁 AEIS 身体库：缺失按能力不可用降级（契约 status）
             return {"status": "vision_unavailable", "error": str(e)}
+
+    def perceive_audio(self, audio_path, importance: float = 0.4,
+                       window_ms: int = 100, silence_dbfs: float = -45.0,
+                       max_duration_s: float = 300.0, ffmpeg: str = "ffmpeg",
+                       timeout_s: float = 90.0) -> dict:
+        """分析 WAV 与可选 FFmpeg 支持的压缩音频，并写入 audio 模态摘要。
+
+        WAV/bytes-like WAV 不需要 FFmpeg；常见压缩格式使用可选 FFmpeg，未安装时明确报错。
+        只保存声学摘要，不保留路径、原始音频或转写文本。解码限制输入大小、输出时长和超时。
+        参数/解码错误发生在写记忆之前，不产生半截副作用。
+        """
+        from ..vision.audio import perceive_audio_file
+        return perceive_audio_file(self, audio_path, importance=importance, ffmpeg=ffmpeg,
+                                   window_ms=window_ms, silence_dbfs=silence_dbfs,
+                                   max_duration_s=max_duration_s, timeout_s=timeout_s)
+
+    def perceive_audio_file(self, audio_source, importance: float = 0.4,
+                            ffmpeg: str = "ffmpeg", window_ms: int = 100,
+                            silence_dbfs: float = -45.0,
+                            max_duration_s: float = 300.0,
+                            timeout_s: float = 90.0) -> dict:
+        """分析 WAV 或可选 FFmpeg 支持的压缩音频，并只写入声学摘要。
+
+        压缩格式需本机 FFmpeg；未安装时明确抛 AudioCodecUnavailable。
+        bytes-like 和本地路径均可用；不联网、不保存或上传原始音频。
+        """
+        from ..vision.audio import perceive_audio_file
+        return perceive_audio_file(self, audio_source, importance=importance, ffmpeg=ffmpeg,
+                                   window_ms=window_ms, silence_dbfs=silence_dbfs,
+                                   max_duration_s=max_duration_s, timeout_s=timeout_s)
 
     def get_body_capabilities(self) -> dict:
         """v1.13 身体能力声明（第 4 项：工具/模态作为自我的一部分）"""
@@ -8894,6 +9616,8 @@ class SpacetimeMemoryEngine:
             vision_ok = self._vision_provider.available()
             provider_name = self._vision_provider.name
             vision_note = self._vision_error or None
+        from ..vision.audio import ffmpeg_available as _ffmpeg_available
+        compressed_audio_available = _ffmpeg_available()
         devices = []
         devices_available = []
         try:
@@ -8902,14 +9626,21 @@ class SpacetimeMemoryEngine:
                 devices = [h["name"] for h in health]
                 devices_available = [h["name"] for h in health if h.get("available")]
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
+        from ..vision.audio import ffmpeg_available
+        compressed_audio_available = ffmpeg_available()
         return {
             "modalities": {
                 "text": True,
                 "image": vision_ok,
-                "audio": False,
+                "audio": True,  # WAV 标准库；常见压缩格式可选 FFmpeg 解码
                 "video": False,
             },
+            "audio": {"provider": "wav-pcm+ffmpeg-optional", "available": True,
+                      "compressed_decode": "ffmpeg-optional",
+                      "ffmpeg_available": compressed_audio_available,
+                      "transcription": False, "raw_audio_persisted": False},
             "vision": {"provider": provider_name,
                        "available": vision_ok,
                        "error": vision_note},
@@ -8917,9 +9648,10 @@ class SpacetimeMemoryEngine:
             "devices": devices,           # BODY-REV1：外部设备清单
             "devices_available": devices_available,
             "tools": ["search", "recall", "distill", "calibrate", "cognition",
-                      "lifecycle", "mcp", "device_call", "body_devices"],
-            "note": "身体 = 感知（视觉/文本/屏幕）+ 运动（工具/设备/进程）+ 记忆（灵枢）；"
-                    "设备输出带 provenance 隔离（BODY-REV1）",
+                      "lifecycle", "mcp", "device_call", "body_devices",
+                      "perceive_audio", "perceive_audio_file"],
+            "note": "身体 = 感知（视觉/音频/文本/屏幕）+ 运动（工具/设备/进程）+ 记忆（灵枢）；"
+                    "WAV 只保存声学摘要，不保存原音频（BODY-AUDIO-REV1）；设备输出带 provenance 隔离（BODY-REV1）",
         }
 
     def body_devices(self) -> dict:
@@ -9088,6 +9820,7 @@ class SpacetimeMemoryEngine:
                         expected = m.group(1)
                         break
             except Exception:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 pass
 
         # 2. 对照前复核落点（#745：纵深防御——「提取」与「使用」之间仍有一次复核；
@@ -9242,6 +9975,20 @@ class SpacetimeMemoryEngine:
         for r in roots:
             root = os.path.normcase(os.path.realpath(r))
             if target == root or target.startswith(root + os.sep):
+                # #2566（安全 P0）：`realpath` **不解析硬链接**——攻击者在白名单根里
+                # 放一个硬链接指向受保护文件，别名路径看起来仍在根内 ⇒ 围栏放行，
+                # 而 `img.save()` 就地截断会作用在**共享 inode** 上，直接改写真源
+                # （实测：受保护 .md 从 67 字节被覆盖成 2868 字节 PNG、frontmatter
+                # 不可恢复）。写前拒绝 nlink > 1。
+                try:
+                    _st = os.stat(out_path)
+                except OSError:
+                    _st = None
+                if _st is not None and _st.st_nlink > 1:
+                    raise ValueError(
+                        "#2566 render 拒绝：输出路径是硬链接（nlink=%d）——"
+                        "就地写会改写到共享 inode 上的真源，fail-closed"
+                        % _st.st_nlink)
                 return out_path
         raise ValueError(
             "#277 render 拒绝：path 越出白名单根（%s 不在 %r 之下）"
@@ -9257,10 +10004,11 @@ class SpacetimeMemoryEngine:
           （no_camera_pose / camera_pose_incomplete / bad_camera_pose），
           不退回单视角、不伪造位姿；显式 multiview=False 保留旧单视角观测
           路径。F04/#211）
-        - render: 渲染 3D 世界为图像（params: path 输出路径, yaw/pitch/cx
-          相机参数——任意视角透视投影；2D 是 3D 透视下的情况；screen_w/h
-          单边上限 MAX_SCREEN_DIM，超限返回 error 而非分配位图（#416）；
-          path 须落在白名单根内，否则返回 error（#277））
+        - render: 渲染 3D 世界为图像（params: path 输出路径, yaw/pitch/cx/cy/
+          cz/fov_deg（fov 为别名）相机参数——任意视角透视投影（#2382 前 cz 与
+          fov_deg 被静默丢弃，「任意视角」名不副实）；2D 是 3D 透视下的情况；
+          screen_w/h 单边上限 MAX_SCREEN_DIM，超限返回 error 而非分配位图
+          （#416）；path 须落在白名单根内，否则返回 error（#277））
         - status: 当前 3D 世界状态（物体/相机）
         - add: 手动添加物体（params: category, bbox 或 center/size/color；另可给
           eid/tick/screen_w/h 与 camera——给了**真实位姿**的观测会按该位姿反投影
@@ -9283,6 +10031,7 @@ class SpacetimeMemoryEngine:
                                              CameraMetaError, parse_camera_observation,
                                              format_camera_observation)
             except Exception as e:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 return {"status": "world3d_not_ready", "error": str(e)}
         # 世界状态（跨调用保持于引擎）
         if not hasattr(self, "_world3d"):
@@ -9318,11 +10067,34 @@ class SpacetimeMemoryEngine:
                                            tags=["vprim"], condition_space=cs,
                                            skip_dedup=True)
             except Exception as e:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 return None, {"status": "error",
                               "reason": "observation_not_persisted",
                               "error": "#F04 观测未落库（%s: %s）——拒绝只做内存融合"
                                        % (type(e).__name__, e)}
             return getattr(node, "id", None), None
+
+        def resolve_screen(p, default_w=800, default_h=600):
+            """`screen_w`/`screen_h` → `(整数像素对, None)`，不合法 → `(None, 门面 error dict)`。
+
+            #2422：4 个动作此前各自 `int(p.get(...))`——`screen_w=nan` 裸
+            ValueError（"cannot convert float NaN to integer"）穿透门面、负数
+            在 PIL 内部抛 `Width and height must be >= 0`（泄露实现层）、浮点
+            静默截断。#416 的 MAX 闸在 `int()` 之后，挡不住这三类。现统一
+            预闸：非 int（bool 同拒）/非正 ⇒ 可读 error dict（同门面
+            fail-closed 惯例）；MAX 上限仍由 #416 的既有闸承担。
+            """
+            out = []
+            for _nm, _d in (("screen_w", default_w), ("screen_h", default_h)):
+                _v = p.get(_nm, _d)
+                if isinstance(_v, bool) or not isinstance(_v, int):
+                    return (None, None), {"status": "error", "reason": "bad_screen_size",
+                                          "error": "%s 必须是整数像素，收到 %r" % (_nm, _v)}
+                if _v <= 0:
+                    return (None, None), {"status": "error", "reason": "bad_screen_size",
+                                          "error": "%s 必须为正整数，收到 %r" % (_nm, _v)}
+                out.append(_v)
+            return tuple(out), None
 
         def resolve_ingest_camera(raw):
             """显式 `camera` 入参 → `(Camera3D, None)`，不合法 → `(None, 门面 error dict)`。
@@ -9375,8 +10147,10 @@ class SpacetimeMemoryEngine:
             except ImportError:
                 from ..world.vprim import parse_anchor  # noqa: F401
             nodes = self.store.get_nodes_by_tag("vprim", limit=int(p.get("limit", 20)))
-            sw = int(p.get("screen_w", 800))
-            sh = int(p.get("screen_h", 600))
+            res, err = resolve_screen(p)  # #2422
+            if err is not None:
+                return err
+            sw, sh = res
             multiview = bool(p.get("multiview", False))  # 多视角融合（阶段1 里程碑1.1）
             if multiview:
                 # F04：多视角三角化**必须有真实相机位姿**——#211 先砍掉了「按索引凭空
@@ -9492,10 +10266,19 @@ class SpacetimeMemoryEngine:
                     "scene": world.scene_text(),
                     "detail": world.to_dict()}
         if action == "render":
+            # #2382：cz 与 fov_deg 此前不读取——传参与缺省渲染**逐字节相同**
+            # （F04 注释点名的「Camera3D(yaw,pitch,cx,cy) 四参构造静默丢
+            # cz/fov」病残留；R6 返工只收了摄取侧）。默认值与 Camera3D 字段
+            # 默认逐位相同（cz=0.0/fov_deg=60.0）⇒ 不传参调用方行为不变；
+            # fov 别名对齐 add 动作六参契约。
             cam = Camera3D(yaw=float(p.get("yaw", 0)), pitch=float(p.get("pitch", 0)),
-                           cx=float(p.get("cx", 0)), cy=float(p.get("cy", 1.2)))
-            sw = int(p.get("screen_w", 800))
-            sh = int(p.get("screen_h", 600))
+                           cx=float(p.get("cx", 0)), cy=float(p.get("cy", 1.2)),
+                           cz=float(p.get("cz", 0.0)),
+                           fov_deg=float(p.get("fov_deg", p.get("fov", 60.0))))
+            res, err = resolve_screen(p)  # #2422（#416 的 MAX 闸保持不动）
+            if err is not None:
+                return err
+            sw, sh = res
             # #416：门面在**任何分配之前**先判上限（fail-closed 返回 error dict，
             # 与门面既有校验惯例一致；不静默钳尺寸）。上限真源在
             # `world3d.MAX_SCREEN_DIM`（`render` 内另有一道，覆盖直调 API）。
@@ -9540,8 +10323,14 @@ class SpacetimeMemoryEngine:
             strong = p.get("strong")
             if not aid:
                 return {"status": "error", "error": "anchor_id 必填"}
-            r = self._world3d.verify_anchor(aid, channel, evidence,
-                                            strong=strong if strong is not None else None)
+            # #2399：通道键闭集（anchor_verify.KNOWN_CHANNELS）——域外键在门面
+            # 转 error dict（与同门面 fail-closed 惯例一致，不把 ValueError 抛给
+            # 模型驱动面）；修前任意字符串入账，拼错两次即伪造「多通道一致」。
+            try:
+                r = self._world3d.verify_anchor(aid, channel, evidence,
+                                                strong=strong if strong is not None else None)
+            except ValueError as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "verification": r}
         if action == "verify_conflict":
             """多通道矛盾检测（里程碑1.4）：通道观测与锚点声明冲突 → 降级。
@@ -9565,12 +10354,39 @@ class SpacetimeMemoryEngine:
             bbox = p.get("bbox")
             if not category or not bbox or len(bbox) != 4:
                 return {"status": "error", "error": "category 与 bbox=[x1,y1,x2,y2] 必填"}
-            sw = int(p.get("screen_w", 800))
-            sh = int(p.get("screen_h", 600))
+            # #2418：bbox 有限性闸——修前无 camera 路径 `VPrim(tuple(float(v)…))`
+            # 零校验，NaN/±inf 直通进世界图 ⇒ graph/status 导出严格 JSON 崩；
+            # 而**带 camera 的持久化路径**经 format_camera_observation 已有同款
+            # 闸（"bbox[0] 必须是有限实数"）——同一动作两口径。复用 _require_finite
+            # （同一文案），先拒先返回；带 camera 路径行为不变。
+            try:
+                for _i, _v in enumerate(bbox):
+                    _require_finite("bbox[%d]" % _i, _v)
+            except ValueError as _e:
+                return {"status": "error", "reason": "bad_bbox", "error": str(_e)}
+            res, err = resolve_screen(p)  # #2422
+            if err is not None:
+                return err
+            sw, sh = res
             eid = str(p["eid"]) if p.get("eid") is not None else ""
-            tick = p.get("tick")
-            ts = float(p.get("timestamp", time.time()))
-            confidence = float(p.get("confidence", 0.5))
+            # #2148：与姊妹实现（world3d 的 _meta_number 闸）同口径——修前
+            # confidence 走裸 float()，NaN/±inf 原样入世界并经 status/graph
+            # 导出面漏出（严格 JSON dumps 直接 ValueError）；tick/ts 同一裸
+            # 取值形态一并收口。
+            # 不新增 core→world 导入行（import_direction_lint 基线只准减不准增），
+            # 改用本函数内既有的 World3D 模块对象取闸函数。
+            _mn = getattr(sys.modules.get("lingshu.world.world3d"),
+                         "_meta_number", None)
+            try:
+                tick = (None if p.get("tick") is None
+                        else (_mn(p["tick"], "tick") if _mn else p["tick"]))
+                ts = (_mn(p.get("timestamp", time.time()), "timestamp")
+                      if _mn else float(p.get("timestamp", time.time())))
+                confidence = (_mn(p.get("confidence", 0.5), "confidence")
+                              if _mn else float(p.get("confidence", 0.5)))
+            except CameraMetaError as _e:
+                return {"status": "error", "reason": getattr(_e, "reason", "meta"),
+                        "error": str(_e)}
             # F04：给 `camera`（真实位姿）时，这条单视角观测同样**绑定位姿落库**
             # （与 add_view 同一条通路/同一块格式），供后续或跨引擎
             # `build(multiview=True)` 读回三角化；不给 camera ⇒ 行为与旧版逐位一致
@@ -9618,11 +10434,35 @@ class SpacetimeMemoryEngine:
             bbox = p.get("bbox")
             if not category or not bbox or len(bbox) != 4:
                 return {"status": "error", "error": "category 与 bbox=[x1,y1,x2,y2] 必填"}
-            sw = int(p.get("screen_w", 800))
-            sh = int(p.get("screen_h", 600))
-            tick = p.get("tick")
-            ts = float(p.get("timestamp", time.time()))
-            confidence = float(p.get("confidence", 0.5))
+            # #2418：同 add——无 camera 路径的 bbox 此前零有限闸（持久化路径
+            # 经 format_camera_observation 已有），NaN 直通进世界图。
+            try:
+                for _i, _v in enumerate(bbox):
+                    _require_finite("bbox[%d]" % _i, _v)
+            except ValueError as _e:
+                return {"status": "error", "reason": "bad_bbox", "error": str(_e)}
+            res, err = resolve_screen(p)  # #2422
+            if err is not None:
+                return err
+            sw, sh = res
+            # #2148：与姊妹实现（world3d 的 _meta_number 闸）同口径——修前
+            # confidence 走裸 float()，NaN/±inf 原样入世界并经 status/graph
+            # 导出面漏出（严格 JSON dumps 直接 ValueError）；tick/ts 同一裸
+            # 取值形态一并收口。
+            # 不新增 core→world 导入行（import_direction_lint 基线只准减不准增），
+            # 改用本函数内既有的 World3D 模块对象取闸函数。
+            _mn = getattr(sys.modules.get("lingshu.world.world3d"),
+                         "_meta_number", None)
+            try:
+                tick = (None if p.get("tick") is None
+                        else (_mn(p["tick"], "tick") if _mn else p["tick"]))
+                ts = (_mn(p.get("timestamp", time.time()), "timestamp")
+                      if _mn else float(p.get("timestamp", time.time())))
+                confidence = (_mn(p.get("confidence", 0.5), "confidence")
+                              if _mn else float(p.get("confidence", 0.5)))
+            except CameraMetaError as _e:
+                return {"status": "error", "reason": getattr(_e, "reason", "meta"),
+                        "error": str(_e)}
             # 视角相机（可选：缺省当前相机）。F04：**六参数全量**保留
             # （cx/cy/cz/yaw/pitch/fov_deg，`fov` 为别名）——旧实现只取
             # yaw/pitch/cx/cy，静默丢掉 cz 与 fov ⇒ 三角化按错位姿收敛
@@ -9672,23 +10512,44 @@ class SpacetimeMemoryEngine:
             try:
                 from ..world.voxel_world import VoxelWorld
             except Exception as e:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 return {"status": "voxel_not_ready", "error": str(e)}
         if not hasattr(self, '_voxel'):
             self._voxel = VoxelWorld(size=int(p.get('size', 16)),
                                     ground_level=int(p.get('ground_level', 1)))
         if action == "build":
-            blocks = self._voxel.build_flatland(trees=int(p.get("trees", 2)),
-                                               water=bool(p.get("water", True)))
+            # #2424：门面 fail-closed——坏 trees 等在门面转 error dict（下同）。
+            try:
+                blocks = self._voxel.build_flatland(trees=int(p.get("trees", 2)),
+                                                   water=bool(p.get("water", True)))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "blocks": blocks, "world": self._voxel.world_state()}
         if action == "spawn":
-            category = str(p.get("category", "entity"))
-            pos = tuple(float(v) for v in p.get("pos", [0, 1, 0]))
-            vel = tuple(float(v) for v in p.get("velocity", [0, 0, 0]))
-            eid = self._voxel.spawn_entity(category, pos, velocity=vel)
+            try:
+                category = str(p.get("category", "entity"))
+                pos = tuple(float(v) for v in p.get("pos", [0, 1, 0]))
+                vel = tuple(float(v) for v in p.get("velocity", [0, 0, 0]))
+                # #2424 续：float(nan) 不抛异常——try 拦不住非有限值，
+                # 须显式 _require_finite（同 world3d bbox 闸口径）；修前
+                # nan pos 落进 trail 且 state 导出严格 JSON 崩（实测）。
+                for _i, _v in enumerate(pos):
+                    _require_finite("pos[%d]" % _i, _v)
+                for _i, _v in enumerate(vel):
+                    _require_finite("velocity[%d]" % _i, _v)
+                eid = self._voxel.spawn_entity(category, pos, velocity=vel)
+            except (ValueError, TypeError, OverflowError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "entity_id": eid}
         if action == "simulate":
-            steps = int(p.get("steps", 1))
-            moved = self._voxel.simulate(steps=steps)
+            # #2424：steps 非 int 预闸（nan 裸崩实测）+ 既有 int() 截断收口。
+            try:
+                steps = p.get("steps", 1)
+                if isinstance(steps, bool) or not isinstance(steps, int):
+                    raise TypeError("simulate 的 steps 必须是整数，收到 %r" % (steps,))
+                moved = self._voxel.simulate(steps=steps)
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "entities_moved": moved, "step": self._voxel._step}
         if action == "trail":
             eid = str(p.get("entity_id", ""))
@@ -9846,7 +10707,7 @@ class SpacetimeMemoryEngine:
     def wm_simloop(self, action: str, params: dict = None) -> dict:
         """世界模型推演循环（里程碑 M5.1 · WM-SIMLOOP-REV1）：
         - setup: 构建推演循环（size/seed/entities/mask/wal_path）
-        - attach: 推演循环接到已经初始化、正在接收观测的统一模型
+        - attach: 推演循环接到已经初始化、正在接收观测的统一模型；模型换代后须重新 attach
         - run: 推进 n tick（可选 script=drift_sinusoid 内置确定性外部演化）
         - step: 推进 n tick（无汇总）
         - load: 认知图现在时节点 → 世界图先验（mdcg_root）
@@ -9860,6 +10721,7 @@ class SpacetimeMemoryEngine:
             try:
                 from ..world.wm_simloop import SimulationLoop
             except Exception as e:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 return {"status": "simloop_not_ready", "error": str(e)}
         if action == "attach":
             if not hasattr(self, '_wmodel'):
@@ -9907,11 +10769,15 @@ class SpacetimeMemoryEngine:
             return {"status": "ok", "entity_ids": eids,
                     "masked": sorted(sl_._mask), "wal_path": wal,
                     "state": sl_.state()}
-        if not hasattr(self, '_simloop'):
-            return {"status": "error", "error": "推演循环未初始化（先 setup）"}
-        sl = self._simloop
+        sl = getattr(self, "_simloop", None)
+        if sl is None:
+            return {"status": "error", "error": "推演循环未初始化（先 setup 或 attach）"}
         if action == "run":
-            n = int(p.get("n", 10))
+            # #2412：同 step——n 判型后进底层（浮点/字符串不再静默截断）。
+            n = p.get("n", 10)
+            if isinstance(n, bool) or not isinstance(n, int):
+                return {"status": "error",
+                        "error": "run 的 n 必须是整数 tick 数，收到 %r" % (n,)}
             script = str(p.get("script", ""))
             target = str(p.get("target", ""))
             if script == "drift_sinusoid" and target in sl.scene.entities:
@@ -9929,7 +10795,14 @@ class SpacetimeMemoryEngine:
                 sl.run(n=n)
             return {"status": "ok", "report": sl.report()}
         if action == "step":
-            return {"status": "ok", "state": sl.step(n=int(p.get("n", 1)))}
+            # #2412：n 此前 `int(p.get("n", 1))`——模型面传 2.7 被静默截断成 2、
+            # 传 "x" 抛不可读 ValueError。现门面判型后转 error dict（同门面
+            # fail-closed 惯例），底层 SimulationLoop.step 另有同形闸。
+            _n = p.get("n", 1)
+            if isinstance(_n, bool) or not isinstance(_n, int):
+                return {"status": "error",
+                        "error": "step 的 n 必须是整数 tick 数，收到 %r" % (_n,)}
+            return {"status": "ok", "state": sl.step(n=_n)}
         if action == "load":
             # #744：读向与写向对称——模型面给的 mdcg_root 先过白名单读根闸
             # （先判后读，越界即拒）；空值不设闸（回落 MDCG_ROOT 由 load_priors 承担，
@@ -9969,11 +10842,23 @@ class SpacetimeMemoryEngine:
             except FileExistsError:
                 return {"status": "error", "error": (
                     "#480 flush 拒绝：目标文件已存在，O_EXCL 拒覆盖（out_path=%s）" % out)}
+            # #2544：`flush_payloads` 返回的 `memory_id` 是脑端新节点的唯一句柄，
+            # 而门面白名单把它滤掉 ⇒ `note` 说「经验已经 MCP 摄取」但调用方拿不到
+            # id，无法执行 docs/world_memory_first_batch.md:75-79 的
+            # `load_priors(brain=..., memory_id=saved["memory_id"])`。
             return {"status": "ok",
-                    "flush": {k: r[k] for k in ("payload", "written", "note")}}
+                    "flush": {k: r[k] for k in
+                              ("payload", "written", "note", "memory_id")}}
         if action == "wal":
-            lim = int(p.get("limit", 20))
-            return {"status": "ok", "wal": sl.wal[-lim:]}
+            # #2544：`sl.wal[-lim:]` 对 0 是 `[0:]`（全量）、对 -1 是 `[1:]`
+            # （丢首条）——与同仓 `_normalize_limit`（#1795/#658：None/负数=全量、
+            # 0=空）相反，且与同门面 `growth` 的 `max(1, ...)` 又是第三种口径。
+            # 此处统一为 `_normalize_limit` 口径。
+            _lim = int(p.get("limit", 20))
+            if _lim == 0:
+                return {"status": "ok", "wal": []}
+            return {"status": "ok",
+                    "wal": sl.wal[-_lim:] if _lim > 0 else list(sl.wal)}
         if action == "growth":
             return {"status": "ok",
                     "growth": sl.growth_events(limit=int(p.get("limit", 20)))}
@@ -9999,28 +10884,46 @@ class SpacetimeMemoryEngine:
             try:
                 from ..world.scene_simulator import SceneSimulator
             except Exception as e:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 return {"status": "scene_not_ready", "error": str(e)}
         if not hasattr(self, '_scene'):
             self._scene = SceneSimulator(size=int(p.get('size', 24)),
                                        ground_level=int(p.get('ground_level', 1)),
                                        seed=int(p.get('seed', 42)))
         if action == "create":
-            r = self._scene.create_scene(trees=int(p.get("trees", 4)),
-                                        water=bool(p.get("water", True)))
+            # #2424：同 voxel_world——门面 fail-closed。
+            try:
+                r = self._scene.create_scene(trees=int(p.get("trees", 4)),
+                                            water=bool(p.get("water", True)))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "scene": r}
         if action == "entity":
-            eid = self._scene.add_entity(
-                str(p.get("category", "entity")),
-                behavior=str(p.get("behavior", "wander")),
-                pos=tuple(float(v) for v in p.get("pos", [2, 1.5, 2])),
-                speed=float(p.get("speed", 0.3)),
-                goal=str(p.get("goal", "")))
+            # #2424：pos/speed 闸的可读 ValueError 也在门面收口（修前裸穿）。
+            try:
+                eid = self._scene.add_entity(
+                    str(p.get("category", "entity")),
+                    behavior=str(p.get("behavior", "wander")),
+                    pos=tuple(float(v) for v in p.get("pos", [2, 1.5, 2])),
+                    speed=float(p.get("speed", 0.3)),
+                    goal=str(p.get("goal", "")))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "entity_id": eid}
         if action == "path":
-            self._scene.add_path(str(p.get("path_id", "")), p.get("points", []))
+            # #2424：points 闸的可读 ValueError 在门面收口。
+            try:
+                self._scene.add_path(str(p.get("path_id", "")), p.get("points", []))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "path_id": str(p.get("path_id", ""))}
         if action == "step":
-            r = self._scene.step(n=int(p.get("n", 1)))
+            # #2424：n 的 fail-loud 闸在 #2409 落地（SceneSimulator.step），
+            # 门面把可读 ValueError 转 error dict（修前裸穿）。
+            try:
+                r = self._scene.step(n=int(p.get("n", 1)))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "step": r}
         if action == "state":
             return {"status": "ok", "scene": self._scene.scene_state()}
@@ -10048,6 +10951,7 @@ class SpacetimeMemoryEngine:
             try:
                 from ..world.spacetime_consistency import SpacetimeConsistency
             except Exception as e:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 return {"status": "stc_not_ready", "error": str(e)}
         # #243：`init` 必须有独立分支——docstring/兜底错误信息都列了它，旧实现
         # 无此分支，`init` 落到 `hasattr` 惰性构造：①首次调用被顺带构造却返回
@@ -10069,29 +10973,52 @@ class SpacetimeMemoryEngine:
         if not hasattr(self, '_stc'):
             self._stc = SpacetimeConsistency()
         if action == "create":
-            r = self._stc.create_scene(trees=int(p.get("trees", 4)),
-                                       water=bool(p.get("water", True)))
+            # #2423：门面 fail-closed——坏 trees 等在门面转 error dict，
+            # 不把裸 ValueError 抛给模型驱动面（同 seven_layer #691 Z3 惯例）。
+            try:
+                r = self._stc.create_scene(trees=int(p.get("trees", 4)),
+                                           water=bool(p.get("water", True)))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "scene": r}
         if action == "entity":
-            eid = self._stc.add_entity(
-                str(p.get("category", "entity")),
-                behavior=str(p.get("behavior", "wander")),
-                pos=tuple(float(v) for v in p.get("pos", [2, 1.5, 2])),
-                speed=float(p.get("speed", 0.3)),
-                goal=str(p.get("goal", "")))
+            # #2423：同上——pos/speed 闸的 ValueError 与裸 float/int 的
+            # TypeError 都在门面转 error dict（修前裸穿）。
+            try:
+                eid = self._stc.add_entity(
+                    str(p.get("category", "entity")),
+                    behavior=str(p.get("behavior", "wander")),
+                    pos=tuple(float(v) for v in p.get("pos", [2, 1.5, 2])),
+                    speed=float(p.get("speed", 0.3)),
+                    goal=str(p.get("goal", "")))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "entity_id": eid}
         if action == "path":
-            self._stc.add_path(str(p.get("path_id", "")), p.get("points", []))
+            # #2423：同上（points 维度/有限性闸的 ValueError 裸穿修前实测）。
+            try:
+                self._stc.add_path(str(p.get("path_id", "")), p.get("points", []))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "path_id": str(p.get("path_id", ""))}
         if action == "run":
-            r = self._stc.run(n=int(p.get("n", 10)))
+            # #2423：n 非数值的不可读 ValueError 同在门面收口。
+            try:
+                r = self._stc.run(n=int(p.get("n", 10)))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "run": r}
         if action == "step":
             r = self._stc.step_verified()
             return {"status": "ok", "step": r}
         if action == "teleport":
-            ok = self._stc.teleport(str(p.get("entity_id", "")),
-                                    tuple(float(v) for v in p.get("pos", [0, 0, 0])))
+            # #2423：坏 pos 的裸 float ValueError 同在门面收口（未知实体的
+            # 二态返回保持不变）。
+            try:
+                ok = self._stc.teleport(str(p.get("entity_id", "")),
+                                        tuple(float(v) for v in p.get("pos", [0, 0, 0])))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok" if ok else "error",
                     "queued": ok}
         if action == "report":
@@ -10113,7 +11040,7 @@ class SpacetimeMemoryEngine:
     def world_model(self, action: str, params: dict = None) -> dict:
         """统一世界模型（里程碑3.1 · HERMES 式统一架构）：世界状态表征作为
         理解/生成/验证共享的同一骨干——
-        - init: 初始化（size/ground_level/seed）
+        - init: 初始化（size/ground_level/seed）；已有附着推演循环随旧模型结束
         - create: 物理世界创建场景（trees/water）
         - entity: 物理世界添加自主实体（行为已知=世界真相，模型只能观测）
         - path: 定义巡逻路径
@@ -10137,16 +11064,25 @@ class SpacetimeMemoryEngine:
             try:
                 from ..world.world_model import UnifiedWorldModel
             except Exception as e:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 return {"status": "wm_not_ready", "error": str(e)}
         # #243：`init` 独立分支（旧实现缺此分支 ⇒ 首次返回 error 却顺带构造、
         # 后续调用参数完全不生效）。惰性构造只用默认值，见 #243 说明。
         if action == "init":
-            self._wmodel = UnifiedWorldModel(
+            model = UnifiedWorldModel(
                 size=int(p.get('size', 24)),
                 ground_level=int(p.get('ground_level', 1)),
                 seed=int(p.get('seed', 42)),
                 identity_policy=p.get('identity_policy', 'legacy'))
-            return {"status": "ok", "model": self._wmodel.state()}
+            state = model.state()
+            previous = getattr(self, "_wmodel", None)
+            loop = getattr(self, "_simloop", None)
+            # setup 拥有独立模型；只结束附着在旧统一模型上的循环。
+            # 重新 attach 才能继续，旧循环的 WAL 和经验不迁入新模型。
+            if loop is not None and loop.wm is previous:
+                del self._simloop
+            self._wmodel = model
+            return {"status": "ok", "model": state}
         if action in ("identity", "identity_policy"):
             if not hasattr(self, '_wmodel'):
                 return {"status": "error", "error": "先 world_model init"}
@@ -10163,15 +11099,23 @@ class SpacetimeMemoryEngine:
                                                 water=bool(p.get("water", False)))
             return {"status": "ok", "scene": r}
         if action == "entity":
-            eid = self._wmodel.world.add_entity(
-                str(p.get("category", "entity")),
-                behavior=str(p.get("behavior", "wander")),
-                pos=tuple(float(v) for v in p.get("pos", [2, 1.5, 2])),
-                speed=float(p.get("speed", 0.3)),
-                goal=str(p.get("goal", "")))
+            # #2457：同上。
+            try:
+                eid = self._wmodel.world.add_entity(
+                    str(p.get("category", "entity")),
+                    behavior=str(p.get("behavior", "wander")),
+                    pos=tuple(float(v) for v in p.get("pos", [2, 1.5, 2])),
+                    speed=float(p.get("speed", 0.3)),
+                    goal=str(p.get("goal", "")))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "entity_id": eid}
         if action == "path":
-            self._wmodel.world.add_path(str(p.get("path_id", "")), p.get("points", []))
+            # #2457：同上。
+            try:
+                self._wmodel.world.add_path(str(p.get("path_id", "")), p.get("points", []))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "path_id": str(p.get("path_id", ""))}
         if action == "perceive":
             r = self._wmodel.perceive(observations=p.get("observations"),
@@ -10181,9 +11125,17 @@ class SpacetimeMemoryEngine:
         if action == "perceive_visual":
             if not hasattr(self, '_world3d'):
                 return {"status": "error", "error": "尚无视觉重建（先 world3d）"}
-            obs = self._world3d.observations(tick=p.get("tick"))
-            r = self._wmodel.perceive(obs, tool=str(p.get("tool", "world3d")),
-                                     tick=p.get("tick"), timestamp=p.get("timestamp"))
+            # #2424 续：perceive_visual 与 perceive 同契约——tick 闸的
+            # 可读 ValueError 在门面收口（修前裸穿实测）。
+            try:
+                obs = self._world3d.observations(tick=p.get("tick"))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
+            try:
+                r = self._wmodel.perceive(obs, tool=str(p.get("tool", "world3d")),
+                                         tick=p.get("tick"), timestamp=p.get("timestamp"))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             visible = [obj for obj in self._world3d.objects
                        if p.get("tick") is None or obj.observed_tick == p["tick"]]
             for index, observation in enumerate(r["observations"]):
@@ -10192,18 +11144,30 @@ class SpacetimeMemoryEngine:
                 visible[source_index].eid = observation["eid"]
             return {"status": "ok", "perceive": r}
         if action == "generate":
-            r = self._wmodel.generate(horizon=int(p.get("horizon", 1)))
+            # #2446：horizon 判型后进底层（浮点/nan 不再裸崩或静默截断；
+            # 非整数转 error dict，同门面 fail-closed 惯例）。
+            _h = p.get("horizon", 1)
+            if isinstance(_h, bool) or not isinstance(_h, int):
+                return {"status": "error",
+                        "error": "generate 的 horizon 必须是 int，收到 %r" % (_h,)}
+            r = self._wmodel.generate(horizon=_h)
             return {"status": "ok", "generate": r}
         if action == "counterfactual":
-            r = self._wmodel.counterfactual(horizon=p.get("horizon", 1),
-                                           relations=p.get("relations"))
-            return {"status": "ok", "counterfactual": r}
+            try:
+                r = self._wmodel.counterfactual(horizon=p.get("horizon", 1),
+                                               relations=p.get("relations"))
+                return {"status": "ok", "counterfactual": r}
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
         if action == "verify":
             r = self._wmodel.verify()
             return {"status": "ok", "verify": r}
         if action == "run":
-            r = self._wmodel.verify_run(n=int(p.get("n", 10)))
-            return {"status": "ok", "run": r}
+            try:
+                r = self._wmodel.verify_run(n=int(p.get("n", 10)))
+                return {"status": "ok", "run": r}
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
         if action == "patterns":
             return {"status": "ok", "patterns": self._wmodel.patterns()}
         if action == "anomalies":
@@ -10212,8 +11176,15 @@ class SpacetimeMemoryEngine:
         if action == "graph":
             return {"status": "ok", "graph": self._wmodel.graph()}
         if action == "history":
-            return {"status": "ok",
-                    "history": self._wmodel.history_view(limit=int(p.get("limit", 10)))}
+            # #2424 续：limit 非数值的不可读 ValueError 在门面收口
+            # （修前裸穿实测；本 handler 为可达分支——修前它被上一分支
+            # 的 return 短路，"history" 动作整体不可达，与 docstring 与
+            # 未知动作提示均不符）。
+            try:
+                return {"status": "ok",
+                        "history": self._wmodel.history_view(limit=int(p.get("limit", 10)))}
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
         if action == "state":
             return {"status": "ok", "model": self._wmodel.state()}
         return {"status": "error", "error": f"未知动作 {action}（可用: init/create/entity/path/perceive/perceive_visual/identity/identity_policy/generate/verify/run/patterns/anomalies/graph/history/state）"}
@@ -10240,6 +11211,7 @@ class SpacetimeMemoryEngine:
             try:
                 from ..world.world_learner import WorldLearner
             except Exception as e:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 return {"status": "wl_not_ready", "error": str(e)}
         # #243：`init` 独立分支（旧实现缺此分支 ⇒ 首次返回 error 却顺带构造、
         # 后续调用参数完全不生效）。惰性构造只用默认值，见 #243 说明。
@@ -10253,39 +11225,64 @@ class SpacetimeMemoryEngine:
         if not hasattr(self, '_wlearner'):
             self._wlearner = WorldLearner()
         if action == "create":
-            r = self._wlearner.world.create_scene(trees=int(p.get("trees", 2)),
-                                                  water=bool(p.get("water", False)))
+            # #2424：门面 fail-closed（同 voxel_world/scene_simulator）。
+            try:
+                r = self._wlearner.world.create_scene(trees=int(p.get("trees", 2)),
+                                                      water=bool(p.get("water", False)))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "scene": r}
         if action == "entity":
-            eid = self._wlearner.world.add_entity(
-                str(p.get("category", "entity")),
-                behavior=str(p.get("behavior", "wander")),
-                pos=tuple(float(v) for v in p.get("pos", [2, 1.5, 2])),
-                speed=float(p.get("speed", 0.3)),
-                goal=str(p.get("goal", "")))
+            # #2424：pos/speed 闸的可读 ValueError 在门面收口（修前裸穿）。
+            try:
+                eid = self._wlearner.world.add_entity(
+                    str(p.get("category", "entity")),
+                    behavior=str(p.get("behavior", "wander")),
+                    pos=tuple(float(v) for v in p.get("pos", [2, 1.5, 2])),
+                    speed=float(p.get("speed", 0.3)),
+                    goal=str(p.get("goal", "")))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "entity_id": eid}
         if action == "path":
-            self._wlearner.world.add_path(str(p.get("path_id", "")), p.get("points", []))
+            # #2424：points 闸的可读 ValueError 在门面收口。
+            try:
+                self._wlearner.world.add_path(str(p.get("path_id", "")), p.get("points", []))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "path_id": str(p.get("path_id", ""))}
         if action == "run":
-            r = self._wlearner.run(n=int(p.get("n", 10)))
+            # #2424：n 非数值的不可读 ValueError 在门面收口（修前实测裸穿）。
+            try:
+                r = self._wlearner.run(n=int(p.get("n", 10)))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "run": r}
         if action == "learn":
             m = self._wlearner.learn()
             return {"status": "ok", "learned": m}
         if action == "predict":
-            r = self._wlearner.predict(horizon=int(p.get("horizon", 1)))
-            return {"status": "ok", "predict": r}
+            try:
+                r = self._wlearner.predict(horizon=int(p.get("horizon", 1)))
+                return {"status": "ok", "predict": r}
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
         if action == "evaluate":
-            r = self._wlearner.evaluate(train_ticks=int(p.get("train_ticks", 30)),
-                                        eval_ticks=int(p.get("eval_ticks", 15)))
-            return {"status": "ok", "evaluate": r}
+            try:
+                r = self._wlearner.evaluate(train_ticks=int(p.get("train_ticks", 30)),
+                                            eval_ticks=int(p.get("eval_ticks", 15)))
+                return {"status": "ok", "evaluate": r}
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
         if action == "curve":
-            r = self._wlearner.learning_curve(
-                epochs=int(p.get("epochs", 4)),
-                per_epoch_ticks=int(p.get("per_epoch_ticks", 10)),
-                eval_ticks=int(p.get("eval_ticks", 8)))
-            return {"status": "ok", "curve": r}
+            try:
+                r = self._wlearner.learning_curve(
+                    epochs=int(p.get("epochs", 4)),
+                    per_epoch_ticks=int(p.get("per_epoch_ticks", 10)),
+                    eval_ticks=int(p.get("eval_ticks", 8)))
+                return {"status": "ok", "curve": r}
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
         if action == "masked":
             r = self._wlearner.masked_loss()
             return {"status": "ok", "masked": r}
@@ -10675,6 +11672,7 @@ class SpacetimeMemoryEngine:
             try:
                 from ..world.curiosity_explorer import CuriosityExplorer
             except Exception as e:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 return {"status": "cx_not_ready", "error": str(e)}
         # #243：`init` 独立分支（旧实现缺此分支 ⇒ 首次返回 error 却顺带构造、
         # 后续调用参数完全不生效）。惰性构造只用默认值，见 #243 说明。
@@ -10688,27 +11686,50 @@ class SpacetimeMemoryEngine:
         if not hasattr(self, '_curious'):
             self._curious = CuriosityExplorer()
         if action == "create":
-            r = self._curious.world.create_scene(trees=int(p.get("trees", 2)),
-                                                 water=bool(p.get("water", False)))
+            # #2424：门面 fail-closed（explore/step 已由 #2420 闸，本票补齐
+            # 同门面剩余动作——第四处姊妹面之后的扫尾）。
+            try:
+                r = self._curious.world.create_scene(trees=int(p.get("trees", 2)),
+                                                     water=bool(p.get("water", False)))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "scene": r}
         if action == "entity":
-            eid = self._curious.world.add_entity(
-                str(p.get("category", "entity")),
-                behavior=str(p.get("behavior", "wander")),
-                pos=tuple(float(v) for v in p.get("pos", [2, 1.5, 2])),
-                speed=float(p.get("speed", 0.3)),
-                goal=str(p.get("goal", "")))
+            # #2424：pos/speed 闸的可读 ValueError 在门面收口（修前裸穿实测）。
+            try:
+                eid = self._curious.world.add_entity(
+                    str(p.get("category", "entity")),
+                    behavior=str(p.get("behavior", "wander")),
+                    pos=tuple(float(v) for v in p.get("pos", [2, 1.5, 2])),
+                    speed=float(p.get("speed", 0.3)),
+                    goal=str(p.get("goal", "")))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "entity_id": eid}
         if action == "path":
-            self._curious.world.add_path(str(p.get("path_id", "")), p.get("points", []))
+            # #2424：points 闸的可读 ValueError 在门面收口。
+            try:
+                self._curious.world.add_path(str(p.get("path_id", "")), p.get("points", []))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "path_id": str(p.get("path_id", ""))}
         if action == "explore":
-            r = self._curious.explore(ticks=int(p.get("n", 30)),
-                                      budget=int(p.get("budget", 2)),
+            # #2420：n/budget 判型后进底层（浮点不再静默截断；非 int 转 error
+            # dict，同门面 fail-closed 惯例），底层 explore 另有同形闸。
+            _n, _b = p.get("n", 30), p.get("budget", 2)
+            for _nm, _v in (("n", _n), ("budget", _b)):
+                if isinstance(_v, bool) or not isinstance(_v, int):
+                    return {"status": "error",
+                            "error": "explore 的 %s 必须是整数，收到 %r" % (_nm, _v)}
+            r = self._curious.explore(ticks=_n, budget=_b,
                                       policy=str(p.get("policy", "curiosity")))
             return {"status": "ok", "explore": r}
         if action == "step":
-            r = self._curious.explore_tick(budget=int(p.get("budget", 2)),
+            _b = p.get("budget", 2)
+            if isinstance(_b, bool) or not isinstance(_b, int):
+                return {"status": "error",
+                        "error": "step 的 budget 必须是整数，收到 %r" % (_b,)}
+            r = self._curious.explore_tick(budget=_b,
                                            policy=str(p.get("policy", "curiosity")))
             return {"status": "ok", "step": r}
         if action == "probe":
@@ -10761,6 +11782,7 @@ class SpacetimeMemoryEngine:
             try:
                 from ..world.seven_layer_loop import SevenLayerLoop
             except Exception as e:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 return {"status": "sll_not_ready", "error": str(e)}
         # #243：`init` 独立分支（旧实现缺此分支 ⇒ 首次返回 error 却顺带构造、
         # 后续调用参数完全不生效）。惰性构造只用默认值，见 #243 说明。
@@ -10780,15 +11802,23 @@ class SpacetimeMemoryEngine:
                                        water=bool(p.get("water", False)))
             return {"status": "ok", "scene": r}
         if action == "entity":
-            eid = self._sll.add_entity(
-                str(p.get("category", "entity")),
-                behavior=str(p.get("behavior", "wander")),
-                pos=tuple(float(v) for v in p.get("pos", [2, 1.5, 2])),
-                speed=float(p.get("speed", 0.3)),
-                goal=str(p.get("goal", "")))
+            # #2457：门面 fail-closed（同 #2424 四门面收口）。
+            try:
+                eid = self._sll.add_entity(
+                    str(p.get("category", "entity")),
+                    behavior=str(p.get("behavior", "wander")),
+                    pos=tuple(float(v) for v in p.get("pos", [2, 1.5, 2])),
+                    speed=float(p.get("speed", 0.3)),
+                    goal=str(p.get("goal", "")))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "entity_id": eid}
         if action == "path":
-            self._sll.add_path(str(p.get("path_id", "")), p.get("points", []))
+            # #2457：同上。
+            try:
+                self._sll.add_path(str(p.get("path_id", "")), p.get("points", []))
+            except (ValueError, TypeError) as _e:
+                return {"status": "error", "error": str(_e)}
             return {"status": "ok", "path_id": str(p.get("path_id", ""))}
         if action == "run":
             r = self._sll.run(n=int(p.get("n", 30)))
@@ -10885,6 +11915,7 @@ class SpacetimeMemoryEngine:
             try:
                 from .game_web.generate import WorldGenerator
             except Exception as e:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 return {"status": "gen_not_ready", "error": str(e)}
         if not hasattr(self, '_wgen'):
             self._wgen = WorldGenerator(size=int(p.get('size', 24)),
@@ -10985,8 +12016,10 @@ class SpacetimeMemoryEngine:
                 from ..world.vprim import (  # 相对导入兜底（包内调用）
                     VPrim, spatial_relation, count_vprims, parse_anchor)
             except Exception as e:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 return {"status": "vprim_not_ready", "error": str(e)}
         except Exception as e:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             return {"status": "vprim_not_ready", "error": str(e)}
         if action == "spatial":
             a = p.get("a")
@@ -11019,6 +12052,7 @@ class SpacetimeMemoryEngine:
                     if vp is not None:
                         vprims.append(vp)
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
         return vprims
 
@@ -11031,6 +12065,7 @@ class SpacetimeMemoryEngine:
                 text += f" 变化={changed}"
             self.add_perception(text, importance=0.5, tags=["screen_state"])
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
 
     # =====================================================================
@@ -11049,6 +12084,7 @@ class SpacetimeMemoryEngine:
                                        tags=["voice_session", "conversation"])
             return node.id
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             return ""
 
     def recursive_reflect(self, claim: str, expected: str = None,
@@ -11156,6 +12192,7 @@ class SpacetimeMemoryEngine:
                 from ..world.vprim import (ANCHOR_SCAN_PATTERN, parse_anchor,
                                            spatial_relation)
             except Exception:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 return None
         anchors = []
         import re as _re
@@ -11204,6 +12241,7 @@ class SpacetimeMemoryEngine:
                     k: rel.get(k) for k in ("status", "reliability", "note")
                     if k in rel}
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
         # 反思标准声明：反思者的观察位置/工具自述（结构性，与具体 claim 无关）
         result["standards"].append({
@@ -11245,6 +12283,7 @@ class SpacetimeMemoryEngine:
                     if len(hits) >= 3:
                         break
             except Exception:
+                _log.debug("core.py silent-except：旁路异常", exc_info=True)
                 pass
             deviation = len(hits) == 0
             detail = (f"记忆对照：{'无相关记忆（信息差信号）' if deviation else f'{len(hits)} 条相关记忆'}")
@@ -11275,6 +12314,7 @@ class SpacetimeMemoryEngine:
                         "similarity": round(score, 3),
                     })
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
         if not premises:
             premises.append({"premise": "该判断缺少记忆支撑（可能基于未言明的默认假设）",
@@ -11300,6 +12340,7 @@ class SpacetimeMemoryEngine:
                            "confidence": round(r.get("confidence", 0), 3)}
                           for r in (result.get("routes") or [])[:3]]
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
         # 影响分级（工程代理）：结构/协作/存在 三档
         level = "协作"
@@ -11423,6 +12464,7 @@ class SpacetimeMemoryEngine:
                     "reflection", f"claim={report.get('claim', '')[:80]}",
                     None, {"depth": report.get("depth"), "verdict": report.get("verdict", {})})
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
         try:
             verdict = report.get("verdict", {})
@@ -11434,6 +12476,7 @@ class SpacetimeMemoryEngine:
                                 source="self:reflection", self_generated=True)
             self._last_reflection_chain = text
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
 
     # ==================== v1.12 自我认知循环（SELF-COGNITION-REV2） ====================
@@ -11467,6 +12510,7 @@ class SpacetimeMemoryEngine:
                               "vision": body["vision"]["available"],
                               "memory": body["memory"]["engine"]}
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
         return report
 
@@ -11487,6 +12531,7 @@ class SpacetimeMemoryEngine:
             # ⇒ 显式落库，否则 `state_description` 仍活不过一次重启。
             self.self_model._persist()
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
         return {"status": "ok", "state_description": desc, "body": body}
 
@@ -11530,6 +12575,7 @@ class SpacetimeMemoryEngine:
         try:
             self.consume_events()
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
         result = self._lifecycle.cycle()
         self._note_action("lifecycle", f"state={result.get('state')}",
@@ -11632,6 +12678,7 @@ class SpacetimeMemoryEngine:
                 importance=0.6, tags=["观测层", "验证回路", "prediction_feedback",
                                       "hit" if hit else "miss"])
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
         return result
 
@@ -11745,6 +12792,12 @@ class SpacetimeMemoryEngine:
         动词→与同实体上一帧的 TemporalEdge（状态变→causal / 不变→sequential）。
         盲区56：视觉 substrate 缺失时强制 entity_hint + state_hint 人工标注。
         盲区60/61：原始帧仅存引用至 local_visual_buffer（LRU），不进共享层"""
+        # 自主发现（参数类型 · 公开入口）：`frame_data` 零闸——None/int 下
+        # 首个 `frame_data.get(...)` 即抛裸 `AttributeError: 'NoneType' object
+        # has no attribute 'get'`，不指参数名。
+        if not isinstance(frame_data, dict):
+            raise TypeError("ingest_frame 的 frame_data 必须是 dict，收到 %r"
+                            % (type(frame_data).__name__,))
         cs = condition_space or ConditionSpace(
             "视觉感知", "帧摄入", (time.time(), time.time()+3600), "协议实例运行中")
         # v1.8：semantic_attention = 决策偏好注入（自上而下通道，REFLECT-ATTENTION-REV1）
@@ -11802,6 +12855,53 @@ class SpacetimeMemoryEngine:
             if len(self._local_visual_buffer) > self._visual_buffer_max:
                 self._local_visual_buffer = self._local_visual_buffer[-self._visual_buffer_max:]
         return node
+
+    def list_local_visual_frames(self, entity_id: str = None, limit: int = 50) -> List[Dict]:
+        """只读本地帧引用元数据，按摄入顺序倒序；不读取引用文件或访问数据库。
+
+        entity_id 为 None 时选取全部实体，否则精确匹配；过滤后至多返回 limit 项。
+        只校验被选中的记录并构造全新 dict，不复制或暴露原始帧对象。
+        """
+        if self.store._closed:
+            raise sqlite3.ProgrammingError(
+                "LayeredStore 已关闭（close() 已调用）：本实例不可再用于读写。close() 是"
+                "生命周期终点；如需继续使用请新建实例（#660）")
+        if entity_id is not None:
+            if not isinstance(entity_id, str):
+                raise TypeError("list_local_visual_frames 的 entity_id 必须是 str 或 None")
+            if not entity_id.strip():
+                raise ValueError("list_local_visual_frames 的 entity_id 不得为空白")
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise TypeError("list_local_visual_frames 的 limit 必须是 int（非 bool）")
+        if not 0 <= limit <= 200:
+            raise ValueError("list_local_visual_frames 的 limit 必须在 0..200 范围内")
+        if limit == 0:
+            return []
+
+        result = []
+        for record in reversed(self._local_visual_buffer):
+            if not isinstance(record, dict):
+                raise TypeError("本地视觉缓冲记录必须是 dict")
+            if "entity_id" not in record:
+                raise ValueError("本地视觉缓冲记录缺少 entity_id")
+            record_entity_id = record["entity_id"]
+            if entity_id is not None and record_entity_id != entity_id:
+                continue
+            if record_entity_id is not None and not isinstance(record_entity_id, str):
+                raise TypeError("本地视觉缓冲记录的 entity_id 必须是 str 或 None")
+            if "frame_ref" not in record or "ts" not in record:
+                raise ValueError("本地视觉缓冲记录缺少 frame_ref 或 ts")
+            frame_ref, ts = record["frame_ref"], record["ts"]
+            if frame_ref is not None and not isinstance(frame_ref, str):
+                raise TypeError("本地视觉缓冲记录的 frame_ref 必须是 str 或 None")
+            if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+                raise TypeError("本地视觉缓冲记录的 ts 必须是 int/float（非 bool）")
+            if isinstance(ts, float) and not math.isfinite(ts):
+                raise ValueError("本地视觉缓冲记录的 ts 必须是有限数值")
+            result.append({"entity_id": record_entity_id, "frame_ref": frame_ref, "ts": ts})
+            if len(result) == limit:
+                break
+        return result
 
     def _frame_state_changed(self, prev_id: str, node: STNode) -> bool:
         prev = self.store.get_node(prev_id)
@@ -12591,6 +13691,13 @@ class SpacetimeMemoryEngine:
         即使位于配置的白名单根内也拒绝；普通备份覆盖语义不变。
         """
         # 旧备份仍可覆盖（#698）；源库及 WAL/SHM/journal 即使落在白名单根内也须拒绝。
+        # 自主发现（路径类型）：output_path 此前直接交给 path 归一——传 int 时抛
+        # 不可读 TypeError（`_path_normpath: path should be string, bytes or
+        # os.PathLike, not int`，泄漏实现细节）。现 fail-loud：非 str/PathLike
+        # → 可读 TypeError（零写入）。
+        if not isinstance(output_path, (str, os.PathLike)):
+            raise TypeError("export_all 的 output_path 必须是字符串或 PathLike，"
+                            "收到 %s" % type(output_path).__name__)
         output_path = self._confine_export_out_path(output_path)
         target_path = os.path.realpath(output_path)
         self._guard_export_source_path(target_path)
@@ -12877,6 +13984,12 @@ class SpacetimeMemoryEngine:
         （与 #586/#478/#771 的「整批拒」取舍逐字一致，不提供自动清洗）。
         """
         # #789：utf-8-sig 对无 BOM 备份逐字节等价、BOM 在场时剥掉（见 docstring）。
+        # 自主发现（路径类型）：input_path 此前直接进 open()——传 int 会被当成**文件
+        # 描述符**（CPython 语义），实测 import_all(456) 抛 OSError [WinError 6] 句柄无效；
+        # 传其它非路径类型也会泄漏实现错误。现 fail-loud：非 str/PathLike → 可读 TypeError。
+        if not isinstance(input_path, (str, os.PathLike)):
+            raise TypeError("import_all 的 input_path 必须是字符串或 PathLike，"
+                            "收到 %s" % type(input_path).__name__)
         with open(input_path, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
         # ① 不可变层覆盖闸（先判后写，fail-closed）。
@@ -13202,6 +14315,12 @@ class SpacetimeMemoryEngine:
                     if r.get("layer") not in {m.value for m in MemoryLayer}:
                         rejected_layer.append({"id": r.get("id"),
                                                "layer": repr(r.get("layer"))[:40]})
+                        # #2102：拒行同步扣除 imported 计数（与 #721 腿同口径）。
+                        # 修前被拒行仍留在 len(rows) 里 ⇒ imported["nodes"] 虚报
+                        # 实际写入数（灾备恢复按「备份 N 行、imported N 行」判完整
+                        # 的调用方会被假数字误导；#1009 已修 null 字段腿，本条是
+                        # layer 校验腿的姊妹缺口）。实测 imported=2 而库内实际 0。
+                        skipped_rows[table] = skipped_rows.get(table, 0) + 1
                         continue
                     # #778 F1/F2：**保护标记保真**（复用 `add_node` 的 #659 判据，
                     # 不另造第二套）。旧实现走通用逐表 `INSERT OR REPLACE` ⇒ 备份行
@@ -13288,6 +14407,13 @@ class SpacetimeMemoryEngine:
                 if _skip_row:
                     skipped_rows[table] = skipped_rows.get(table, 0) + 1
                     continue
+                if table == "edges":
+                    if "confidence" in r:
+                        r["confidence"] = _finite_clamp(
+                            r.get("confidence"), 0.0, 1.0, default=0.0)
+                    if "weight" in r:
+                        r["weight"] = _finite_clamp(
+                            r.get("weight"), 0.0, 1.0, default=1.0)
                 # #125 增量复现：`escalation_points` 用 `INSERT OR IGNORE`——上方预筛
                 # 已把「库内既有 id」的行摘掉并计数，此处 OR IGNORE 只作**备份自身
                 # 含重复 id** 时的兜底（取首条），使本表上**不再存在任何整行替换
@@ -13914,6 +15040,13 @@ class SpacetimeMemoryEngine:
             if bound is not None:
                 if value is None:
                     continue          # 无值不可判：声明了数值界却未给值 ⇒ 不匹配
+                if (isinstance(value, float) and math.isnan(value)):
+                    continue          # #2162：NaN 无序 → 触发器语义不可判，按无值
+                                      # 处理（与 None 同口径）——修前 NaN 参与裸
+                                      # 比较恒 False，危机触发器静默跳过且与健康
+                                      # 值不可区分。±inf 的**有序**比较语义保留
+                                      # （-inf < 0.2 照常触发、inf < 0.2 不触发，
+                                      # IEEE 行为正确，票边界段明写不拦 ±inf）。
                 if not _eval_escalation_value_bound(bound[0], bound[1], value):
                     continue
             matches.append(point)
@@ -13951,6 +15084,7 @@ class SpacetimeMemoryEngine:
                        " (SELECT id FROM gap_history ORDER BY id DESC LIMIT 2000)")
             self._commit_locked()
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             pass
         return dn
 
@@ -13963,6 +15097,7 @@ class SpacetimeMemoryEngine:
             rows = c.fetchall()
             return [{"ts": ts, "d_norm": dn} for ts, dn in reversed(rows)]
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             return []
 
     def get_gap_trend(self, window: int = 30) -> Dict:
@@ -14042,6 +15177,7 @@ class SpacetimeMemoryEngine:
                 try:
                     trajectory = json.loads(full[0].content)
                 except Exception:
+                    _log.debug("core.py silent-except：旁路异常", exc_info=True)
                     trajectory = None
             if trajectory is None:
                 trajectory = {"cycle_id": cycle_id,
@@ -14062,6 +15198,7 @@ class SpacetimeMemoryEngine:
                 try:
                     trajectory["cycles"].append(json.loads(n.content))
                 except Exception:
+                    _log.debug("core.py silent-except：旁路异常", exc_info=True)
                     pass
         trajectory.setdefault("meta", {
             "exported_at": time.time(),
@@ -14080,6 +15217,20 @@ class SpacetimeMemoryEngine:
             # 同款；批量模式不落盘、返回体不动——见 `_strip_export_controls`
             # 处注释边界④）。`reported` 取剥除后的树，与文件内容同源。
             trajectory = self._sanitize_export_obj(trajectory)
+            # #2569（安全 P0）：`_confine_export_out_path` 用 `realpath` 归一，而
+            # **`realpath` 不解析硬链接**——攻击者在白名单根里放一个硬链接指向受
+            # 保护节点，别名看起来仍在根内 ⇒ 根闸放行 ⇒ `open(..., "w")` 就地
+            # 截断作用在**共享 inode** 上（实测：受保护 .md 从 53 被截断成 189
+            # 字节 JSON、frontmatter 彻底消失）。本方法 docstring 自述「无根闸、
+            # 无拒覆盖、无原子写」是 #330 的漏网；更彻底是改 `temp + os.replace`
+            # （抗硬链接、抗截断），此处先做最小闸。
+            if os.path.exists(output_path):
+                _nlink = os.stat(output_path).st_nlink
+                if _nlink > 1:
+                    raise ValueError(
+                        "#2569 export_trajectory 拒绝：输出路径是硬链接"
+                        "（nlink=%d）——就地写会截断共享 inode 上的真源，"
+                        "fail-closed" % _nlink)
             with open(output_path, "w", encoding="utf-8") as f:
                 json.dump(trajectory, f, ensure_ascii=False, indent=2)
             reported = dict(trajectory)
@@ -14291,6 +15442,15 @@ class SpacetimeMemoryEngine:
         时间过滤能查到）。削掉的判别力：无——返回语义（时间距离最近的前 `limit` 条）
         不变，仅把候选集从「重要性前 500」换成「时间窗内全部」。
         """
+        # 自主发现（参数类型 · 公开入口）：`timestamp`/`tolerance` 零闸——
+        # `timestamp - tolerance` 抛裸 `TypeError: unsupported operand type(s)
+        # for -: 'NoneType' and 'float'`（或 'str' and 'float'），不指参数名。
+        if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)):
+            raise TypeError("what_happened_at 的 timestamp 必须是数值，收到 %r"
+                            % (type(timestamp).__name__,))
+        if isinstance(tolerance, bool) or not isinstance(tolerance, (int, float)):
+            raise TypeError("what_happened_at 的 tolerance 必须是数值，收到 %r"
+                            % (type(tolerance).__name__,))
         nodes = self.store.query_nodes_by_time(timestamp - tolerance,
                                                timestamp + tolerance)
         results = [(n, abs(n.temporal_coordinate - timestamp)) for n in nodes
@@ -14300,7 +15460,17 @@ class SpacetimeMemoryEngine:
 
     def timeline(self, node_id: str, direction: str = "forward",
                  max_depth: int = 20) -> List[STNode]:
-        """P1-2：沿时间演化边展开时间线（forward=源→目标，backward=目标→源）"""
+        """P1-2：沿时间演化边展开时间线（forward=源→目标，backward=目标→源）
+
+        #2104：direction 白名单（只有 "forward"/"backward" 两个合法值）——
+        修前 `== "forward"` 的 else 兜底把任何拼写错（如 "fowrad"）静默当成
+        backward，方向反转无告警（拼错方向拿到的是方向相反的合法形状结果）。
+        同文件 traverse 的方向过滤用白名单式判据（typo ⇒ 不扩展）——口径对齐。
+        """
+        if direction not in ("forward", "backward"):
+            raise ValueError(
+                "timeline：direction 只接受 'forward'/'backward'，得到 %r"
+                % (direction,))
         chain = []
         current = node_id
         visited = set()
@@ -14340,7 +15510,22 @@ class SpacetimeMemoryEngine:
         ⇒ 库内超过 500 条时较早/低重要度的会话窗整批消失（实测最近窗口只含 500 条、
         遗漏关键事件）。现改按时间全量取数（`query_nodes_by_time`），分窗口径不变。
         判据来源：分诊表 `triage_lingshu_ALL.md` 行 179。
+
+        #2164：两个数值参数此前都无闸——①`limit=0` 时 `windows[-0:]` 等于
+        `windows[0:]` 把 limit 读成「无限」（同引擎 get_recent_context(0)/
+        get_action_log(0)/what_happened_at(0) 的 0 语义都是「返回 0 条」，本方法是
+        唯一反例）；②负/NaN `window_seconds` 造出 count=0 的幽灵窗口（空分组被
+        推入结果，实测 window_seconds=-1 产出 4 窗口含 1 空窗）。两处均 fail-closed。
         """
+        if isinstance(limit, bool) or not isinstance(limit, int):
+            raise ValueError("session_summary：limit 必须是整数，收到 %r" % (limit,))
+        if limit < 1:
+            raise ValueError("session_summary：limit 必须不小于 1，收到 %r" % (limit,))
+        if (isinstance(window_seconds, bool)
+                or not isinstance(window_seconds, (int, float))
+                or not math.isfinite(window_seconds) or window_seconds <= 0):
+            raise ValueError("session_summary：window_seconds 必须为正有限数，收到 %r"
+                             % (window_seconds,))
         nodes = self.store.query_nodes_by_time()
         if not nodes:
             return []
@@ -14432,6 +15617,18 @@ class SpacetimeMemoryEngine:
         可直接落地』的读侧接线」（`.tmp/prowatch/reply216_ruling.md`）＋ 先例
         `propose_promotion` 的读侧接线（`find_rejected_paths` + `path_type` 过滤）。
         """
+        # 自主发现（参数类型 · 公开入口）：`actions` 零闸——None/非序列下
+        # `actions[:5]` 抛裸 `TypeError: 'NoneType' object is not subscriptable`，
+        # `outcome[:40]` 同款；不指参数名。同一 #1396 类型闸族纪律。
+        if not isinstance(actions, (list, tuple)):
+            raise TypeError("record_action_sequence 的 actions 必须是 list/tuple，收到 %r"
+                            % (type(actions).__name__,))
+        if not all(isinstance(a, str) for a in actions):
+            raise TypeError("record_action_sequence 的 actions 每项必须是字符串，收到 %r"
+                            % ([type(a).__name__ for a in actions][:3],))
+        if not isinstance(outcome, str):
+            raise TypeError("record_action_sequence 的 outcome 必须是字符串，收到 %r"
+                            % (type(outcome).__name__,))
         node = self.add_perception(
             f"[action_seq] {'成功' if success else '失败'}：{' > '.join(actions[:5])}（{outcome[:40]}）",
             importance=0.5,
@@ -14821,6 +16018,7 @@ class SpacetimeMemoryEngine:
                     self.decay_cycle()
                     self._decay_last_error = None   # #184：本周期成功 ⇒ 清旧读数
                 except Exception as exc:            # noqa: BLE001 —— 见 docstring #184
+                    _log.debug("core.py silent-except：见 docstring #184", exc_info=True)
                     self._decay_last_error = "%s: %s" % (type(exc).__name__, exc)
 
         self._decay_thread = threading.Thread(target=loop, daemon=True)
@@ -14983,6 +16181,7 @@ class SpacetimeMemoryEngine:
             return gate.write_snapshot(content, source, tags, entities,
                                        importance_hint)
         except Exception as exc:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             return {"status": "error", "error": str(exc)}
 
     def prefeed_input(self, content: str, source: str = "input",
@@ -14994,6 +16193,7 @@ class SpacetimeMemoryEngine:
             gate = self._ensure_gate()
             return gate.prefeed(content, source, tags, entities)
         except Exception as exc:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             return {"novel": False, "action": "error", "error": str(exc)}
 
     def pattern_separation_scan(self, limit: int = 150) -> dict:
@@ -15022,6 +16222,7 @@ class SpacetimeMemoryEngine:
             ps = PatternSeparation(self)
             return ps.scan(limit=limit)
         except Exception as exc:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             return {"created": 0, "error": str(exc)}
 
     def reconstruct_scene(self, clue: str, depth: int = 2,
@@ -15044,6 +16245,7 @@ class SpacetimeMemoryEngine:
             sr = SceneReconstruction(self)
             return sr.reconstruct(clue, depth=depth, max_nodes=max_nodes)
         except Exception as exc:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             return {"scene": [], "error": str(exc)}
 
     def promote_context_memories(self, limit: int = 30) -> list:
@@ -15052,4 +16254,5 @@ class SpacetimeMemoryEngine:
             gate = self._ensure_gate()
             return gate.promote_from_context(limit)
         except Exception:
+            _log.debug("core.py silent-except：旁路异常", exc_info=True)
             return []

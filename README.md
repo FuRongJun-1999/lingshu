@@ -10,7 +10,7 @@
 |---|---|---|
 | **灵** | 智能论 · 共同信任协议（理论层） | [CommonTrustProtocol](https://github.com/FuRongJun-1999/CommonTrustProtocol) |
 | **脑** | 认知图引擎：条件化记忆 · 检索 · 演化 · 睡眠与自迭代 | [dsh-memory](https://github.com/FuRongJun-1999/dsh-memory) |
-| **身** | 感知与执行：世界模型七层 · 视觉生成与读回 · 语义时空图 | **本仓 `lingshu` 包**（core · world · nn · gen） |
+| **身** | 感知与执行：世界模型七层 · 视觉/音频感知 · 生成与读回 · 语义时空图 | **本仓 `lingshu` 包**（core · world · nn · gen · vision） |
 
 > **「身」已不再是外部私有库。** 其理论、代码与测试均已模块化入本仓（见下文「理论地基」「代码主体」）——本文所说的「身」，指的就是这个仓里的 `lingshu` 包，不需要另找私有源。
 
@@ -47,18 +47,30 @@
 ## 代码主体
 
 身体侧模块化导出 v0.1 已入仓——**`lingshu` Python 包**（core 存算一体 15 件 ·
-world 世界模型 42 件 · nn 自研神经网络 14 件 · gen 图像生成 7 件 · vision 视觉线稿 1 件）：
+world 世界模型 47 件 · nn 自研神经网络 14 件 · gen 图像生成 7 件 · vision 视觉/音频感知 4 件（含图像像素统计与掩码几何））：
 
 ```bash
 pip install -e .             # 轻核：core 纯标准库，零依赖可跑
 pip install -e ".[full]"     # 含 numpy / Pillow（world / nn / gen 的常规路径）
+# vision 掩码几何使用标准库，像素统计和线稿按需加载图像依赖
 ```
+
+`lingshu.world.unproject_depth_samples()` 可将最多4096条显式像素/相机前向深度样本转换为世界坐标，先完整校验再委托已有相机反投影，不读文件或写记忆。详见[批量深度样本](docs/world_depth_samples.md)。
+
+`lingshu.vision.analyze_image_pixels(image)` 可选地对已解码 Pillow 图像做有界像素统计（RGB 颜色分布、亮度与 alpha），不做语义识别或记忆写入；导入 `lingshu.vision` 本身不加载 Pillow/NumPy。
+
+`lingshu.vision.analyze_binary_components(mask)` 接收二值掩码，返回连通区域的面积、包围框和质心。详见[二值掩码几何](docs/vision_binary_mask_geometry.md)。
+
+`engine.list_local_visual_frames(entity_id=None, limit=50)` 可只读查询当前实例最多200条视觉引用元数据；不读取引用文件、不执行SQL、不共享原始视觉，关闭后拒绝。详见[实例内视觉缓冲查询](docs/core_local_visual_buffer.md)。
 
 结构事件与版本历史的写入接口、授权及同步边界见
 [结构历史与受保护写服务](docs/structure-events.md)。
 
 **已测版本矩阵**（2026-10-08 实测，供选版参考）：Python 3.12.x · numpy 2.3.5 / 2.4.2 / 2.5.3 ·
 Pillow 12.3.0——`pyproject.toml` 中 extras 的版本区间由此收敛，**区间外未测不承诺**。
+
+身体音频感知（WAV 标准库 + 可选 FFmpeg 压缩格式、RMS 活动周期估计与事件分段；支持内存 bytes）用法和边界见
+[身体音频感知](docs/world_audio_perception.md)：压缩解码需本机可选 FFmpeg；周期仅基于稳定 RMS 活动前沿与充分时间分辨率，只做声学测量，不转写语音、不推断语义、不保存原始音频或路径。
 
 > 曾登记为「已知红」的 `tests/test_hex_text.py` 两处断言（`test_spatial_detect_finds_single_object`
 > 6/16、`test_multimodal_check_clean_vs_corrupt` 7/12）**已随根因修复转绿**：`9bc4985`

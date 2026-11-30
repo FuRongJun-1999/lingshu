@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import asdict
+from dataclasses import asdict, is_dataclass
 
-from ..core.provenance import SOURCES, VERIFY_STATUS
+# 来源与验证状态值域契约（与 lingshu.core.provenance 同口径；待 lingshu-api 落库后下沉共享）。
+# world 层不反向导入 core（issue #434）。
+SOURCES = frozenset({"user", "assistant", "system", "tool", "external", "fixture", "unknown"})
+VERIFY_STATUS = ("unverified", "partial", "verified", "anchored")
 
 MODES = ("roleplay", "world", "story", "history", "causal")
 STATES = frozenset({"ACCEPT", "REJECT", "DEFER", "BLINDSPOT"})
@@ -51,21 +54,61 @@ def _provenance(tags):
             "session_ids": _tags_with(tags, "session:")}
 
 
+def _finite_or_none(v):
+    """#2538：非有限 float（`inf`/`nan`）→ None（= 未声明），供 `_copy` 的
+    `allow_nan=False` 通过。
+
+    为什么必须有这一步：core 自己写入的**锚点/结构层节点**默认
+    `time_window=(0, float('inf'))`（`core.py` `set_anchor` / `add_structure_node` /
+    `record_structure_event`），而本模块的 `_copy` 用
+    `json.dumps(..., allow_nan=False)` ⇒ `from_store` 对这些**合法写入**的节点直接
+    抛 `ValueError: Out of range float values are not JSON compliant: inf`，
+    `scenario_cli local` 同样 rc=1。而本模块 `_declared` 的语义本来就是「非有限
+    时间窗 = 未声明」（`isinstance(t, (int, float))` 对 None 不成立）——两条路径
+    口径相反。归一为 None 后 `_declared` 行为不变，且不再崩。
+    """
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if isinstance(v, (list, tuple)):
+        # `time_window` 是 `(start, end)` 二元组：逐元素归一，保留形状。
+        return type(v)(_finite_or_none(x) for x in v)
+    if isinstance(v, dict):
+        return {k: _finite_or_none(val) for k, val in v.items()}
+    return v
+
+
 def _node(node, qualification="BLINDSPOT"):
     fm = node.get("frontmatter") or {}
     tags = list(fm.get("tags") or [])
     cs = fm.get("condition_space") or {}
+    raw_spatial = fm.get("spatial")
+    raw_coords = raw_spatial.get("coords3d") if isinstance(raw_spatial, dict) else None
+    coords_items = raw_coords.items() if isinstance(raw_coords, dict) else ()
+    raw_attrs = fm.get("state_attributes")
     return {"id": str(node.get("id") or fm.get("id") or ""),
             "content": str(node.get("content") or ""), "tags": tags,
             "layer": fm.get("layer", "knowledge"),
-            "conditions": {key: cs.get(key) for key in CONDITION_FIELDS},
+            "conditions": {key: _finite_or_none(cs.get(key))
+                           for key in CONDITION_FIELDS},
             "provenance": _provenance(tags),
             "qualification": qualification if qualification in STATES else "BLINDSPOT",
-            "spatial": (fm.get("spatial") or {}).get("coords3d") or {},
-            "attributes": fm.get("state_attributes") or {},
+            "spatial": {k: _finite_or_none(v) for k, v in coords_items},
+            "attributes": _finite_or_none(raw_attrs) if isinstance(raw_attrs, dict) else {},
             "record_role": fm.get("role"),
             "body_window": {key: node.get(key) for key in (
                 "truncated", "content_lines", "content_bytes", "offset", "next_offset")}}
+
+
+def _enum_value(val):
+    return val.value if hasattr(val, "value") else val
+
+
+def _condition_dict(cs):
+    if isinstance(cs, dict):
+        return dict(cs)
+    if is_dataclass(cs):
+        return asdict(cs)
+    return dict(cs)
 
 
 class ScenarioContext:
@@ -107,7 +150,10 @@ class ScenarioContext:
         ids = list(dict.fromkeys(node_ids))
         if any(not isinstance(nid, str) or not nid for nid in ids):
             raise ValueError("node_ids must contain nonempty strings")
-        if len(ids) > kwargs.get("max_nodes", 256):
+        max_nodes = kwargs.get("max_nodes", 256)
+        if not isinstance(max_nodes, int) or isinstance(max_nodes, bool) or max_nodes < 1:
+            raise ValueError("max_nodes must be a positive integer")
+        if len(ids) > max_nodes:
             raise ValueError("selected nodes exceed max_nodes")
         nodes, edges, gaps = [], [], []
         for nid in ids:
@@ -116,21 +162,25 @@ class ScenarioContext:
                 gaps.append("missing_node:" + nid)
                 continue
             nodes.append(_node({"id": n.id, "content": n.content, "frontmatter": {
-                "tags": n.tags, "layer": n.layer.value,
-                "condition_space": asdict(n.condition_space),
+                "tags": n.tags, "layer": _enum_value(n.layer),
+                "condition_space": _condition_dict(n.condition_space),
                 "spatial": {"coords3d": n.spatial_coordinates},
                 "state_attributes": n.state_attributes}}))
             for e in store.get_outgoing_edges(nid):
                 edges.append({"id": e.id, "source_id": e.source_id,
-                              "target_id": e.target_id, "relation_type": e.relation_type.value,
-                              "conditions": asdict(e.condition_space), "verified": e.verified,
+                              "target_id": e.target_id, "relation_type": _enum_value(e.relation_type),
+                              "conditions": _finite_or_none(_condition_dict(e.condition_space)),
+                              "verified": e.verified,
                               "source_evidence": e.source_evidence})
         return cls(nodes, edges, gaps=gaps, origin="selected", **kwargs)
 
     @classmethod
     def from_brain(cls, client, query, *, k=64, **kwargs):
         """使用现有 MCPClient；候选集是有界召回，不声称全库或完整世界。"""
-        if not isinstance(k, int) or isinstance(k, bool) or not 1 <= k <= kwargs.get("max_nodes", 256):
+        max_nodes = kwargs.get("max_nodes", 256)
+        if not isinstance(max_nodes, int) or isinstance(max_nodes, bool) or max_nodes < 1:
+            raise ValueError("max_nodes must be a positive integer")
+        if not isinstance(k, int) or isinstance(k, bool) or not 1 <= k <= max_nodes:
             raise ValueError("k must be an integer in [1, max_nodes]")
         if not isinstance(query, str) or not query.strip():
             raise ValueError("query must be a nonempty string")
@@ -153,7 +203,7 @@ class ScenarioContext:
                 edges.append({"id": str(edge.get("id") or f"{n['id']}:edge:{index}"),
                               "source_id": n["id"], "target_id": str(edge.get("target") or ""),
                               "relation_type": edge.get("relation_type"),
-                              "conditions": edge.get("condition_space") or {},
+                              "conditions": _finite_or_none(edge.get("condition_space") or {}),
                               "verified": edge.get("verified") is True,
                               "source_evidence": edge.get("source_evidence", "ambiguous")})
         gaps = ["recall_limit_reached"] if len(nodes) >= k else []
@@ -167,7 +217,7 @@ class ScenarioContext:
             state_response = client.call("stg", {"op": "state_chain", "limit": 500})
             if not isinstance(state_response.get("items"), list):
                 raise RuntimeError("brain state_chain response has no items list")
-            if len(state_response["items"]) >= 500:
+            if state_response.get("truncated") or len(state_response["items"]) >= 500:
                 gaps.append("state_projection_limit_reached")
             states = {}
             for event in state_response["items"]:
@@ -307,6 +357,13 @@ class ScenarioContext:
             report["payload"] = payload
             if payload["truncated"]:
                 gaps.append("causal_budget_exhausted")
+            # #2157：**存在性**与**可见性**拆分——payload 增量补充
+            # endpoint_missing（用快照全集判定「端点根本不存在」，与
+            # outside_scope 的「存在但本视图不可见」互补）。判定取向
+            # （REJECT vs BLINDSPOT）留维护者裁定，本件只增量补充可判读
+            # 信息（零行为变化）。
+            payload["endpoint_missing"] = (start_id not in self._nodes
+                                           or end_id not in self._nodes)
             if payload["endpoint_outside_scope"]:
                 report["state"] = ("REJECT" if start_id in self._nodes and end_id in self._nodes
                                    else "BLINDSPOT")
@@ -375,7 +432,12 @@ class ScenarioContext:
                 break
             current, seen, path = stack.pop()
             result["steps"] += 1
-            if current == end:
+            # #1319：零边"路径"不构成因果路径——同端点查询（start==end 且无
+            # 自环边）时起点压栈即命中，追加零边路径会让上层把"什么都没找到"
+            # 当作"找到了因果连接"，且缺口不报 causal_path_not_found。
+            # 零边拒绝后：无自环 ⇒ paths 空 ⇒ 视图层正常报缺口；真自环边走出
+            # 的环路径 path 非空，不受影响。
+            if current == end and path:
                 result["paths"].append({"node_ids": list(seen), "edges": list(path),
                     "hypothesis": any(not e["verified"] or e["source_evidence"] != "extracted"
                                       or not _declared(e["conditions"]) for e in path)

@@ -263,7 +263,14 @@ class CuriosityExplorer(WorldLearner):
         return n_anom
 
     def explore_tick(self, budget: int = 2, policy: str = "curiosity") -> Dict:
-        """探索一步：选择→预测→世界演化→真实观测→对比→学习。"""
+        """探索一步：选择→预测→世界演化→真实观测→对比→学习。
+
+        #2420：budget 浮点静默截断与 explore 同款（第三处姊妹面）——非 int
+        fail-loud；负数走 `_select` 既有钳 0 口径。
+        """
+        if isinstance(budget, bool) or not isinstance(budget, int):
+            raise TypeError("explore_tick 的 budget 必须是 int，收到 %r"
+                            % (budget,))
         chosen, scores = self._select(budget, policy)
         self.predict(horizon=1)
         self.world.step(n=1)
@@ -286,7 +293,17 @@ class CuriosityExplorer(WorldLearner):
         「ticks: 0」——返回值与实际行为矛盾（改前实测：tick 0→1、curve 长 1、
         返回 ticks=0）。final_uncertainty 在零 tick（curve 仍空）时回落到
         现场 `uncertainty()`，不再借偷跑的那一步撑出读数。
+
+        #2420：`ticks`/`budget` 的**浮点**此前 `int()` 静默截断（2.7→2）——
+        tick/预算计数非 int fail-loud 的裁决已在 #2409（SceneSimulator.step）
+        与 #2412（SimulationLoop.step/run）两处落地，本处是第三处姊妹面。
+        负数钳 0 的既有文档口径保持不变（bool 同拒）。
         """
+        if isinstance(ticks, bool) or not isinstance(ticks, int):
+            raise TypeError("explore 的 ticks 必须是 int tick 数，收到 %r"
+                            % (ticks,))
+        if isinstance(budget, bool) or not isinstance(budget, int):
+            raise TypeError("explore 的 budget 必须是 int，收到 %r" % (budget,))
         n = max(0, int(ticks))
         # #732：报数面与观测面同源——`budget` 仍如实回填输入，另加
         # `effective_budget`＝本轮每 tick **真正允许**的观测上限（`budget<=0`
@@ -316,7 +333,13 @@ class CuriosityExplorer(WorldLearner):
 
         返回诚实（#1095，与 explore/#497 同口径）：ticks<=0 ⇒ 一步不推进、
         `probe_ticks` 如实回传钳 0 后的值；零步时各 rate 无样本 ⇒ None。
+
+        #2421：浮点此前 `int()` 静默截断（2.7→2）——#2420 闸了同文件的
+        explore/explore_tick，本入口是同族第四处漏网；负数钳 0 口径不变。
         """
+        if isinstance(ticks, bool) or not isinstance(ticks, int):
+            raise TypeError("probe 的 ticks 必须是 int tick 数，收到 %r"
+                            % (ticks,))
         n = max(0, int(ticks))
         result = self.eval_phase(n, include_oracle=False)
         return {**result, "probe_ticks": n}
@@ -347,7 +370,17 @@ class CuriosityExplorer(WorldLearner):
         返回每策略：探针命中率 / 最终不确定度 / 观测分布 / 不确定度曲线。
         #1095：explore_ticks<=0 ⇒ 探索段零步（与 explore/#497 同口径），
         `explore_ticks` 如实回传钳 0 后的值。
+
+        #2421：三参数浮点此前 `int()` 静默截断；且 `budget` 原样传给已被
+        #2420 闸住的 `explore_tick` ⇒ `compare_policies(budget=1.5)` 从底层
+        炸出不可读 TypeError（中层不自闸的半截状态）——本入口同款闸收口。
         """
+        for _nm, _v in (("explore_ticks", explore_ticks),
+                        ("probe_ticks", probe_ticks),
+                        ("budget", budget)):
+            if isinstance(_v, bool) or not isinstance(_v, int):
+                raise TypeError("compare_policies 的 %s 必须是 int，收到 %r"
+                                % (_nm, _v))
         n_explore = max(0, int(explore_ticks))
         results = {}
         for pol in ("curiosity", "random", "round_robin"):

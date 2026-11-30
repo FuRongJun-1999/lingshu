@@ -45,9 +45,9 @@ from typing import Dict, List, Optional, Tuple
 from .identity import validate_history
 
 try:
-    from .world_model import UnifiedWorldModel, WMNode, WMEdge
+    from .world_model import UnifiedWorldModel, WMNode, WMEdge, coord_frame_status
 except ImportError:
-    from .world_model import UnifiedWorldModel, WMNode, WMEdge
+    from .world_model import UnifiedWorldModel, WMNode, WMEdge, coord_frame_status
 try:
     from .scene_simulator import SceneSimulator
 except ImportError:
@@ -183,6 +183,7 @@ class SimulationLoop:
         # #248 的期望是「seq 严格单调 **或** 带 session」——只做前半即已满足判据。
         self._seq = self._resume_seq_from_wal(wal_path)
         self.ticks_stepped = 0             # 推演环推进的 tick 数（不含外部 perceive）
+        self._step_count_complete = True
         self._alias: Dict[str, str] = {}   # WAL 稳定别名（SceneEntity 用 uuid4 随机
         #                                    id，别名保证同配置两次运行 WAL 逐字节
         #                                    一致——单调审计可比性的前提）
@@ -286,6 +287,18 @@ class SimulationLoop:
         if self.wal_path:
             os.makedirs(os.path.dirname(os.path.abspath(self.wal_path)),
                         exist_ok=True)
+            # #2568（安全 P0）：`_confine_simloop_wal_path` 用 `realpath` 归一，
+            # 而 **`realpath` 不解析硬链接**——攻击者在白名单根里放一个硬链接指向
+            # 受保护认知图节点，别名看起来仍在根内 ⇒ 闸放行 ⇒ `open(..., "a")`
+            # 就地追加作用在**共享 inode** 上（实测：受保护 .md 从 53 被追加到
+            # 211 字节，frontmatter 完好 ⇒ 下游仍当合法节点解析，污染更隐蔽）。
+            # 追加语义无法靠 `os.replace` 修，写前拒绝共享 inode。
+            if os.path.exists(self.wal_path):
+                _nlink = os.stat(self.wal_path).st_nlink
+                if _nlink > 1:
+                    raise ValueError(
+                        "#2568 wal_path 是硬链接（nlink=%d）——追加会改写到共享 "
+                        "inode 上的真源，fail-closed" % _nlink)
             with open(self.wal_path, "a", encoding="utf-8") as f:
                 # #464：残行粘连面——末尾不以换行结尾（上次进程写了一半）时先补
                 # 一个换行，使新记录独立成行。正常路径（末尾本就有换行）不写任何
@@ -309,8 +322,18 @@ class SimulationLoop:
 
         external(scene, tick)：物理世界的外部演化钩子（遮蔽实体的脚本化运动/
         外部事件），在物理结算前应用——世界怎么演化是世界的自由，模型只观察。
+
+        #2412：`n` 此前 `range(max(0, int(n)))`——2.7 静默截断成 2 tick、负数被
+        `max(0,…)` 静默吞成 no-op、字符串抛不可读 ValueError（#2409 在
+        `SceneSimulator.step` 的姊妹面，另一模块另一函数，修复互不覆盖）。
+        现 fail-loud：非 int（bool 同拒）TypeError、负数 ValueError（`step(0)`
+        保持合法 no-op）。`run` 委托本方法 ⇒ 同闸覆盖。
         """
-        for _ in range(max(0, int(n))):
+        if isinstance(n, bool) or not isinstance(n, int):
+            raise TypeError("step 的 n 必须是 int tick 数，收到 %r" % (n,))
+        if n < 0:
+            raise ValueError("step 的 n 须 >= 0，收到 %r" % (n,))
+        for _ in range(n):
             self.ticks_stepped += 1
             self.wm.generate(horizon=1)               # ① 生成先验
             if external is not None:
@@ -341,7 +364,9 @@ class SimulationLoop:
                                       / len(self._rolling_rates), 4)
             if self._rolling_rates else None,
             "verified_ticks": len(self._rolling_rates),
-            "unverified_ticks": self.ticks_stepped - len(self._rolling_rates),
+            "unverified_ticks": max(0, self.ticks_stepped
+                                    - len(self._rolling_rates)),
+            "step_count_complete": self._step_count_complete,
             "growth_summary": {
                 "born": sum(1 for g in self._growth_log
                             if g["event"] in ("growth", "re-grow")),
@@ -483,6 +508,18 @@ class SimulationLoop:
                 if (cons < self.wm.entropy_threshold and per is not None
                         and per >= self.persistence_min):
                     trig = f"stochastic_mask+structure(cons={cons},per={per:.2f})"
+                elif cons >= self.wm.entropy_threshold:
+                    # #2584 后新形态：转向证据闸挡下高一致直线外推（mode 落
+                    # stochastic）——模型自认直线模型失效，结构信号改由
+                    # estimate_hidden_target 的质量闸把关（per 在该形态下
+                    # 常为 None：直线段的 toward 记账无从谈起）。
+                    # 专属信号 = cons 高 **且** 本 tick 预测确实落了 stochastic
+                    # （健康 directed 实体 cons 同样高但 mode 是 noisy——无 mode
+                    # 核验会对着健康实体乱生长，test_memory_world_scenarios 实测）。
+                    last = (self.wm._last_prediction or {}).get(eid) or {}
+                    if (last.get("mode") == "bounded_stochastic"
+                            and last.get("observation_age") == 0):
+                        trig = f"gate_blocked+structure(cons={cons:.2f})"
             if trig is None:
                 continue
             est = estimate_hidden_target(self._traj(eid), self.wm.size)
@@ -630,7 +667,12 @@ class SimulationLoop:
             seg = line.strip()[len("- entity:"):].strip()
             if " id=" not in seg or " pos=(" not in seg:
                 return None
-            category, rest = seg.split(" id=", 1)
+            # #2541：写侧格式是 `- entity: {category} id={eid} pos=(...)`，类别是
+            # **裸文本**（`add_entity` 只要求非空 str，可含 `" id="`）。`split(" id=", 1)`
+            # 取第一个标记 ⇒ 类别 `a id=b` 被读成 `a`、eid 变成 `b id=scene_...`
+            # （实测），即写→读往返损坏。从**最后一个** `" id="` 切：写侧固定把
+            # `id=` 放在类别之后、`pos=` 之前，故最后一个标记才是真分隔符。
+            category, rest = seg.rsplit(" id=", 1)
             eid, rest = rest.split(" pos=(", 1)
             pos_seg = rest.split(")", 1)[0]
             pos = tuple(float(v) for v in pos_seg.split(","))
@@ -646,6 +688,7 @@ class SimulationLoop:
         """认知图 contextual 层（tags 含 wm_simloop 的节点）→ 世界图实体先验。
 
         诚实边界：v1 只重建位置+类别先验（行为不重建，落 wander 缺省）。
+        世界尺寸必须与目标循环的模型及物理场景一致；此 API 不重建或缩放 SceneSimulator。
 
         #247（成立）：两处口径错误——
           · 根来源：`os.environ.get("MDCG_ROOT", mdcg_root or "")` 让**环境变量
@@ -678,11 +721,38 @@ class SimulationLoop:
             schema = state["schema"]
             if schema not in ("lingshu.world-prior.v1", "lingshu.world-prior.v2"):
                 raise ValueError("不支持的世界模型经验格式")
+            # 先验的预测边界必须与要继续推进的物理场景一致。恢复只替换模型
+            # 表征，不重建/缩放 SceneSimulator；尺寸不一致就不能安全发布候选。
+            prior_size = state.get("size")
+            if (isinstance(prior_size, bool) or not isinstance(prior_size, int)
+                    or prior_size <= 0):
+                raise ValueError("世界模型经验 size 必须是正整数，收到 %r" % (prior_size,))
+            model_size = self.wm.size
+            model_world_size = self.wm.world.world.size
+            scene_size = self.scene.world.size
+            if not (prior_size == model_size == model_world_size == scene_size):
+                raise ValueError(
+                    "世界模型经验 size 与当前模型/物理世界不一致："
+                    "prior=%r model=%r model_world=%r scene=%r"
+                    % (prior_size, model_size, model_world_size, scene_size))
             selected = list(state["nodes"].items())[:max(0, limit)]
             # 先构建独立候选；后段字段或历史投影失败时，活动模型必须仍可继续使用。
             candidate = copy(self.wm)
             candidate.set_identity_policy(state["identity_policy"]
                                           if schema == "lingshu.world-prior.v2" else "legacy")
+            # 坐标口径决定恢复经验的位置怎样参与后续预测，是逐模型的运行语义。
+            # 旧 v1/v2 载荷没有此字段；保留候选模型按当前进程默认初始化得到的
+            # 口径（通常 bounded，也可能来自显式环境声明），不把旧格式解释成一次
+            # 显式 bounded 重置。新载荷在候选上走同一公开校验器，非法声明在发布前失败。
+            coord_frame = state.get("coord_frame")
+            if "coord_frame" in state:
+                if not isinstance(coord_frame, dict) or "frame" not in coord_frame:
+                    raise ValueError("世界经验坐标口径必须包含有效的 frame 对象")
+                candidate.set_coord_frame(
+                    coord_frame["frame"],
+                    boundary=coord_frame.get("boundary"),
+                    quantize=coord_frame.get("quantize"),
+                )
             if schema == "lingshu.world-prior.v2":
                 validate_history(state["history"], state["nodes"])
             candidate.nodes = {eid: WMNode(**{**node, "pos": tuple(node["pos"])})
@@ -720,10 +790,21 @@ class SimulationLoop:
             restored_hypotheses = {eid: h for eid, h in state["hypotheses"].items()
                                    if eid in candidate.nodes and h["node"] in candidate.nodes}
             restored_rates = state["rolling_rates"]
+            # 旧载荷只知道有验证读数的轮次。模型 tick 还计入了外部感知，不能补齐总轮次。
+            verified = len(restored_rates)
+            has_step_total = "ticks_stepped" in state
+            restored_steps = state.get("ticks_stepped", verified)
+            step_count_complete = state.get("step_count_complete", has_step_total)
+            if type(restored_steps) is not int or restored_steps < verified:
+                raise ValueError("世界模型经验 ticks_stepped 必须是至少等于已验证轮次的整数")
+            if type(step_count_complete) is not bool or (step_count_complete and not has_step_total):
+                raise ValueError("世界模型经验 step_count_complete 无效或缺少 ticks_stepped")
             # 保留外部持有的同一模型对象；全部可失败的恢复步骤已完成。
             self.wm.__dict__.update(candidate.__dict__)
             self._hypotheses = restored_hypotheses
             self._rolling_rates = restored_rates
+            self.ticks_stepped = restored_steps
+            self._step_count_complete = step_count_complete
             return {"status": "ok", "seeded": len(selected), "memory_id": memory_id,
                     "truncated": len(selected) < len(state["nodes"]),
                     "entities": [{"source": memory_id, "eid": eid, "seeded_id": eid,
@@ -818,8 +899,9 @@ class SimulationLoop:
         # test_world_observation_contracts.py 断言 "命中率: None"），「暂无验证读数」
         # 只作括号说明（tests/test_world_feedback.py 断言该标记存在）。
         reading = f"{rate}（暂无验证读数）" if rate is None else rate
+        step_count_note = "" if self._step_count_complete else "（总轮次为已知下限）"
         lines += ["", f"最近已验证轮次命中率: {reading} | "
-                  f"已验证轮次 {len(self._rolling_rates)}/{self.ticks_stepped} | "
+                  f"已验证轮次 {len(self._rolling_rates)}/{self.ticks_stepped}{step_count_note} | "
                   f"节点 {g['node_count']} | "
                   f"边 {g['edge_count']} | WAL {self._seq} 条",
                   f"growth: born={sum(1 for x in self._growth_log if x['event'] in ('growth', 're-grow'))} "
@@ -851,7 +933,16 @@ class SimulationLoop:
                  "motion_directions": self.wm._motion_directions,
                  "relation_history": self.wm.relation_history,
                  "hypotheses": confirmed, "rolling_rates": self._rolling_rates,
+                 "ticks_stepped": self.ticks_stepped,
+                 "step_count_complete": self._step_count_complete,
                  "last_verification": self.wm._compare}
+        # 只序列化显式逐模型覆盖。未覆盖时，接收端应使用自己的有效模块默认；
+        # 这也使旧 v1/v2 归档缺该字段时继续按各自进程的默认策略工作。
+        coord_override = getattr(self.wm, "_wm_coord", None)
+        if isinstance(coord_override, dict):
+            coord = coord_frame_status(self.wm)
+            state["coord_frame"] = {key: coord[key]
+                                    for key in ("frame", "boundary", "quantize")}
         if qualified:
             state["identity_policy"] = self.wm.identity_policy
         lines += ["", "## 可恢复的观测经验（内部先验）", "```lingshu-world",
@@ -936,7 +1027,13 @@ class SimulationLoop:
     # ---------- 报告 ----------
 
     def growth_events(self, limit: int = 20) -> List[Dict]:
-        return self._growth_log[-max(1, int(limit)):]
+        # #2544：`max(1, int(limit))` 是第三种 limit 语义（0 → 返回 1 条），
+        # 与同仓 `_normalize_limit`（#1795/#658：None/负数=全量、0=空）相反，
+        # 也与同门面 `wal` 的 Python 负切片不一致。此处统一：0=空、负数=全量。
+        _lim = int(limit)
+        if _lim == 0:
+            return []
+        return self._growth_log[-_lim:] if _lim > 0 else list(self._growth_log)
 
     def report(self) -> Dict:
         g = self.wm.graph()
@@ -947,7 +1044,9 @@ class SimulationLoop:
                                           / len(self._rolling_rates), 4)
                 if self._rolling_rates else None,
                 "verified_ticks": len(self._rolling_rates),
-                "unverified_ticks": self.ticks_stepped - len(self._rolling_rates),
+                "unverified_ticks": max(0, self.ticks_stepped
+                                        - len(self._rolling_rates)),
+                "step_count_complete": self._step_count_complete,
                 "hypotheses_active": len(self._hypotheses),
                 "growth_events": len(self._growth_log),
                 "wal_records": len(self.wal),

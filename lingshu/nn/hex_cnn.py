@@ -37,24 +37,61 @@ HEX_DIRS = [(1, 0), (1, -1), (0, -1), (-1, 0), (-1, 1), (0, 1)]
 
 class HexGrid:
     """蜂窝晶格：axial 坐标 (q, r) 存储为「错行矩形」数组（row=r, col=q+offset）。
-    pointy-top：六边形尖朝上下；行间水平错位半格，垂直间距 3/4·size。"""
+    pointy-top：六边形尖朝上下；行间水平错位半格，垂直间距 3/4·size。
 
-    def __init__(self, width_cells: int, height_cells: int, cell_size: float = 1.0):
+    两种坐标模式（issue #6：返回的 HexGrid 必须与 image_to_grid 的实际采样
+    同一套公式，否则 center_px/pixel_to_cell 的往返与采样脱节）：
+
+    · mode="axial"（默认，历史行为不变）：x = √3·s·(q + r/2)，y = 1.5·s·r，
+      原点 (0,0)。
+    · mode="odd_r_offset"（image_to_grid 同款）：奇偶错行
+      x = √3·s·(q + 0.5·(r%2)) + ox，y = 1.5·s·r + oy，origin=(ox, oy)。
+    """
+
+    def __init__(self, width_cells: int, height_cells: int, cell_size: float = 1.0,
+                 mode: str = "axial", origin: Tuple[float, float] = (0.0, 0.0)):
         self.W = width_cells      # 列数（q 方向）
         self.H = height_cells     # 行数（r 方向）
         self.size = float(cell_size)
+        if mode not in ("axial", "odd_r_offset"):
+            raise ValueError("未知坐标模式: %r（应为 'axial' 或 'odd_r_offset'）" % (mode,))
+        self.mode = mode
+        self.origin = (float(origin[0]), float(origin[1]))
 
     # ---- 像素坐标（cell 中心，图像坐标系 y 向下） ----
     def center_px(self, q: int, r: int) -> Tuple[float, float]:
+        if self.mode == "odd_r_offset":
+            ox, oy = self.origin
+            x = self.size * math.sqrt(3) * (q + 0.5 * (r % 2)) + ox
+            y = self.size * 1.5 * r + oy
+            return (x, y)
         x = self.size * math.sqrt(3) * (q + r / 2.0)
         y = self.size * 1.5 * r
         return (x, y)
 
     def pixel_to_cell(self, x: float, y: float) -> Tuple[int, int]:
-        """像素 → 最近 cell（axial round：立方坐标四舍五入）。"""
+        """像素 → 最近 cell（axial 用立方坐标舍入；odd-r 比较相邻两行的中心距离）。"""
+        ox, oy = self.origin
+        x_ = x - ox
+        y_ = y - oy
+        if self.mode == "odd_r_offset":
+            # y 最近行未必是离点最近的格心：相邻错行的水平偏移能抵消一部分
+            # 竖直距离。只需比较 y 对应的下/上相邻行，并在每行取最近的 q。
+            rf = (2.0 / 3.0 * y_) / self.size
+            row_lo = math.floor(rf)
+            row_hi = math.ceil(rf)
+            candidates = []
+            for r in sorted({row_lo, row_hi}):
+                qf = (x_ / (self.size * math.sqrt(3))) - 0.5 * (r % 2)
+                q = int(round(qf))
+                cx, cy = self.center_px(q, r)
+                dist2 = (cx - x) ** 2 + (cy - y) ** 2
+                candidates.append((dist2, r, q))
+            _, r, q = min(candidates)
+            return (q, r)
         # 逆变换到轴向浮点
-        qf = (math.sqrt(3) / 3 * x - y / 3.0) / self.size
-        rf = (2.0 / 3.0 * y) / self.size
+        qf = (math.sqrt(3) / 3 * x_ - y_ / 3.0) / self.size
+        rf = (2.0 / 3.0 * y_) / self.size
         return self._axial_round(qf, rf)
 
     def _axial_round(self, qf: float, rf: float) -> Tuple[int, int]:
@@ -68,6 +105,11 @@ class HexGrid:
         return (q, r)
 
     def neighbors(self, q: int, r: int) -> List[Tuple[int, int]]:
+        if self.mode == "odd_r_offset":
+            # offset 列 = axial q + floor(r/2)；沿 axial 六方向后转回列号。
+            row_offset = r // 2
+            return [(q + dq + (r + dr) // 2 - row_offset, r + dr)
+                    for dq, dr in HEX_DIRS]
         return [(q + dq, r + dr) for dq, dr in HEX_DIRS]
 
     def in_bounds(self, q: int, r: int) -> bool:
@@ -84,13 +126,15 @@ def image_to_grid(img_arr: np.ndarray, cells_across: int = 48) -> Tuple[np.ndarr
     s3 = W / (cells_across + 0.5)       # 横向节距 √3·s（此前误作 s 用：晶格横向越出画幅 √3 倍）
     cell = s3 / math.sqrt(3)
     rows = max(1, int(round(H / (cell * 1.5)) - 1)) or 1
-    grid = HexGrid(cells_across, rows, cell)
+    # issue #6：返回的 HexGrid 与本函数的采样必须是同一套公式（odd_r_offset +
+    # 原点 (s3/2, cell)），采样中心直接取 grid.center_px（单一真源——两处独立
+    # 写公式正是本次脱节缺陷的根；表达式漂移由守卫 test_issue6_grid_roundtrip_guard 钉）。
+    grid = HexGrid(cells_across, rows, cell, mode="odd_r_offset",
+                   origin=(s3 * 0.5, cell))
     out = np.zeros((rows, cells_across, img_arr.shape[2]), dtype=np.float32)
     for r in range(rows):
-        xoff = s3 * (0.5 * (r % 2) + 0.5)
         for q in range(cells_across):
-            cx = s3 * q + xoff
-            cy = 1.5 * cell * r + cell
+            cx, cy = grid.center_px(q, r)
             # cell 采样窗（六边形内切圆近似：方形窗均值；内切圆半径 √3·s/2 = s3/2）
             rad = max(1, int(s3 * 0.5))
             x0, x1 = int(cx - rad), int(cx + rad + 1)
@@ -316,6 +360,14 @@ def selfsup_finetune(img_arr: np.ndarray, kernel_name: str = "center_surround",
         raise ValueError(
             "selfsup_finetune：img_arr 含 NaN/Inf（有限差分梯度会整体 NaN 化，"
             "静默返回不可用核）——请先清洗输入（F23-10 fail-closed）")
+    # #2522：同函数只查了 img_arr，`lr` 是同一训练入口的另一个数值参数——
+    # `lr=nan/inf` 让 `w -= lr*grad` 首步就把核整体 NaN 化，随后 L1 归一化
+    # 仍是 NaN，函数**正常返回**（kernel 全 NaN、final_loss 为 nan）。
+    # `lr=0` 是合法值（test_issue351 ④ 钉住），只拒 NaN/inf/负数。
+    if not (isinstance(lr, (int, float)) and not isinstance(lr, bool)
+            and math.isfinite(float(lr)) and float(lr) >= 0.0):
+        raise ValueError("selfsup_finetune：lr 须为有限非负数，实得 %r"
+                         "（NaN/inf 会把核整体 NaN 化后静默返回）" % (lr,))
     gray = (0.299 * img_arr[..., 0] + 0.587 * img_arr[..., 1]
             + 0.114 * img_arr[..., 2]).astype(np.float32) if img_arr.ndim == 3 else img_arr.astype(np.float32)
     feat, grid = image_to_grid(gray[..., None].repeat(3, axis=2), cells_across)

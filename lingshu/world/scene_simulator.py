@@ -369,7 +369,20 @@ class SceneSimulator:
     # ---- 场景构建 ----
 
     def create_scene(self, trees: int = 4, water: bool = True) -> Dict:
+        # 自主发现（参数类型）：water 此前只做真值判断——传 "yes"/1 被当成 True
+        # （实测 create_scene(trees=0, water="yes") 返回 status=ok 并生成水域），
+        # 调用方无从察觉参数类型写错。现 fail-loud：非 bool → 可读 TypeError。
+        if not isinstance(water, bool):
+            raise TypeError("water 必须是 bool，收到 %r" % (water,))
         """创建场景（体素世界 + 地形）。"""
+        # 自主发现（值域）：trees 此前不校验——负数被 range(-1) 静默吞成 0 棵树
+        # （实测 create_scene(trees=-1) 返回 status=ok、blocks=1152），调用方以为种了树；
+        # 非整数同理被 range() 抛不可读 TypeError。现 fail-loud：非整数 TypeError、
+        # 负数 ValueError（不建场景）。
+        if isinstance(trees, bool) or not isinstance(trees, int):
+            raise TypeError("trees 必须是整数，收到 %r" % (trees,))
+        if trees < 0:
+            raise ValueError("trees 不能为负，收到 %r" % (trees,))
         blocks = self.world.build_flatland(trees=trees, water=water)
         return {"status": "ok", "blocks": blocks, "size": self.world.size,
                 "scene": "flatland"}
@@ -383,10 +396,43 @@ class SceneSimulator:
         #398 同款）——2D/超维 pos 此前照单全收，之后每次 `step` 在
         `bx, by, bz = e.pos` 抛 ValueError：实体与路径常驻 ⇒ **一次合法调用
         把永久崩溃注入模拟器**（坏实体踢不掉、好实体跟着停、evolution 清零）。"""
-        p = tuple(float(v) for v in pos)
+        # 自主发现（参数类型）：behavior/category 此前不做类型闸——非 str 会被原样
+        # 存进 SceneEntity，`_decide` 的 `==` 分支全部落空后静默按 wander 走（实测
+        # behavior=123 仍移动），且 world_learner 的按类别统计把它归成新类别脏值。
+        # 现 fail-loud：非 str 或纯空白 → 可读 TypeError（实体不注册）。
+        if not isinstance(behavior, str) or not behavior.strip():
+            raise TypeError("behavior 必须是非空字符串，收到 %r" % (behavior,))
+        if not isinstance(category, str) or not category.strip():
+            raise TypeError("category 必须是非空字符串，收到 %r" % (category,))
+        # 自主发现（参数类型）：goal 此前不做类型闸——传 int 后 `_decide` 的
+        # `self.entities.get(123)` 恒 None ⇒ 实体**静默不动**（实测 seek+goal=123
+        # 的实体 pos 不变、无告警）。seek/follow 的 goal 是实体 id 字符串，非 str
+        # 不可能是有效引用。现 fail-loud：可读 TypeError（实体不注册）。
+        if not isinstance(goal, str):
+            raise TypeError("goal 必须是字符串（目标实体 id 或空串），收到 %r" % (goal,))
+        # 自主发现（错误可读性）：pos 此前直接 `tuple(float(v) ...)`——传非数值时泄漏
+        # 裸 float() 异常（实测 pos="x" -> "could not convert string to float: 'x'"），
+        # 调用方拿不到「哪个参数、期望什么」。现 fail-loud 且可读：TypeError（含参数名）。
+        try:
+            p = tuple(float(v) for v in pos)
+        except (TypeError, ValueError) as exc:
+            raise TypeError("pos 必须是 3 个实数的元组，收到 %r" % (pos,)) from exc
+        if len(p) != 3:
+            raise ValueError("pos 必须是 (x, y, z) 三元组，收到 %r" % (pos,))
         if len(p) != 3 or not all(math.isfinite(v) for v in p):
             raise ValueError(
                 "pos 需为 (x, y, z) 有限坐标三元组，收到 %r" % (pos,))
+        # 自主发现（速度值域）：speed 此前无校验——负 speed 会让实体**反向**移动
+        # （`step` 里 `step_len = e.speed` 为负），实测 speed=-1 从 (6.0, 6.0)
+        # 退到 (5.72, 6.96)；负速度还会污染 `world_learner.speed_est`（学出负速度）。
+        # 现 fail-loud：非实数 TypeError、非有限或负值 ValueError（实体不注册）。
+        try:
+            _speed = float(speed)
+        except (TypeError, ValueError) as exc:
+            raise TypeError("speed 必须是实数，收到 %r" % (speed,)) from exc
+        if not math.isfinite(_speed) or _speed < 0.0:
+            raise ValueError("speed 必须是非负有限数，收到 %r" % (speed,))
+        speed = _speed
         e = SceneEntity(category=category, pos=p,
                         behavior=behavior, speed=speed, goal=goal)
         self.entities[e.id] = e
@@ -401,7 +447,18 @@ class SceneSimulator:
         `if path:` 静默退化为随机游走，而验证器仍按 exact 判分。
         现拒绝：空路径 / 非 3 维点 / 非有限坐标。
         """
-        pts = [tuple(float(v) for v in pt) for pt in points]
+        # 自主发现（参数类型）：path_id 此前不做类型闸——传 int 也能注册进 self.paths
+        # （实测 add_path(123, ...) 成功），此后按 str 引用路径永远查不到，形成
+        # 不可见脏条目。现 fail-loud：非 str 或纯空白 → 可读 TypeError（零写入）。
+        if not isinstance(path_id, str) or not path_id.strip():
+            raise TypeError("path_id 必须是非空字符串，收到 %r" % (path_id,))
+        # 自主发现（错误可读性）：points 此前直接嵌套 `float()`——传非数值时泄漏裸异常
+        # （实测 add_path("p", "x") -> could not convert string to float: 'x'），调用方无
+        # 从得知是哪个参数/哪一段出错。现 fail-loud 且可读：TypeError（含参数名）。
+        try:
+            pts = [tuple(float(v) for v in pt) for pt in points]
+        except (TypeError, ValueError) as exc:
+            raise TypeError("points 必须是 [(x, y, z), ...] 的实数点列，收到 %r" % (points,)) from exc
         if not pts or any(len(p) != 3 or not all(math.isfinite(v) for v in p)
                           for p in pts):
             raise ValueError(
@@ -440,8 +497,14 @@ class SceneSimulator:
                 dx = bx - predator.pos[0]
                 dz = bz - predator.pos[2]
                 d = self._normalize(dx, 0, dz)
-                return (d[0] + self._rng.uniform(-0.1, 0.1),
-                        0, d[2] + self._rng.uniform(-0.1, 0.1))
+                # #2579：此前单位方向 + 分量均匀噪声后直接返回 ⇒ |d| ∈ [0.90, 1.1045]
+                # ⇒ 单 tick 位移突破 speed 声明的运动学上限（实测 65/2000 tick 超限）。
+                # 同函数 wander 分支的同型缺陷已修（#27/9f17f7c），且该分支注释
+                # 逐字写「返回单位方向——与 seek/avoid/follow/flee 一致」。此处
+                # 归一化恢复单位方向契约；RNG 消耗次数与顺序不变。
+                nd = self._normalize(d[0] + self._rng.uniform(-0.1, 0.1), 0,
+                                     d[2] + self._rng.uniform(-0.1, 0.1))
+                return d if nd == (0.0, 0.0, 0.0) else nd
             return self._unresolved(e)
 
         elif e.behavior == "follow":
@@ -929,12 +992,18 @@ class SceneSimulator:
             for bi in range(ai + 1, len(ids)):
                 ia, ib = ids[ai], ids[bi]
                 self._collide_pair(physics, ia, ib, disp)
+        contacted = {eid for c in self._collision_last if c["hit"]
+                     for eid in (c["i"], c["j"])}
         # 本 tick 的位移/速度口径：拦停后重算一次（运动学 = 实际位移）
         for eid in ids:
             e = self.entities[eid]
             s0 = start.get(eid, e.pos)
             moved = tuple(e.pos[i] - s0[i] for i in range(3))
             if self._physics_mode(e) == PHYSICS_DYNAMICS:
+                # 无接触的实体保留 simulate 给出的瞬时末速度与闭式初值。
+                # 位移 / dt 是平均速度；把它重播种会使无接触自由落体也只受半重力。
+                if eid not in contacted:
+                    continue
                 env = self._env_for(e)
                 e.velocity = tuple(moved[i] / env.dt for i in range(3))
             else:
@@ -1082,9 +1151,27 @@ class SceneSimulator:
             return None
         # ⚠ 边界语义收归 coord_contract.clamp_xz（与自主行为分支同一算式，逐字一致）
         nx, nz = clamp_xz(nx, nz, self.world.size)
-        e.pos = (round(nx, 2), old[1], round(nz, 2))
-        e.velocity = (round(e.pos[0] - old[0], 2), 0.0,
-                      round(e.pos[2] - old[2], 2))
+        pos = (round(nx, 2), old[1], round(nz, 2))
+        velocity = (round(pos[0] - old[0], 2), 0.0,
+                    round(pos[2] - old[2], 2))
+        state = None
+        if e.attrs.get("physics") == PHYSICS_DYNAMICS:
+            # 受控 tick 与动力学互斥，但其真实位移必须成为恢复动力学的初值。
+            # 对外仍保留两位小数的位移/tick；simulate 的 v0 用未再次取整的
+            # 真实端点差/秒（原位置可能来自连续物理轨迹）。stay 是显式停止，
+            # 既有坐标取整造成的微小重定位不生成动量。
+            env = self._env_for(e)
+            v0 = ((0.0, 0.0, 0.0) if cmd["action"] == "stay" else
+                  tuple((pos[i] - old[i]) / env.dt for i in range(3)))
+            t_ref = self.tick_count * env.dt
+            if not all(math.isfinite(v) for v in (*v0, t_ref)):
+                raise ValueError("受控动力学初值含非有限速度或时刻")
+            state = dict(e.attrs.get("physics_state") or {})
+            state.update(p0=pos, v0=v0, t_ref=t_ref)
+        e.pos = pos
+        e.velocity = velocity
+        if state is not None:
+            e.attrs["physics_state"] = state
         # 决策记录（behavior_log）与自主行为同面：含动作名/步长，便于外部审计
         # 「这一 tick 谁被指挥动了」。stay 也留一条（动作确实被决策并执行，
         # 只是位移为 0）——而 actions 计数仍只数**实际位移**（#193-A 口径）。
@@ -1145,6 +1232,16 @@ class SceneSimulator:
         ③ 自主行为（`_decide` + 沿注册路径平移）。未标记 `"dynamics"` 的实体
         **永不**进入 ② ⇒ 既有场景逐位不变（硬判据）。
         """
+        # 自主发现（参数类型）：n 此前直接 `int(n)`——传 float 被**静默截断**
+        # （实测 step(2.7) 只推进 2 tick，调用方无从察觉）；传 str 抛不可读
+        # ValueError（invalid literal for int()）。现 fail-loud：非整数值 ValueError、
+        # 非数值类型 TypeError（不推进任何 tick）。
+        try:
+            _n = int(n)
+        except (TypeError, ValueError) as exc:
+            raise TypeError("step 的 n 必须是整数，收到 %r" % (n,)) from exc
+        if isinstance(n, float) and not float(n).is_integer():
+            raise ValueError("step 的 n 必须是整数（不接受小数），收到 %r" % (n,))
         n = int(n)
         if n < 0 or n > MAX_STEPS_PER_CALL:
             raise ValueError("step n=%d 超出范围 [0, %d]" % (n, MAX_STEPS_PER_CALL))

@@ -373,21 +373,9 @@ class ActivationEngine:
                     inh_rows.append(si); inh_cols.append(di); inh_mags.append(-d)
             else:
                 rows.append(si); cols.append(di); decays.append(d)
-        if csr_matrix is not None and rows:
-            adj = csr_matrix((np.array(decays, dtype=np.float32), (rows, cols)),
-                             shape=(n, n))
-        else:
-            adj = None  # 降级:edge-list 传播
-        if csr_matrix is not None and inh_rows:
-            adj_inh = csr_matrix((np.array(inh_mags, dtype=np.float32), (inh_rows, inh_cols)),
-                                 shape=(n, n))
-        else:
-            adj_inh = None  # 降级:edge-list 抑制
-        if csr_matrix is not None and unv_rows:
-            adj_inh_unv = csr_matrix((np.array(unv_mags, dtype=np.float32),
-                                      (unv_rows, unv_cols)), shape=(n, n))
-        else:
-            adj_inh_unv = None
+        adj = self._build_max_csr(rows, cols, decays, n)
+        adj_inh = self._build_max_csr(inh_rows, inh_cols, inh_mags, n)
+        adj_inh_unv = self._build_max_csr(unv_rows, unv_cols, unv_mags, n)
         self._adj = adj
         self._adj_inh = adj_inh
         self._adj_inh_unv = adj_inh_unv
@@ -398,6 +386,22 @@ class ActivationEngine:
         self._node_ids = node_ids
         # 节点条件空间(节点级 cond_match 用;装载期已消费,留作审计/调试)
         self._node_cond = cur_cs
+
+    @staticmethod
+    def _build_max_csr(rows: List[int], cols: List[int],
+                       weights: List[float], n: int):
+        """Build CSR after aggregating parallel edges by maximum weight."""
+        if csr_matrix is None or np is None or not rows:
+            return None
+        best: Dict[Tuple[int, int], float] = {}
+        for src, dst, weight in zip(rows, cols, weights):
+            key = (src, dst)
+            if key not in best or weight > best[key]:
+                best[key] = weight
+        out_rows = [key[0] for key in best]
+        out_cols = [key[1] for key in best]
+        values = np.fromiter(best.values(), dtype=np.float32, count=len(best))
+        return csr_matrix((values, (out_rows, out_cols)), shape=(n, n))
 
     @staticmethod
     def _max_plus(adj, act: np.ndarray) -> np.ndarray:
@@ -411,6 +415,8 @@ class ActivationEngine:
         """
         n = act.shape[0]
         out = np.zeros(n, dtype=np.float32)
+        if getattr(adj, "format", "csr") == "csc":
+            adj = adj.tocsr()
         indptr, indices, data = adj.indptr, adj.indices, adj.data
         if data.size == 0:
             return out
@@ -498,6 +504,16 @@ class ActivationEngine:
             if i is not None:
                 act[i] = max(act[i], s)
                 seed_ids.append(nid)
+        # #2165：self_condition 的 [0,1] 权重域显式闸（docstring 定义的语义就是
+        # 「回注**权重**」）——修前只判 `> 0.0`，w>1 时 act0 = max(w·act_prev, seeds)
+        # 成为几何放大算子（1.5^30 ≈ 127834，实测吻合），且会污染库内历史值被
+        # 后续合法调用继承。非数值/非有限/越界一律 fail-closed。
+        if isinstance(self_condition, bool) or not isinstance(self_condition,
+                                                          (int, float)):
+            raise ValueError("self_condition 必须是数值，收到 %r" % (self_condition,))
+        if not math.isfinite(self_condition) or not (0.0 <= self_condition <= 1.0):
+            raise ValueError("self_condition 必须落在 [0,1]，收到 %r"
+                             % (self_condition,))
         # self-conditioning:上一步工作态作本步先验(先验∩图域内节点才有效)
         prior_name = prior_workset or workset
         carried_ids: List[str] = []
@@ -638,16 +654,26 @@ class ActivationEngine:
     def workset_state(self, workset: str = "default", limit: int = 20) -> Dict:
         """当前工作态:激活节点+强度+内容摘要(执行层上下文的来源)。"""
         con = self._con()
-        cur = con.cursor()
-        cur.execute("SELECT node_id, activation, query FROM activation_nodes WHERE workset=? "
-                    "ORDER BY activation DESC LIMIT ?", (workset, limit))
-        rows = cur.fetchall()
-        con.close()
-        # #505：工作态回读带出产生它的查询（同一 workset 的查询相同；空工作态为 None）。
-        query = rows[0][2] if rows else None
-        members = []
-        if rows:
-            con = self._con(); cur = con.cursor()
+        owns_read_tx = not con.in_transaction
+        try:
+            # #1507 LS-02：数量、分页、查询词与内容摘要必须来自同一读快照。
+            # 复用调用方事务；自有事务用 DEFERRED BEGIN，不抢写锁。
+            if owns_read_tx:
+                con.execute("BEGIN")
+            cur = con.cursor()
+            # #2544：`size` 是全量工作集大小，`limit` 只限制摘要页大小。
+            cur.execute("SELECT COUNT(*) FROM activation_nodes WHERE workset=?", (workset,))
+            _total = int(cur.fetchone()[0])
+            cur.execute("SELECT node_id, activation, query FROM activation_nodes WHERE workset=? "
+                        "ORDER BY activation DESC LIMIT ?", (workset, limit))
+            rows = cur.fetchall()
+            # #505：查询词随工作态回读；#2544：limit=0 时也保留查询词。
+            query = rows[0][2] if rows else None
+            if query is None and _total:
+                cur.execute("SELECT query FROM activation_nodes WHERE workset=? LIMIT 1", (workset,))
+                _q = cur.fetchone()
+                query = _q[0] if _q else None
+            members = []
             for nid, a, _q in rows:
                 try:
                     cur.execute("SELECT content, layer, importance FROM nodes WHERE id=?", (nid,))
@@ -658,9 +684,16 @@ class ActivationEngine:
                                 "content": (r[0] or "")[:80] if r else "",
                                 "layer": r[1] if r else None,
                                 "importance": r[2] if r else None})
-            con.close()
-        return {"workset": workset, "query": query, "size": len(rows),
-                "members": members}
+            return {"workset": workset, "query": query, "size": _total,
+                    "returned": len(rows), "truncated": len(rows) < _total,
+                    "members": members}
+        finally:
+            try:
+                if owns_read_tx and con.in_transaction:
+                    # 与显式 BEGIN 配对；autocommit=True 时 rollback() 是空操作。
+                    con.execute("ROLLBACK")  # 只结束本方法创建的只读事务。
+            finally:
+                con.close()  # 借用连接的 close() 为空操作。
 
     def export_workset(self, workset: str) -> Dict:
         """快照(可序列化——跨进程恢复,Retained Reasoning 的持久形态)。
