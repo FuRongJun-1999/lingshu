@@ -7,6 +7,7 @@
   3. 点不足时 ok=False 且给 reason。
 """
 import numpy as np
+import pytest
 
 from lingshu.world.recon.reconstruct import joint_ba as JB
 from lingshu.world.recon.reconstruct.bundle import three_view_reproj_cost
@@ -48,8 +49,9 @@ def _three_view(n=120, seed=0, noise=0.5):
     return [np.asarray(p, float) for p in pts], (R2, t2, R3, t3)
 
 
-def test_joint_ba_reduces_cost_and_reprojection():
-    (p1, p2, p3), (R2, t2, R3, t3) = _three_view(seed=1)
+@pytest.mark.parametrize("seed", [1, 2, 3, 4, 5])
+def test_joint_ba_reduces_cost_and_reprojection(seed):
+    (p1, p2, p3), (R2, t2, R3, t3) = _three_view(seed=seed)
     # 初值：旋转偏 2°，t3 尺度偏 1.5 倍
     R2i = _rot("y", 2.0) @ R2
     R3i = _rot("x", -2.0) @ R3
@@ -61,10 +63,8 @@ def test_joint_ba_reduces_cost_and_reprojection():
     after = three_view_reproj_cost({"12": (p1, p2), "13": (p1, p3)}, K,
                                    r["R2"], r["t2"], r["R3"], r["t3"], (W, H))
     assert r["cost_after"] <= r["cost_before"]
-    # ★ 只断言「代价下降 + 中位不恶化超过 50%」：本优化器的目标是**有效点上的 Huber 均值**，
-    #   与「中位重投影」不是同一个量；实测（合成 120 点）代价下降时中位可从 7.15 → 8.94 px。
-    #   写成「中位必然下降」会逼实现去迎合指标，而不是最小化它自己的代价。
-    assert after["reproj_median_px"] <= before["reproj_median_px"] * 1.5
+    assert after["reproj_median_px"] < before["reproj_median_px"]
+    assert after["reproj_median_px"] < 2.0
 
 
 def test_joint_ba_keeps_gauge():
@@ -72,6 +72,14 @@ def test_joint_ba_keeps_gauge():
     r = JB.joint_reproj_ba(p1, p2, p3, K, R2, t2, R3, t3, iters=15)
     assert r["ok"]
     assert abs(float(np.linalg.norm(r["t2"])) - 1.0) < 1e-9
+
+
+def test_joint_ba_preserves_translation_ratio_at_initialization():
+    (p1, p2, p3), (R2, t2, R3, t3) = _three_view(seed=2, noise=0.0)
+    result = JB.joint_reproj_ba(p1, p2, p3, K, R2, t2, R3, t3, iters=0)
+    assert result["ok"], result.get("reason")
+    np.testing.assert_allclose(result["t3"], t3 / np.linalg.norm(t2))
+    assert result["cost_before"] < 1e-10
 
 
 def test_joint_ba_reports_failure_with_few_points():
@@ -86,3 +94,19 @@ def test_joint_ba_rejects_zero_baseline():
     (p1, p2, p3), (R2, t2, R3, _t3) = _three_view(seed=3, n=40)
     r = JB.joint_reproj_ba(p1, p2, p3, K, R2, t2, R3, np.zeros(3), iters=5)
     assert r["ok"] is False
+
+
+def test_joint_ba_rejects_missing_scale_anchor():
+    (p1, p2, p3), (R2, _t2, R3, t3) = _three_view(seed=3, n=40)
+    result = JB.joint_reproj_ba(p1, p2, p3, K, R2, np.zeros(3), R3, t3)
+    assert result["ok"] is False
+    assert "t2" in result["reason"]
+
+
+def test_joint_ba_reports_invalid_initial_cost(monkeypatch):
+    (p1, p2, p3), (R2, t2, R3, t3) = _three_view(seed=3, n=40)
+    points = np.full((len(p1), 3), np.nan)
+    monkeypatch.setattr(JB, "_triangulate_batch", lambda *_: points)
+    result = JB.joint_reproj_ba(p1, p2, p3, K, R2, t2, R3, t3)
+    assert result["ok"] is False
+    assert result["reason"]

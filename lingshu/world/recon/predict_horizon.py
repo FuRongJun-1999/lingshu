@@ -26,6 +26,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from ..time_core import cred_blend
+
 
 class HorizonError(ValueError):
     """参数非法。"""
@@ -53,7 +55,8 @@ class HorizonEstimator:
     history: List[Dict[str, Any]] = field(default_factory=list, init=False)
 
     def __post_init__(self) -> None:
-        if not (0 < self.min_ticks <= self.init_ticks <= self.max_ticks):
+        if not (0 < self.min_ticks <= self.init_ticks <= self.max_ticks
+                and math.isfinite(self.max_ticks)):
             raise HorizonError(
                 "HorizonEstimator: 需满足 0 < min_ticks <= init_ticks <= max_ticks，"
                 "得到 (%r, %r, %r)" % (self.min_ticks, self.init_ticks, self.max_ticks))
@@ -87,12 +90,12 @@ class HorizonEstimator:
             raise HorizonError("update: point_hit_rate 必须在 [0,1]，得到 %r" % (r,))
 
         prev = self.t_h
-        self.ema_hit = r if self.ema_hit is None else (
-            self.alpha * r + (1.0 - self.alpha) * self.ema_hit)
+        self.ema_hit = r if self.ema_hit is None else cred_blend(
+            self.ema_hit, self.alpha * r, retain=1.0 - self.alpha)
 
         reasons: List[str] = []
         if drift_detected:
-            self.t_h *= self.drift_shrink
+            self.t_h = cred_blend(self.t_h, 0.0, retain=self.drift_shrink)
             self.n_drifts += 1
             self.quiet_streak = 0
             reasons.append("漂移事件 ⇒ 缩短 ×%.2f" % self.drift_shrink)
@@ -102,7 +105,7 @@ class HorizonEstimator:
             if (self.quiet_streak >= self.extend_after
                     and self.ema_hit is not None
                     and self.ema_hit >= self.extend_hit_rate):
-                self.t_h *= self.extend_grow
+                self.t_h = cred_blend(self.t_h, 0.0, retain=self.extend_grow)
                 reasons.append("连续 %d tick 无漂移且平滑命中 %.3f ≥ %.2f ⇒ 谨慎延长 ×%.2f"
                                % (self.quiet_streak, self.ema_hit,
                                   self.extend_hit_rate, self.extend_grow))

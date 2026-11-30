@@ -127,7 +127,7 @@ def scan(root: Path, module_dir: Path, tests_dir: Path) -> Tuple[List[Dict], Lis
 
     tests_text = "\n".join(
         p.read_text(encoding="utf-8-sig", errors="replace")
-        for p in sorted(tests_dir.glob("*.py")))
+        for p in sorted(tests_dir.rglob("*.py")))
     modules = sorted(module_dir.rglob("*.py"), key=lambda q: str(q))
 
     def rel(p: Path) -> str:

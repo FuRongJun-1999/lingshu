@@ -71,10 +71,10 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PYPROJECT = os.path.join(REPO, "pyproject.toml")
 PKG = os.path.join(REPO, "lingshu")
 
-LAYERS = ("core", "world", "nn", "gen")
+LAYERS = ("core", "world", "nn", "gen", "world_video")
 
 # 发行名别名（import 名 → PyPI 发行名，小写）
-DIST_ALIAS = {"pil": "pillow", "yaml": "pyyaml", "pytest": "pytest"}
+DIST_ALIAS = {"pil": "pillow", "yaml": "pyyaml", "pytest": "pytest", "cv2": "opencv-python-headless"}
 
 # world 渲染面：引用 PIL 的模块集合（缺陷 #253 取证点；只钉集合与 render 存在，
 # 不钉行号——行号随提交漂移）。本集合的语义是「**常规路径**依赖 Pillow 且有 render()」，
@@ -155,6 +155,8 @@ def _parse_toml(text):
 
 def _layer_extras(extra_names, layer):
     """该层的声明面 = `layer` extra ∪ 全部 `layer-*` sub-extra。"""
+    if layer == "world_video":
+        layer = "video"
     return {e for e in extra_names if e == layer or e.startswith(layer + "-")}
 
 
@@ -194,7 +196,8 @@ def test_scanner_is_alive():
     # **不是** render 件 ⇒ 只能进这个并集，**不许**进上面的 WORLD_PIL_MODULES
     # ——紧随其后的循环会对该集合逐个断言 `"def render(" in src`。
     assert pil_mods == set(WORLD_PIL_MODULES) | {"anim.py", "hex_gen.py", "hex_train.py",
-                                                 "hexgen_c1_real.py", "hexgen_multi_seed.py"}, (
+                                                 "hexgen_c1_real.py", "hexgen_multi_seed.py",
+                                                 "noisy_shapes.py", "gui.py"}, (
         "引用 PIL 的模块集合与预期不符（扫描器或代码面已变）：%s" % sorted(pil_mods))
 
     # world 的 4 个 render 件确实各有 render()（Pillow 是它们的**常规路径**依赖）

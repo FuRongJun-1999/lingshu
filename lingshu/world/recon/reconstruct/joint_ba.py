@@ -101,14 +101,21 @@ def joint_reproj_ba(pts1: Array, pts2: Array, pts3: Array, K: Array,
         raise JointBAError("三视图点数不等：%d/%d/%d" % (len(p1), len(p2), len(p3)))
     if n < 8:
         return {"ok": False, "reason": "点太少（%d < 8）" % n}
-    K = np.asarray(K, float)
+    # PinholeCamera.project uses a camera y axis that points up.
+    K = np.asarray(K, float).copy()
+    K[1, 1] = -K[1, 1]
     R2_0 = np.asarray(R2, float).copy()
     R3_0 = np.asarray(R3, float).copy()
     t2_0 = np.asarray(t2, float)
-    t2_0 = t2_0 / max(float(np.linalg.norm(t2_0)), 1e-12)
-    t3_0 = np.asarray(t3, float).copy()
-    if float(np.linalg.norm(t3_0)) < 1e-9:
-        return {"ok": False, "reason": "t3 为零向量（无基线）"}
+    t3_0 = np.asarray(t3, float)
+    n2 = float(np.linalg.norm(t2_0))
+    if not math.isfinite(n2) or n2 < 1e-9:
+        return {"ok": False, "reason": "t2 无有效基线，无法固定尺度"}
+    n3 = float(np.linalg.norm(t3_0))
+    if not math.isfinite(n3) or n3 < 1e-9:
+        return {"ok": False, "reason": "t3 无有效基线"}
+    t2_0 = t2_0 / n2
+    t3_0 = t3_0 / n2
     u2, v2 = tangent_basis(t2_0)
 
     def unpack(p: Array):
@@ -151,6 +158,8 @@ def joint_reproj_ba(pts1: Array, pts2: Array, pts3: Array, K: Array,
 
     p = np.zeros(11)
     c = cost_of(p)
+    if not math.isfinite(c):
+        return {"ok": False, "reason": "初始位姿没有足够的有效重投影"}
     c0 = c
     lam = float(lam0)
     it = 0
@@ -163,6 +172,7 @@ def joint_reproj_ba(pts1: Array, pts2: Array, pts3: Array, K: Array,
         if not np.isfinite(J).all() or float(np.dot(J, J)) < 1e-300:
             break
         H = np.outer(J, J)
+        previous_cost = c
         try:
             step = -np.linalg.solve(H + lam * np.eye(11) * max(float(np.dot(J, J)), 1e-12), J)
         except np.linalg.LinAlgError:
@@ -176,10 +186,10 @@ def joint_reproj_ba(pts1: Array, pts2: Array, pts3: Array, K: Array,
                 lam = max(lam * 0.3, 1e-12)
                 accepted = True
                 break
-            lam *= 4.0
+            step /= 2.0
         if not accepted:
             break
-        if abs(c0 - c) <= improvement_tol * max(abs(c0), 1e-30):
+        if previous_cost - c <= improvement_tol * max(abs(previous_cost), 1e-30):
             break
     up = unpack(p)
     if up is None:
