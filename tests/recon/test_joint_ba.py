@@ -9,7 +9,9 @@
 import numpy as np
 import pytest
 
+from lingshu.world.recon import distort_render, features
 from lingshu.world.recon.reconstruct import joint_ba as JB
+from lingshu.world.recon.reconstruct import robust_pose
 from lingshu.world.recon.reconstruct.bundle import three_view_reproj_cost
 from lingshu.world.recon.reconstruct.geometry import PinholeCamera
 
@@ -110,3 +112,35 @@ def test_joint_ba_reports_invalid_initial_cost(monkeypatch):
     result = JB.joint_reproj_ba(p1, p2, p3, K, R2, t2, R3, t3)
     assert result["ok"] is False
     assert result["reason"]
+
+
+def test_joint_ba_reprojects_rendered_multiview_scene_within_two_pixels():
+    scene = distort_render.make_distorted_scene(seed=7, scatter=40, big_planes=False)
+    width, height = scene["size"]
+    focal = scene["f"]
+    cx, cy = width / 2, height / 2
+    intrinsics = np.array([[focal, 0, cx], [0, focal, cy], [0, 0, 1]])
+    images = [distort_render.render_scene(scene, view) for view in range(3)]
+    matches = features.match_three_views(*images, descriptor="hog", max_features=1200)
+    assert matches["n_triplets"] >= 100
+
+    corrected = []
+    for key in ("pts1", "pts2", "pts3"):
+        u, v = matches[key].T
+        x, y = distort_render.undistort_to_normalized(
+            u, v, focal, cx, cy, scene["k1"], scene["k2"])
+        corrected.append(np.column_stack((focal * x + cx, focal * y + cy)))
+
+    initial = robust_pose.robust_three_view(*corrected, intrinsics)
+    assert initial["ok"], initial.get("reason")
+    assert initial["n_common"] >= 100
+    p1, p2, p3 = (points[initial["keep"]] for points in corrected)
+    pose_keys = ("R2", "t2", "R3", "t3")
+    result = JB.joint_reproj_ba(
+        p1, p2, p3, intrinsics, *(initial[key] for key in pose_keys))
+    assert result["ok"], result.get("reason")
+    after = three_view_reproj_cost(
+        {"12": (p1, p2), "13": (p1, p3)}, intrinsics,
+        *(result[key] for key in pose_keys), (width, height))
+    assert after["reproj_median_px"] < initial["reproj"]["reproj_median_px"]
+    assert after["reproj_median_px"] < 2.0
