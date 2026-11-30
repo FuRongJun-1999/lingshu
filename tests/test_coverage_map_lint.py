@@ -93,6 +93,15 @@ def test_word_boundary_match(tmp_path):
     assert {z["file"] for z in zero} == {"lingshu/pkg/alpha.py"}
 
 
+def test_nested_test_files_count_as_references(tmp_path):
+    root = make_repo(tmp_path / "repo", ["alpha.py", "orphan.py"], "")
+    write_module(root / "tests" / "nested", "test_alpha.py",
+                 "from lingshu.pkg import alpha\n\ndef test_a():\n    assert alpha\n")
+    zero, errors = C.scan(root, root / "lingshu", root / "tests")
+    assert errors == []
+    assert {z["file"] for z in zero} == {"lingshu/pkg/orphan.py"}
+
+
 # --------------------------------------------------- B 真实仓库：出货基线绿
 def test_real_repo_shipped_baseline_exit_zero():
     res = run_lint("--json")
