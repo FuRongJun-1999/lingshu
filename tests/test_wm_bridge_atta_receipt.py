@@ -94,7 +94,7 @@ def test_degraded_receipt_requires_explicit_opt_in(tmp_path):
     assert result["verdict"] == "degraded"
 
 
-@pytest.mark.parametrize("verdict", ["fail", "unknown", None])
+@pytest.mark.parametrize("verdict", ["fail", "unknown", None, [], {}])
 def test_nonpass_verdicts_are_rejected(tmp_path, verdict):
     record = _file_record(tmp_path)
     doc = _manifest([record], verdict=verdict)
@@ -327,3 +327,41 @@ def test_no_atta_or_blender_runtime_dependency():
     assert "import atta" not in text
     assert "import bpy" not in text
     assert "numpy" not in text
+
+
+@pytest.mark.parametrize("receipt", ["  ", False, {}])
+def test_verify_receipt_requires_a_nonblank_path(tmp_path, receipt):
+    doc = _manifest([_file_record(tmp_path)])
+    doc["verify"]["receipt"] = receipt
+
+    with pytest.raises(AttaEvidenceError, match=r"verify\.receipt"):
+        validate_manifest(doc)
+
+
+def test_partial_receipt_reports_text_codes_when_other_details_are_not_text(tmp_path):
+    errors = [{"format": 7, "code": "export_unavailable"}, {"code": []}]
+    doc = _manifest([_file_record(tmp_path)], errors=errors)
+
+    with pytest.raises(AttaEvidenceError, match="export_unavailable"):
+        validate_manifest(doc)
+    assert validate_manifest(doc, allow_partial=True)["errors"] == errors
+
+
+def test_loader_reports_invalid_utf8_as_evidence_error(tmp_path):
+    manifest = tmp_path / "bad_manifest.json"
+    manifest.write_bytes(bytes([0x80]))
+
+    with pytest.raises(AttaEvidenceError, match="UTF-8"):
+        load_strict_json(manifest)
+
+
+def test_validate_atta_cli_emits_a_structured_error_for_wrong_verdict_type(tmp_path, capsys):
+    from wm_bridge import cli
+
+    doc = _manifest([_file_record(tmp_path)], verdict=[])
+    _write_manifest(tmp_path, doc)
+
+    assert cli.main(["validate-atta", str(tmp_path)]) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] is False
+    assert "verify.verdict" in report["error"]
