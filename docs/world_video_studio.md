@@ -16,7 +16,9 @@ Windows x64 包解压后打开 `WorldStudio.exe`。同一目录的 `world-video.
 
 工作台将保持位置、按最近三步的中位速度外推、沿最近一步位移外推 75% 和灵枢世界图作为下一帧的四种候选预测。连续观测积累三次误差后，才会依据已验证的误差选择其他预测。目标短暂消失时，工作台用先前的运动或最后出现的位置关联重新出现的目标，空缺帧保持未验证。每 48 帧重新建立一次局部世界图，历史观测逐帧保存在 SQLite 中。XY 为输入图像像素，视频没有提供深度或相机标定时不推断物理距离。
 
-在已分析且至少有两个目标的帧点击“比较关系推演”，选定接近或远离假设、帧数后，对照原模型和条件预测。推演使用历史观测的独立副本，结果带有未验证标记。移动不足时，两种预测可以重合。
+在“轨迹复盘”里选择目标编号，可以跳到首次、末次观测和已验证预测误差最大的帧。误差相同取最早一帧。列表显示这个编号首次出现以后缺少观测的连续区间，首尾帧均计入。可以跳到缺失起点，已有后续观测时也可以跳到重现帧。打开复盘时只读取当时已提交的记录，暂停会话追加新帧后可重新打开刷新。
+
+在已分析且至少有两个目标的帧点击“比较关系推演”，选择接近或远离假设及预测帧数。两种预测都只使用起始帧及以前的数据。若主体从起点到目标帧持续被观测，面板也会显示目标帧的观测中心和原模型的像素误差。遇到观测中断、目标帧尚未提交或超出视频结尾时，面板显示相应状态。加入假设的推演始终标为未经验证。
 
 ## 命令行
 
@@ -27,6 +29,8 @@ Windows x64 包解压后打开 `WorldStudio.exe`。同一目录的 `world-video.
 .\world-video.exe analyze "input.mp4" "target.sqlite" --mode target --roi 100 80 60 50 --limit 100
 .\world-video.exe resume "target.sqlite" --source "input.mp4"
 .\world-video.exe inspect "target.sqlite" --frame 75
+.\world-video.exe review "scene.sqlite"
+.\world-video.exe review "scene.sqlite" --track T00001
 .\world-video.exe export "target.sqlite" "observations.csv"
 .\world-video.exe export "target.sqlite" "observations.jsonl"
 .\world-video.exe export "target.sqlite" "visibility.events.jsonl"
@@ -35,7 +39,7 @@ Windows x64 包解压后打开 `WorldStudio.exe`。同一目录的 `world-video.
 
 CSV 和 JSONL 保留帧、观测、丢失和预测。以 `.events.jsonl` 结尾的导出仅记录可见类别的启用、撤回和变更，附来源帧及视频时间，可接 `dsh-memory` 的 `cg(op=state_event)`。原视频和数据库留在本机。模型得分是各自模型内部读数，跨模型不可直接比较。
 
-SQLite 每 12 帧提交一次，首帧立即提交。意外退出后可重解码源视频以精确定位，再重建当前世界图。相同会话同时只允许一个分析写入者，可供其他进程读取。数据库完整性由 SQLite 事务和系统文件锁保障。正常退出再复制会话，活动数据库可能还有 WAL 同步文件。
+SQLite 每 12 帧提交一次，首帧立即提交。恢复时读取检查点并重建当前世界图，解码器按原顺序前进到已提交帧的末尾，只为新帧取出图像做推理。相同会话同时只允许一个分析写入者，可供其他进程读取。数据库完整性由 SQLite 事务和系统文件锁保障。正常退出再复制会话，活动数据库可能还有 WAL 同步文件。
 
 ## 从源码复建
 

@@ -11,7 +11,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from .engine import VideoWorld
-from .perception import ObjectDetector, RegionTracker, shape_observations
+from .perception import ObjectDetector, RegionTracker, center, shape_observations
 
 SCHEMA = 1
 
@@ -63,14 +63,16 @@ def connect(db, readonly=False):
     return con
 
 
+def _session_info(con):
+    row = con.execute("SELECT info,last_frame,complete FROM session WHERE id=1").fetchone()
+    if not row:
+        raise ValueError("会话尚无元数据")
+    return dict(json.loads(row[0]), last_frame=row[1], complete=bool(row[2]))
+
+
 def session_info(db):
     with closing(connect(db, True)) as con:
-        row = con.execute(
-            "SELECT info,last_frame,complete FROM session WHERE id=1"
-        ).fetchone()
-        if not row:
-            raise ValueError("会话尚无元数据")
-        return dict(json.loads(row[0]), last_frame=row[1], complete=bool(row[2]))
+        return _session_info(con)
 
 
 def get_frame(db, number):
@@ -111,35 +113,93 @@ def summary(db):
                 empirical_coverage=covered/verified if verified else None)
 
 
+def review_tracks(db, track_id=None, *, stop=None):
+    """Index observation gaps and verified one-frame errors in one committed snapshot."""
+    tracks = {}
+    last_frame = -1
+    with closing(connect(db, True)) as con:
+        for n, record in con.execute("SELECT n,record FROM frames ORDER BY n"):
+            if stop and stop():
+                raise InterruptedError("轨迹复盘已关闭")
+            last_frame = n
+            for obj in json.loads(record)["objects"]:
+                eid = obj["id"]
+                if track_id is not None and eid != track_id:
+                    continue
+                if eid not in tracks:
+                    tracks[eid] = dict(label=obj["label"], first_frame=n, last_frame=n,
+                                       observations=0, gaps=[], peak_error=None)
+                track = tracks[eid]
+                previous = track["last_frame"]
+                if previous + 1 < n:
+                    track["gaps"].append(dict(start=previous + 1, end=n - 1, reappeared=n))
+                track["last_frame"] = n
+                track["observations"] += 1
+                verified = obj["verified"]
+                peak = track["peak_error"]
+                if verified and (peak is None or verified["error_px"] > peak["error_px"]):
+                    track["peak_error"] = dict(frame=n, error_px=verified["error_px"])
+    if track_id is not None and track_id not in tracks:
+        raise ValueError(f"会话中没有目标 {track_id}")
+    for track in tracks.values():
+        if track["last_frame"] < last_frame:
+            track["gaps"].append(dict(start=track["last_frame"] + 1, end=last_frame, reappeared=None))
+    return dict(last_frame=last_frame, tracks=tracks)
+
+
+def _future_observation(con, number, end, source_id, info):
+    if end > info["last_frame"]:
+        return {"status": "beyond_end" if info["complete"] else "pending"}
+    # A gap breaks the observed identity chain even if the ID reappears at the horizon.
+    expected = number + 1
+    for n, record in con.execute("SELECT n,record FROM frames WHERE n>? AND n<=? ORDER BY n", (number, end)):
+        actor = next((o for o in json.loads(record)["objects"] if o["id"] == source_id), None)
+        if n != expected or actor is None:
+            break
+        if n == end:
+            return {"status": "observed", "observed_xy": center(actor["box"])}
+        expected += 1
+    return {"status": "unobserved", "missing_frame": expected}
+
+
 def simulate(db, number, source_id, target_id, relation, horizon=5):
-    info = session_info(db)
-    if number < 0 or number > info["last_frame"]:
-        raise ValueError("推演起点必须是已提交的视频帧")
     if source_id == target_id or relation not in ("seek", "flee"):
         raise ValueError("请选择两个不同的目标和一种关系")
-    model = VideoWorld(info["width"], info["height"])
-    start = number - number % model.EPOCH
     with closing(connect(db, True)) as con:
-        for n, line in con.execute(
+        con.execute("BEGIN")
+        info = _session_info(con)
+        if number < 0 or number > info["last_frame"]:
+            raise ValueError("推演起点必须是已提交的视频帧")
+        model = VideoWorld(info["width"], info["height"])
+        start = number - number % model.EPOCH
+        last_projected = None
+        for last_projected, line in con.execute(
             "SELECT n,record FROM frames WHERE n BETWEEN ? AND ? ORDER BY n",
             (start, number),
         ):
             obs = json.loads(line)["objects"]
-            model.project(n, obs)
-    if not {source_id, target_id} <= set(r["id"] for r in obs):
-        raise ValueError("两个目标须在起始帧都有观测")
-    hypothesis = {"source": source_id, "relation": relation, "target": target_id}
-    response = model.graph.counterfactual(horizon=horizon, relations=[hypothesis])
+            model.project(last_projected, obs)
+        if last_projected != number:
+            raise ValueError("起始帧缺少已提交的记录")
+        if not {source_id, target_id} <= {r["id"] for r in obs}:
+            raise ValueError("两个目标须在起始帧都有观测")
+        hypothesis = {"source": source_id, "relation": relation, "target": target_id}
+        response = model.graph.counterfactual(horizon=horizon, relations=[hypothesis])
+        check = _future_observation(con, number, number + horizon, source_id, info)
 
     def xy(result):
         p = result["predictions"][source_id]["predicted"]
         return [round((p[0] - 1) / model.units, 3), round((p[2] - 1) / model.units, 3)]
 
+    baseline = xy(response["baseline"])
+    if check["status"] == "observed":
+        check["error_px"] = math.dist(baseline, check["observed_xy"])
     return {
         "frame": number,
         "target_frame": number + horizon,
         "hypothesis": hypothesis,
-        "baseline_xy": xy(response["baseline"]),
+        "baseline_xy": baseline,
+        "baseline_check": check,
         "alternative_xy": xy(response["alternative"]),
         "verification": "unverified",
         "committed": False,
@@ -246,12 +306,10 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
                 world.project(number, json.loads(rec)["objects"])
             # Sequential decode is exact across variable frame rates and keyframe boundaries.
             # No inference or database writes are repeated for the committed prefix.
-            frame = first
             for _ in range(last):
                 if stop and stop():
                     return session_info(db)
-                ok, frame = cap.read()
-                if not ok:
+                if not cap.grab():
                     raise ValueError("视频提前结束，无法恢复此会话")
         n = last + 1
         saved = last

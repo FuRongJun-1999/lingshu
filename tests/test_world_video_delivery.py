@@ -111,6 +111,102 @@ def test_read_only_hypotheses_and_geometry(video_backend):
     assert before == session.file_hash(db)
 
 
+def test_track_review_uses_committed_gaps_and_earliest_peak(tmp_path, capsys):
+    from lingshu.world_video.__main__ import main
+
+    db = tmp_path / "review.sqlite"
+    with closing(session.connect(db)) as con:
+        assert session.review_tracks(db) == {"last_frame": -1, "tracks": {}}
+        for n in range(24):
+            objs = []
+            if n in (1, 2, 3, 5, 21):
+                verified = {"error_px": 4.0} if n in (2, 3) else None
+                objs.append(dict(id="A", label="person", verified=verified))
+            if n == 8:
+                objs.append(dict(id="B", label="car", verified=None))
+            con.execute("INSERT INTO frames VALUES(?,?)", (n, session.encode({"objects": objs})))
+        con.commit()
+        con.execute("INSERT INTO frames VALUES(24,?)", (session.encode({"objects": []}),))
+        assert main(["review", str(db), "--track", "A"]) == 0
+        report = json.loads(capsys.readouterr().out)
+        assert report == {"last_frame": 23, "tracks": {"A": {
+            "label": "person", "first_frame": 1, "last_frame": 21, "observations": 5,
+            "peak_error": {"frame": 2, "error_px": 4.0}, "gaps": [
+                {"start": 4, "end": 4, "reappeared": 5},
+                {"start": 6, "end": 20, "reappeared": 21},
+                {"start": 22, "end": 23, "reappeared": None},
+            ],
+        }}}
+        con.commit()
+        tracks = session.review_tracks(db)["tracks"]
+        assert tracks["A"]["gaps"][-1]["end"] == 24
+        assert tracks["B"]["peak_error"] is None
+        with pytest.raises(InterruptedError):
+            session.review_tracks(db, stop=lambda: True)
+        assert main(["review", str(db), "--track", "unknown"]) == 1
+        assert "unknown" in capsys.readouterr().err
+
+
+def test_simulation_checks_baseline_after_forecasting(tmp_path):
+    db = tmp_path / "forecast.sqlite"
+
+    def record(n, visible=True):
+        objects = [dict(id="B", label="person", box=[70, 10, 6, 6])]
+        if visible:
+            objects.append(dict(id="A", label="person", box=[15 + 2*n, 20, 10, 8]))
+        return session.encode({"objects": objects})
+
+    def forecast():
+        return session.simulate(db, 2, "A", "B", "seek", 2)
+
+    with closing(session.connect(db)) as con:
+        with con:
+            con.execute("INSERT INTO session VALUES(1,?,2,'{}',0)", (session.encode(dict(width=120, height=80)),))
+            con.executemany("INSERT INTO frames VALUES(?,?)", [(n, record(n)) for n in range(3)])
+        before = forecast()
+        assert before["baseline_check"] == {"status": "pending"}
+        with con:
+            con.executemany("INSERT INTO frames VALUES(?,?)", [(3, record(3)), (4, record(4))])
+            con.execute("UPDATE session SET last_frame=4,complete=1")
+        after = forecast()
+        assert before["baseline_xy"] == after["baseline_xy"]
+        assert before["alternative_xy"] == after["alternative_xy"]
+        assert after["verification"] == "unverified" and after["committed"] is False
+        assert after["baseline_check"] == {"status": "observed", "observed_xy": [28, 24],
+                                           "error_px": pytest.approx(np.linalg.norm(np.array(after["baseline_xy"]) - [28, 24]))}
+        assert session.simulate(db, 2, "A", "B", "seek", 3)["baseline_check"] == {"status": "beyond_end"}
+        with con:
+            con.execute("UPDATE frames SET record=? WHERE n=3", (record(3, False),))
+        assert forecast()["baseline_check"] == {"status": "unobserved", "missing_frame": 3}
+
+
+def test_resume_grabs_only_the_committed_prefix(tmp_path, video_backend, monkeypatch):
+    from contextlib import contextmanager
+
+    source = make_demo(tmp_path / "resume.avi", 32, 8, True)
+    db = tmp_path / "resume.sqlite"
+    session.analyze(source, db, "shapes", limit=23)
+    calls = []
+    original = session.video_reader
+
+    @contextmanager
+    def counted(path):
+        with original(path) as cap:
+            def read():
+                calls.append("read")
+                return cap.read()
+
+            def grab():
+                calls.append("grab")
+                return cap.grab()
+
+            yield SimpleNamespace(read=read, grab=grab, get=cap.get)
+
+    monkeypatch.setattr(session, "video_reader", counted)
+    assert session.analyze(source, db, "shapes", limit=1)["last_frame"] == 23
+    assert calls == ["read"] + ["grab"] * 22 + ["read"]
+
+
 def test_world_not_scored_when_invisible():
     world = VideoWorld(160, 120)
 
@@ -320,6 +416,7 @@ def test_gui_formats_video_timestamp():
 
 
 def test_desktop_opens_demo_and_shows_analysis_panels(video_backend):
+    import time
     from lingshu.world_video import gui
 
     if gui.tk is None:
@@ -342,5 +439,39 @@ def test_desktop_opens_demo_and_shows_analysis_panels(video_backend):
         assert studio.panel is not None
         studio.seek(61)
         assert studio.panel is None and studio.number == 61
+
+        studio.review_button.invoke()
+        deadline = time.monotonic() + 5
+        while studio.review_id is None and time.monotonic() < deadline:
+            root.update()
+            time.sleep(0.01)
+        assert studio.review_id is not None
+        panel = studio.panel
+        widgets = [panel]
+        for widget in widgets:
+            widgets.extend(widget.winfo_children())
+        picker = next(w for w in widgets if isinstance(w, gui.ttk.Combobox))
+        gaps = next(w for w in widgets if isinstance(w, gui.tk.Listbox))
+        buttons = {w.cget("text"): w for w in widgets if isinstance(w, gui.tk.Button)}
+        tracks = session.review_tracks(studio.db)["tracks"]
+        eid, track = next((eid, t) for eid, t in tracks.items()
+                          if t["peak_error"] and any(g["reappeared"] is not None for g in t["gaps"]))
+        picker.set(eid)
+        picker.event_generate("<<ComboboxSelected>>")
+        root.update()
+        assert studio.review_id == eid and gaps.size() == len(track["gaps"])
+        buttons["首次观测"].invoke()
+        assert studio.number == track["first_frame"]
+        buttons["末次观测"].invoke()
+        assert studio.number == track["last_frame"]
+        studio.playbutton.invoke()
+        buttons["到起点"].invoke()
+        assert studio.number == track["gaps"][0]["start"] and studio.play_after is None
+        buttons["到重现帧"].invoke()
+        assert studio.number == track["gaps"][0]["reappeared"]
+        buttons["查看最大误差帧"].invoke()
+        assert studio.number == track["peak_error"]["frame"] and studio.panel is panel
+        buttons["返回观察"].invoke()
+        assert studio.panel is None and studio.review_id is None
     finally:
         root.destroy()

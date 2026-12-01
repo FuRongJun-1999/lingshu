@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -25,6 +26,9 @@ def main(argv=None):
     see.add_argument("session", type=Path)
     see.add_argument("--frame", type=int)
     see.add_argument("--summary", action="store_true")
+    review = sub.add_parser("review", help="按目标复盘未观测区间和最大预测误差")
+    review.add_argument("session", type=Path)
+    review.add_argument("--track", help="仅查看指定目标编号")
     exp = sub.add_parser("export", help="导出 CSV 或 JSONL")
     exp.add_argument("session", type=Path)
     exp.add_argument("destination", type=Path)
@@ -63,6 +67,10 @@ def main(argv=None):
                 result=session_info(args.session) if args.frame is None else get_frame(args.session,args.frame)
             if result is None:
                 raise ValueError("该帧尚无记录")
+        elif args.command == "review":
+            from .session import review_tracks
+
+            result = review_tracks(args.session, args.track)
         elif args.command == "simulate":
             from .session import simulate
 
@@ -79,7 +87,7 @@ def main(argv=None):
             result = {"file": str(args.destination.resolve())}
         print(json.dumps(result, ensure_ascii=False, allow_nan=False))
         return 0
-    except (ValueError, OSError, RuntimeError) as exc:
+    except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
         print(str(exc), file=sys.stderr)
         return 1
     except KeyboardInterrupt:

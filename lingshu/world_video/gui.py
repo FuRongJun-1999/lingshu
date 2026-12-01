@@ -16,7 +16,7 @@ except ModuleNotFoundError as exc:
     tk = None
 
 from .perception import ASSETS
-from .session import analyze, export, get_frames, session_info, simulate, summary, video_reader
+from .session import analyze, export, get_frames, review_tracks, session_info, simulate, summary, video_reader
 
 MODES = {"常见物体": "objects", "框选跟踪": "target", "几何图形": "shapes"}
 POLICIES = {"hold": "保持位置", "velocity": "速度外推", "recent": "近期位移", "world": "世界图"}
@@ -53,8 +53,10 @@ class Studio:
         self.busy = False
         self.complete = False
         self.panel = None
+        self.review_stop = self.review_id = None
         self.closing = False
         self.playing = False
+        self.play_after = None
         self.source = self.db = self.roi = self.frame = self.record = None
         self.number = 0
         self.total = 0
@@ -196,8 +198,12 @@ class Studio:
         )
         self.sim_button = self.button(side, "比较关系推演", self.simulate_frame)
         self.sim_button.pack(side="bottom", fill="x", pady=4)
-        self.stats_button = self.button(side, "会话统计", self.statistics)
-        self.stats_button.pack(side="bottom", fill="x", pady=4)
+        reports = tk.Frame(side, bg=PAPER)
+        reports.pack(side="bottom", fill="x", pady=4)
+        self.stats_button = self.button(reports, "会话统计", self.statistics)
+        self.stats_button.pack(side="left", expand=True, fill="x", padx=(0, 2))
+        self.review_button = self.button(reports, "轨迹复盘", self.open_review)
+        self.review_button.pack(side="left", expand=True, fill="x", padx=(2, 0))
         left = tk.Frame(body, bg="#202620", padx=10, pady=9)
         left.pack(side="left", fill="both", expand=True)
         tk.Label(
@@ -285,11 +291,10 @@ class Studio:
                 raise ValueError("视频首帧无法解码")
             total = max(1, int(cap.get(self.cv.CAP_PROP_FRAME_COUNT)))
             fps = cap.get(self.cv.CAP_PROP_FPS) or 25
-        self.playing = False
+        self.stop_playback()
         if self.play_reader is not None:
             self.play_reader.release()
             self.play_reader = None
-        self.playbutton.configure(text="播放")
         self.source, self.frame, self.total, self.fps = Path(path), first, total, fps
         self.play_records.clear()
         self.play_db = None
@@ -347,6 +352,7 @@ class Studio:
             self.icons["pause"] = tk.PhotoImage(file=str(ASSETS / "pause.png"))
         finished = self.complete
         self.stats_button.configure(state="normal" if self.db and not self.busy else "disabled")
+        self.review_button.configure(state="normal" if self.db and not self.busy else "disabled")
         self.runbutton.configure(
             text="暂停并保存"
             if self.busy
@@ -359,6 +365,7 @@ class Studio:
     def mode_changed(self, *args):
         if self.busy:
             return
+        self.stop_playback()
         self.db = self.roi = self.record = None
         self.complete = False
         self.close_panel()
@@ -370,6 +377,8 @@ class Studio:
     def pick_roi(self):
         if self.busy or self.source is None:
             return
+        self.stop_playback()
+        self.close_panel()
         self.db = self.roi = None
         self.complete = False
         self.seek(0)
@@ -413,6 +422,7 @@ class Studio:
             self.frame.shape[0],
         )
         if min(box[2:]) >= 8:
+            self.close_panel()
             self.roi = box
             self.db = None
             self.complete = False
@@ -460,8 +470,8 @@ class Studio:
                 self.reset_controls()
                 self.fail(e)
                 return
-        self.playing = False
-        self.playbutton.configure(text="播放")
+        self.stop_playback()
+        self.close_panel()
         self.busy = True
         self.stop_event.clear()
         self.reset_controls()
@@ -501,28 +511,31 @@ class Studio:
             pass
         try:
             tag, result = self.messages.get_nowait()
-            self.busy = False
-            self.complete = tag == "done" and result["complete"]
-            if tag == "error" and self.db and not self.db.is_file():
-                self.db = None
-            self.reset_controls()
-            if self.closing:
-                self.root.destroy()
-                return
-            if tag == "error":
-                self.fail(result)
+            if tag == "review":
+                self.finish_review(*result)
             else:
-                self.status.set(
-                    ("已完成" if result["complete"] else "已保存")
-                    + f"  ·  {result['last_frame'] + 1} 帧  ·  {self.db.name}"
-                )
-                self.seek(max(0, result["last_frame"]))
+                self.busy = False
+                self.complete = tag == "done" and result["complete"]
+                if tag == "error" and self.db and not self.db.is_file():
+                    self.db = None
+                self.reset_controls()
+                if self.closing:
+                    self.root.destroy()
+                    return
+                if tag == "error":
+                    self.fail(result)
+                else:
+                    self.status.set(
+                        ("已完成" if result["complete"] else "已保存")
+                        + f"  ·  {result['last_frame'] + 1} 帧  ·  {self.db.name}"
+                    )
+                    self.seek(max(0, result["last_frame"]))
         except queue.Empty:
             pass
         self.root.after(50, self.poll)
 
     def show(self, frame, rec, n):
-        if n != self.number:
+        if n != self.number and self.review_stop is None:
             self.close_panel()
         self.frame, self.record, self.number = frame, rec, n
         self._setting = True
@@ -602,7 +615,7 @@ class Studio:
                 ox + (x + bw) * s,
                 oy + (y + bh) * s,
                 outline=MINT,
-                width=2,
+                width=4 if o["id"] == self.review_id else 2,
             )
             c.create_text(
                 ox + x * s + 3,
@@ -661,25 +674,34 @@ class Studio:
         if not self._setting and not self.busy and self.source:
             self.seek(round(float(value)))
 
+    def stop_playback(self):
+        self.playing = False
+        if self.play_after is not None:
+            self.root.after_cancel(self.play_after)
+            self.play_after = None
+        self.playbutton.configure(text="播放")
+
     def toggle_play(self):
         if self.busy or not self.source:
             return
-        self.playing = not self.playing
-        self.playbutton.configure(text="暂停" if self.playing else "播放")
         if self.playing:
-            if self.number >= self.total - 1:
-                self.seek(0)
-            self.play()
+            self.stop_playback()
+            return
+        self.playing = True
+        self.playbutton.configure(text="暂停")
+        if self.number >= self.total - 1:
+            self.seek(0)
+        self.play()
 
     def play(self):
+        self.play_after = None
         if not self.playing:
             return
         if self.number >= self.total - 1:
-            self.playing = False
-            self.playbutton.configure(text="播放")
+            self.stop_playback()
             return
         self.seek(self.number + 1)
-        self.root.after(max(10, round(1000 / self.fps)), self.play)
+        self.play_after = self.root.after(max(10, round(1000 / self.fps)), self.play)
 
     def save_export(self):
         if not self.db or not self.db.is_file():
@@ -702,13 +724,16 @@ class Studio:
                 self.fail(e)
 
     def close_panel(self):
+        if self.review_stop is not None:
+            self.review_stop.set()
+            self.review_stop = self.review_id = None
+            self.paint()
         if self.panel is not None:
             self.panel.destroy()
             self.panel = None
 
     def open_panel(self, title):
-        self.playing = False
-        self.playbutton.configure(text="播放")
+        self.stop_playback()
         self.close_panel()
         panel = tk.Frame(self.sidebar, bg=PAPER)
         self.panel = panel
@@ -746,6 +771,106 @@ class Studio:
             tk.Label(row, text=label, bg=PAPER, fg=INK).pack(side="left")
             tk.Label(row, text=value, bg=PAPER, fg=ACCENT,
                      font=("Microsoft YaHei UI", 11, "bold")).pack(side="right")
+
+    def open_review(self):
+        if self.busy or not self.db:
+            return
+        panel = self.open_panel("轨迹复盘")
+        loading = tk.Label(panel, text="正在读取已提交记录", bg=PAPER, fg=INK)
+        loading.pack(anchor="w")
+        selected = self.objects.selection()
+        db, cancel = self.db, threading.Event()
+        self.review_stop = cancel
+
+        def read():
+            try:
+                report = review_tracks(db, stop=cancel.is_set)
+            except self.session_errors as exc:
+                report = str(exc)
+            if not cancel.is_set():
+                self.messages.put(("review", (cancel, loading, selected, report)))
+
+        threading.Thread(target=read, daemon=True).start()
+
+    def finish_review(self, cancel, loading, selected, report):
+        if cancel is not self.review_stop:
+            return
+        if isinstance(report, str) or not report["tracks"]:
+            loading.configure(text=report if isinstance(report, str) else "已提交帧中没有目标观测")
+            return
+        loading.destroy()
+        panel, tracks = self.panel, report["tracks"]
+        picker = ttk.Combobox(panel, values=list(tracks), state="readonly")
+        picker.pack(fill="x", pady=4)
+        picker.set(selected[0] if selected and selected[0] in tracks else next(iter(tracks)))
+        details = tk.StringVar()
+        tk.Label(panel, textvariable=details, bg=PAPER, fg=INK, justify="left").pack(anchor="w")
+
+        def go_to(frame):
+            self.stop_playback()
+            self.seek(frame)
+
+        sightings = tk.Frame(panel, bg=PAPER)
+        sightings.pack(fill="x", pady=(4, 0))
+        for label, field in (("首次观测", "first_frame"), ("末次观测", "last_frame")):
+            self.button(sightings, label, lambda key=field: go_to(tracks[picker.get()][key])).pack(
+                side="left", expand=True, fill="x"
+            )
+        peak = self.button(panel, "查看最大误差帧", lambda: go_to(tracks[picker.get()]["peak_error"]["frame"]))
+        peak.pack(fill="x", pady=4)
+        gap_count = tk.StringVar()
+        tk.Label(panel, textvariable=gap_count, bg=PAPER, fg=INK,
+                 font=("Microsoft YaHei UI", 11, "bold")).pack(anchor="w")
+        listing = tk.Frame(panel, bg=PAPER)
+        listing.pack(fill="x", pady=4)
+        intervals = tk.Variable(master=panel)
+        gaps = tk.Listbox(listing, height=6, listvariable=intervals, exportselection=False)
+        scroll = ttk.Scrollbar(listing, orient="vertical", command=gaps.yview)
+        gaps.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        gaps.pack(fill="x")
+
+        def selected_gap():
+            selection = gaps.curselection()
+            return tracks[picker.get()]["gaps"][selection[0]] if selection else None
+
+        def jump(field):
+            gap = selected_gap()
+            if gap and gap[field] is not None:
+                go_to(gap[field])
+
+        actions = tk.Frame(panel, bg=PAPER)
+        actions.pack(fill="x")
+        start = self.button(actions, "到起点", lambda: jump("start"))
+        start.pack(side="left", expand=True, fill="x")
+        back = self.button(actions, "到重现帧", lambda: jump("reappeared"))
+        back.pack(side="left", expand=True, fill="x")
+
+        def update_actions(event=None):
+            gap = selected_gap()
+            start.configure(state="normal" if gap else "disabled")
+            back.configure(state="normal" if gap and gap["reappeared"] is not None else "disabled")
+
+        def choose(event=None):
+            self.review_id = picker.get()
+            track = tracks[self.review_id]
+            worst = track["peak_error"]
+            error = f"最大误差 {worst['error_px']:.1f} px · 第 {worst['frame']} 帧" if worst else "暂无已验证误差"
+            details.set(f"{track['label']}  ·  观测 {track['observations']} 帧\n"
+                        f"首帧 {track['first_frame']}  ·  末次观测 {track['last_frame']}\n{error}")
+            peak.configure(state="normal" if worst else "disabled")
+            gap_count.set(f"未观测区间（{len(track['gaps'])}）")
+            gaps.selection_clear(0, "end")
+            intervals.set([f"{g['start']} – {g['end']} 帧" for g in track["gaps"]])
+            if track["gaps"]:
+                gaps.selection_set(0)
+                gaps.see(0)
+            update_actions()
+            self.paint()
+
+        picker.bind("<<ComboboxSelected>>", choose)
+        gaps.bind("<<ListboxSelect>>", update_actions)
+        choose()
 
     def simulate_frame(self):
         if self.busy or not self.db or not self.record:
@@ -792,10 +917,19 @@ class Studio:
                     "seek" if action == "接近" else "flee",
                     int(steps),
                 )
+                check = out["baseline_check"]
+                if check["status"] == "observed":
+                    x, y = check["observed_xy"]
+                    comparison = f"观测  ({x:.1f}, {y:.1f}) px\n原模型误差  {check['error_px']:.2f} px"
+                elif check["status"] == "unobserved":
+                    comparison = f"第 {check['missing_frame']} 帧缺少主体观测"
+                else:
+                    comparison = "目标帧尚未提交" if check["status"] == "pending" else "目标帧超出视频末尾"
                 result.set(
-                    f"第 {out['target_frame']} 帧 · 未经观测验证\n\n"
+                    f"第 {out['target_frame']} 帧\n\n"
                     f"原模型  ({out['baseline_xy'][0]:.1f}, {out['baseline_xy'][1]:.1f}) px\n"
-                    f"加入假设  ({out['alternative_xy'][0]:.1f}, {out['alternative_xy'][1]:.1f}) px"
+                    f"加入假设  ({out['alternative_xy'][0]:.1f}, {out['alternative_xy'][1]:.1f}) px\n"
+                    f"假设未经验证\n\n{comparison}"
                 )
             except self.session_errors as exc:
                 result.set(str(exc))
@@ -805,7 +939,9 @@ class Studio:
         )
 
     def close(self):
-        self.playing = False
+        self.stop_playback()
+        if self.review_stop is not None:
+            self.review_stop.set()
         if self.play_reader is not None:
             self.play_reader.release()
             self.play_reader = None
