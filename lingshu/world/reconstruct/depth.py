@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import ctypes
 import os
 from pathlib import Path
@@ -34,46 +34,48 @@ def depth_convolution(mode: str):
 
 class DepthEngine:
     def __init__(self, library_path: Path, model_path: Path, runtime_dir: Path | None = None, threads: int = 2):
-        self._dll_dirs = []
-        if os.name == "nt":
-            runtime_dirs = [library_path.parent]
-            if runtime_dir is not None:
-                runtime_dirs.append(runtime_dir)
-            for directory in runtime_dirs:
-                if directory.exists():
-                    self._dll_dirs.append(os.add_dll_directory(str(directory.resolve())))
-        self.lib = ctypes.CDLL(str(library_path.resolve()))
-        required = ("da_capi_load", "da_capi_free", "da_capi_free_floats",
-                    "da_capi_last_error", "da_capi_depth_dense")
-        missing = [name for name in required if not hasattr(self.lib, name)]
-        if missing:
-            self._dll_dirs.clear()
-            raise RuntimeError("DA3 shared library is missing the reconstruction C API: "
-                               + ", ".join(missing) + "; rebuild the native adapter")
-        self.lib.da_capi_load.argtypes = [ctypes.c_char_p, ctypes.c_int]
-        self.lib.da_capi_load.restype = ctypes.c_void_p
-        self.lib.da_capi_free.argtypes = [ctypes.c_void_p]
-        self.lib.da_capi_free.restype = None
-        self.lib.da_capi_free_floats.argtypes = [ctypes.c_void_p]
-        self.lib.da_capi_free_floats.restype = None
-        self.lib.da_capi_last_error.argtypes = [ctypes.c_void_p]
-        self.lib.da_capi_last_error.restype = ctypes.c_char_p
-        self.lib.da_capi_depth_dense.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_char_p,
-            ctypes.POINTER(ctypes.c_int),
-            ctypes.POINTER(ctypes.c_int),
-            ctypes.POINTER(ctypes.c_void_p),
-            ctypes.POINTER(ctypes.c_void_p),
-            ctypes.POINTER(ctypes.c_void_p),
-            ctypes.POINTER(ctypes.c_float),
-            ctypes.POINTER(ctypes.c_float),
-            ctypes.POINTER(ctypes.c_int),
-        ]
-        self.lib.da_capi_depth_dense.restype = ctypes.c_int
-        self.ctx = self.lib.da_capi_load(os.fsencode(model_path.resolve()), threads)
-        if not self.ctx:
-            raise RuntimeError(f"DA3 could not load model: {model_path}")
+        with ExitStack() as resources:
+            if os.name == "nt":
+                runtime_dirs = [library_path.parent]
+                if runtime_dir is not None:
+                    runtime_dirs.append(runtime_dir)
+                for directory in runtime_dirs:
+                    if directory.exists():
+                        directory_handle = os.add_dll_directory(str(directory.resolve()))
+                        resources.callback(directory_handle.close)
+            self.lib = ctypes.CDLL(str(library_path.resolve()))
+            required = ("da_capi_load", "da_capi_free", "da_capi_free_floats",
+                        "da_capi_last_error", "da_capi_depth_dense")
+            missing = [name for name in required if not hasattr(self.lib, name)]
+            if missing:
+                raise RuntimeError("DA3 shared library is missing the reconstruction C API: "
+                                   + ", ".join(missing) + "; rebuild the native adapter")
+            self.lib.da_capi_load.argtypes = [ctypes.c_char_p, ctypes.c_int]
+            self.lib.da_capi_load.restype = ctypes.c_void_p
+            self.lib.da_capi_free.argtypes = [ctypes.c_void_p]
+            self.lib.da_capi_free.restype = None
+            self.lib.da_capi_free_floats.argtypes = [ctypes.c_void_p]
+            self.lib.da_capi_free_floats.restype = None
+            self.lib.da_capi_last_error.argtypes = [ctypes.c_void_p]
+            self.lib.da_capi_last_error.restype = ctypes.c_char_p
+            self.lib.da_capi_depth_dense.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_char_p,
+                ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_int),
+                ctypes.POINTER(ctypes.c_void_p),
+                ctypes.POINTER(ctypes.c_void_p),
+                ctypes.POINTER(ctypes.c_void_p),
+                ctypes.POINTER(ctypes.c_float),
+                ctypes.POINTER(ctypes.c_float),
+                ctypes.POINTER(ctypes.c_int),
+            ]
+            self.lib.da_capi_depth_dense.restype = ctypes.c_int
+            self.ctx = self.lib.da_capi_load(os.fsencode(model_path.resolve()), threads)
+            if not self.ctx:
+                raise RuntimeError(f"DA3 could not load model: {model_path}")
+            resources.callback(self.lib.da_capi_free, self.ctx)
+            self._resources = resources.pop_all()
 
     def predict(self, image_path: Path, *, include_pose: bool = True) -> dict:
         height = ctypes.c_int()
@@ -122,10 +124,10 @@ class DepthEngine:
                 self.lib.da_capi_free_floats(sky_ptr)
 
     def close(self) -> None:
-        if self.ctx:
-            self.lib.da_capi_free(self.ctx)
+        try:
+            self._resources.close()
+        finally:
             self.ctx = None
-        self._dll_dirs.clear()
 
     def __enter__(self) -> "DepthEngine":
         return self
