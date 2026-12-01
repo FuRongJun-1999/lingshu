@@ -55,6 +55,8 @@ def load_strict_json(path: os.PathLike[str] | str) -> Dict[str, Any]:
     """Load one JSON object with duplicate-key and NaN/Inf rejection."""
     try:
         text = Path(path).read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise AttaEvidenceError("JSON 必须使用 UTF-8 编码") from exc
     except OSError as exc:
         raise AttaEvidenceError("JSON 读失败：%s" % exc) from exc
     try:
@@ -209,15 +211,12 @@ def validate_manifest(doc: Dict[str, Any], *, allow_degraded: bool = False,
     if not isinstance(verify, dict):
         raise AttaEvidenceError("缺 verify 对象")
     verdict = verify.get("verdict")
-    allowed = {"pass"}
-    if allow_degraded:
-        allowed.add("degraded")
-    if verdict not in allowed:
+    allowed = ("pass", "degraded") if allow_degraded else ("pass",)
+    if not isinstance(verdict, str) or verdict not in allowed:
         raise AttaEvidenceError("verify.verdict 不可作为证据：%r" % verdict)
-    if verdict == "degraded" and not allow_degraded:
-        raise AttaEvidenceError("degraded receipt 需要显式 allow_degraded=True")
-    if verify.get("receipt") in (None, ""):
-        raise AttaEvidenceError("verify.receipt 缺失")
+    receipt = verify.get("receipt")
+    if not isinstance(receipt, str) or not receipt.strip():
+        raise AttaEvidenceError("verify.receipt 必须是非空路径字符串")
     files = doc.get("files")
     if not isinstance(files, list) or not files:
         raise AttaEvidenceError("files 必须是非空列表")
@@ -263,12 +262,20 @@ def validate_manifest(doc: Dict[str, Any], *, allow_degraded: bool = False,
     # a geometry verdict of `pass` alone cannot make a partial delivery whole.
     status = "partial" if errors or failed_rows else "ok"
     if status != "ok" and not allow_partial:
-        codes = [e.get("format") or e.get("code") or "?" for e in errors
-                 if isinstance(e, dict)]
+        codes = []
+        for error in errors:
+            if not isinstance(error, dict):
+                continue
+            label = error.get("format")
+            if not isinstance(label, str) or not label.strip():
+                label = error.get("code")
+            codes.append(label if isinstance(label, str) and label.strip() else "?")
+            if len(codes) == 6:
+                break
         raise AttaEvidenceError(
             "交付不完整（adapter status=%s，failed_rows=%d，errors=%d 条：%s）——partial 交付不是完整证据，"
             "确需接受请显式传 allow_partial=True"
-            % (status, failed_rows, len(errors), ", ".join(codes[:6]) or "无错误详情"))
+            % (status, failed_rows, len(errors), ", ".join(codes) or "无错误详情"))
     return {
         "schema": SCHEMA,
         "method": method,
