@@ -268,84 +268,93 @@ def joint_init_three_view(pts1: Array, pts2: Array, pts3: Array, K: Array, *,
             4,
         )
 
-    # 选择基准对：若 12 成功且内点充足，优先 12；否则在三对里取几何得分最高者
+    # 排序基准对候选：按几何得分排序；若 12 内点充足且误差低则优先尝试 12
     cands_base = [("12", p12), ("23", p23), ("13", p13)]
-    ok_bases = [(tag, res) for tag, res in cands_base if res.get("ok")]
+    ok_bases = sorted(
+        [(tag, res) for tag, res in cands_base if res.get("ok")],
+        key=lambda kv: _pair_score(kv[1]),
+        reverse=True,
+    )
     if not ok_bases:
         return {"ok": False, "reason": "三对两视图位姿估计全部失败",
                 "pairs": {"12": p12, "23": p23, "13": p13}}
-
     if p12.get("ok") and int(p12.get("n_kept", 0)) >= 20:
-        base_tag, base_res = "12", p12
-    else:
-        base_tag, base_res = max(ok_bases, key=lambda kv: _pair_score(kv[1]))
+        ok_bases = [("12", p12)] + [kv for kv in ok_bases if kv[0] != "12"]
 
     pts_map = [p1, p2, p3]
     idx_map = {"12": (0, 1, 2), "23": (1, 2, 0), "13": (0, 2, 1)}
-    ia, ib, ic = idx_map[base_tag]
-    Ra_b = np.asarray(base_res["R"], float)
-    ta_b = np.asarray(base_res["t"], float)
-    ca = PinholeCamera(K=K, R=np.eye(3), t=np.zeros(3),
-                       image_size=(float(image_size[0]), float(image_size[1])))
-    cb = PinholeCamera(K=K, R=Ra_b, t=ta_b,
-                       image_size=(float(image_size[0]), float(image_size[1])))
+    chosen: Optional[Tuple[str, Array, Array, Array, Array, Array]] = None
+    last_reason = "无可用基准对"
 
-    Xs: List[Array] = []
-    valid_indices: List[int] = []
-    for i in np.flatnonzero(np.asarray(base_res["keep"], bool)):
-        X = triangulate_dlt([ca, cb], [pts_map[ia][i], pts_map[ib][i]])
-        if X is not None and X[2] > 0.1 and float((Ra_b @ X + ta_b)[2]) > 0.1:
-            Xs.append(X)
-            valid_indices.append(int(i))
-    if len(Xs) < 8:
-        return {"ok": False, "reason": "基准对 %s 三角化有效点不足（%d < 8）"
-                % (base_tag, len(Xs)), "base_pair": base_tag}
+    for base_tag, base_res in ok_bases:
+        ia, ib, ic = idx_map[base_tag]
+        Ra_b = np.asarray(base_res["R"], float)
+        ta_b = np.asarray(base_res["t"], float)
+        ca = PinholeCamera(K=K, R=np.eye(3), t=np.zeros(3),
+                           image_size=(float(image_size[0]), float(image_size[1])))
+        cb = PinholeCamera(K=K, R=Ra_b, t=ta_b,
+                           image_size=(float(image_size[0]), float(image_size[1])))
+        Xs_list: List[Array] = []
+        valid_indices: List[int] = []
+        for i in np.flatnonzero(np.asarray(base_res["keep"], bool)):
+            X = triangulate_dlt([ca, cb], [pts_map[ia][i], pts_map[ib][i]])
+            if X is not None and X[2] > 0.01 and float((Ra_b @ X + ta_b)[2]) > 0.01:
+                Xs_list.append(X)
+                valid_indices.append(int(i))
+        if len(Xs_list) < 8:
+            last_reason = "基准对 %s 三角化有效点不足（%d < 8）" % (base_tag, len(Xs_list))
+            continue
 
-    Xw = np.asarray(Xs, float)
-    v_idx = np.asarray(valid_indices, dtype=int)
-    uv_c = pts_map[ic][v_idx]
+        Xw = np.asarray(Xs_list, float)
+        v_idx = np.asarray(valid_indices, dtype=int)
+        uv_c = pts_map[ic][v_idx]
 
-    # 收集第 c 视图相对基准相机 a 的旋转候选
-    R_cands: List[Array] = []
-    if base_tag == "12":
-        if p13.get("ok"):
-            R_cands.append(np.asarray(p13["R"], float))
-        if p23.get("ok"):
-            R_cands.append(np.asarray(p23["R"], float) @ Ra_b)
-    elif base_tag == "23":
-        # a=2, b=3, c=1 -> R_21 = R_12^T, R_21 = R_31 @ R_23 = R_13^T @ R_23
-        if p12.get("ok"):
-            R_cands.append(np.asarray(p12["R"], float).T)
-        if p13.get("ok"):
-            R_cands.append(np.asarray(p13["R"], float).T @ Ra_b)
-    else:  # "13": a=1, b=3, c=2
-        if p12.get("ok"):
-            R_cands.append(np.asarray(p12["R"], float))
-        if p23.get("ok"):
-            R_cands.append(np.asarray(p23["R"], float).T @ Ra_b)
-    if not R_cands:
-        R_cands.append(np.eye(3))
+        R_cands: List[Array] = []
+        if base_tag == "12":
+            if p13.get("ok"):
+                R_cands.append(np.asarray(p13["R"], float))
+            if p23.get("ok"):
+                R_cands.append(np.asarray(p23["R"], float) @ Ra_b)
+        elif base_tag == "23":
+            if p12.get("ok"):
+                R_cands.append(np.asarray(p12["R"], float).T)
+            if p13.get("ok"):
+                R_cands.append(np.asarray(p13["R"], float).T @ Ra_b)
+        else:
+            if p12.get("ok"):
+                R_cands.append(np.asarray(p12["R"], float))
+            if p23.get("ok"):
+                R_cands.append(np.asarray(p23["R"], float).T @ Ra_b)
+        if not R_cands:
+            R_cands.append(np.eye(3))
 
-    pnp = pnp_ransac_with_rotations(Xw, uv_c, K, R_cands, iters=pnp_iters, seed=seed)
-    if not pnp.get("ok"):
-        return {"ok": False, "reason": "PnP 初始化失败：%s" % pnp.get("reason"),
-                "base_pair": base_tag, "loop_err_before_deg": loop_err_before}
+        pnp = pnp_ransac_with_rotations(Xw, uv_c, K, R_cands, iters=pnp_iters, seed=seed)
+        if not pnp.get("ok"):
+            last_reason = "PnP 初始化失败（%s）：%s" % (base_tag, pnp.get("reason"))
+            continue
 
-    R_list = [np.eye(3)] * 3
-    t_list = [np.zeros(3)] * 3
-    R_list[ia], t_list[ia] = np.eye(3), np.zeros(3)
-    R_list[ib], t_list[ib] = Ra_b, ta_b
-    R_list[ic], t_list[ic] = np.asarray(pnp["R"], float), np.asarray(pnp["t"], float)
+        R_list = [np.eye(3)] * 3
+        t_list = [np.zeros(3)] * 3
+        R_list[ia], t_list[ia] = np.eye(3), np.zeros(3)
+        R_list[ib], t_list[ib] = Ra_b, ta_b
+        R_list[ic], t_list[ic] = np.asarray(pnp["R"], float), np.asarray(pnp["t"], float)
+        rebased = _rebase_to_view1(R_list, t_list)
+        if rebased is None:
+            last_reason = "重投影到视图 1 原点失败（t2 退化）"
+            continue
 
-    rebased = _rebase_to_view1(R_list, t_list)
-    if rebased is None:
-        return {"ok": False, "reason": "重投影到视图 1 原点失败（t2 退化）"}
-    R2, t2, R3, t3 = rebased
+        keep_mask = np.zeros(n, dtype=bool)
+        keep_mask[v_idx[np.asarray(pnp["inliers"], bool)]] = True
+        if int(keep_mask.sum()) < 8:
+            last_reason = "联合内点不足（%d < 8）" % int(keep_mask.sum())
+            continue
+        R2, t2, R3, t3 = rebased
+        chosen = (base_tag, R2, t2, R3, t3, keep_mask)
+        break
 
-    keep_mask = np.zeros(n, dtype=bool)
-    keep_mask[v_idx[np.asarray(pnp["inliers"], bool)]] = True
-    if int(keep_mask.sum()) < 8:
-        return {"ok": False, "reason": "联合内点不足（%d < 8）" % int(keep_mask.sum())}
+    if chosen is None:
+        return {"ok": False, "reason": last_reason, "loop_err_before_deg": loop_err_before}
+    base_tag, R2, t2, R3, t3, keep_mask = chosen
 
     ba_res: Optional[Dict[str, Any]] = None
     if run_ba:
