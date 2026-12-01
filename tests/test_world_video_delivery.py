@@ -31,9 +31,9 @@ def rows(db):
         return list(con.execute("select n,record from frames order by n"))
 
 
-@pytest.mark.parametrize("mode,roi", [("target", [43, 25, 17, 17]), ("shapes", None)])
+@pytest.mark.parametrize("mode,roi", [("target", [43, 25, 17, 17]), ("shapes", None), ("objects", None)])
 def test_paused_and_uninterrupted_are_identical(tmp_path, mode, roi, video_backend):
-    path = make_demo(tmp_path / "示例.avi", 72, 8, True)
+    path = ASSETS / "real-demo.avi" if mode == "objects" else make_demo(tmp_path / "示例.avi", 72, 8, True)
     whole = tmp_path / "whole.sqlite"
     resumed = tmp_path / "resumed.sqlite"
     a = session.analyze(path, whole, mode, roi)
@@ -41,7 +41,7 @@ def test_paused_and_uninterrupted_are_identical(tmp_path, mode, roi, video_backe
     assert b["last_frame"] == 52 and not b["complete"]
     assert session.analyze(path, resumed, mode, roi)["complete"]
     assert rows(whole) == rows(resumed)
-    assert a["last_frame"] == 71
+    assert a["last_frame"] == (107 if mode == "objects" else 71)
     before = rows(resumed)
     session.analyze(path, resumed, mode, roi)
     assert before == rows(resumed)
@@ -124,6 +124,114 @@ def test_world_not_scored_when_invisible():
     assert not gap["objects"] and gap["unseen"]
     row = world.step(9, 0.9, object_at(30))
     assert row["objects"][0]["verified"] is None
+
+
+def test_crossing_tracks_keep_identity_through_a_gap():
+    world = VideoWorld(160, 80)
+
+    def person(x):
+        return dict(label="person", box=[x, 10, 8, 12], score=1.0)
+
+    for n in range(6):
+        row = world.step(n, n / 10, [person(20 + 6 * n), person(94 - 6 * n)])
+    left, right = [o["id"] for o in row["objects"]]
+    for n in (6, 7, 8):
+        assert world.step(n, n / 10, [])["unseen"] == [left, right]
+    # The right-moving person reappears on the right. Detections arrive in x order.
+    result = world.step(9, 0.9, [person(40), person(74)])["objects"]
+    assert [o["id"] for o in result] == [right, left]
+    assert all(o["verified"] is None for o in result)
+
+
+def test_track_can_stop_during_an_occlusion():
+    world = VideoWorld(180, 80)
+    for n in range(6):
+        person = dict(label="person", box=[12 + 11 * n, 10, 8, 12], score=1.0)
+        tracked = world.step(n, n / 10, [person])["objects"][0]
+    assert tracked["next_xy"][0] > 80
+    for n in (6, 7, 8):
+        world.step(n, n / 10, [])
+    returned = world.step(9, 0.9, [person])["objects"][0]
+    assert returned["id"] == tracked["id"]
+    assert returned["verified"] is None
+
+
+def test_explicit_id_is_reserved_for_its_detection():
+    world = VideoWorld(160, 80)
+    person = dict(label="person", box=[10, 10, 8, 12], score=1.0)
+    template = dict(person, box=[96, 10, 8, 12], template_id="T00001")
+    row = world.step(0, 0.0, [person, template])
+    assert [o["id"] for o in row["objects"]] == ["T00002", "T00001"]
+    # The anonymous detection is now closest to the reserved track.
+    row = world.step(1, 0.1, [dict(person, box=template["box"]), template])
+    assert [o["id"] for o in row["objects"]] == ["T00003", "T00001"]
+
+
+def test_playback_reads_batches_and_sees_new_commits(tmp_path, monkeypatch):
+    from lingshu.world_video import gui
+
+    db = tmp_path / "paused.sqlite"
+    with closing(session.connect(db)) as writer:
+        def append(n):
+            with writer:
+                writer.execute("INSERT INTO frames VALUES(?,?)", (n, session.encode({"n": n})))
+
+        for n in range(50):
+            append(n)
+        studio = SimpleNamespace(db=db, play_db=None, play_records={})
+        calls = []
+
+        def read(db, start, count):
+            calls.append(start)
+            return session.get_frames(db, start, count)
+
+        monkeypatch.setattr(gui, "get_frames", read)
+        for n in range(50):
+            assert gui.Studio.playback_record(studio, n) == {"n": n}
+        assert calls == [0, 48]
+        assert gui.Studio.playback_record(studio, 50) is None
+        append(50)
+        assert gui.Studio.playback_record(studio, 50) == {"n": 50}
+        studio.db = None
+        assert gui.Studio.playback_record(studio, 49) is None
+
+    studio.db = db
+    assert gui.Studio.playback_record(studio, 49) == {"n": 49}
+    replacement = tmp_path / "replacement.sqlite"
+    with closing(session.connect(replacement)) as con, con:
+        con.execute("INSERT INTO frames VALUES(49,?)", (session.encode({"n": 49, "new": True}),))
+    replacement.replace(db)
+    assert gui.Studio.playback_record(studio, 49) == {"n": 49, "new": True}
+
+
+def test_shape_boxes_follow_actual_resized_axes(monkeypatch, video_backend):
+    from lingshu.world_video import perception
+
+    frame = np.zeros((73, 401, 3), np.uint8)
+
+    def full_frame(image, **kwargs):
+        h, w = image.shape[:2]
+        return dict(category="stripe|red", confidence=1.0, bbox=(0, 0, w - 1, h - 1))
+
+    monkeypatch.setattr(perception, "perceive_scene_hex", full_frame)
+    assert perception.shape_observations(frame)[0]["box"] == [0, 0, 401, 73]
+
+
+def test_model_normalization_matches_float_reference(video_backend):
+    import cv2
+    from lingshu.world_video.perception import _DETECTOR_LUT, RegionTracker
+
+    values = np.arange(256, dtype=np.uint8)
+    frame = np.stack((values, values[::-1], np.roll(values, 32)), axis=-1).reshape(16, 16, 3)
+    normalized = frame.astype(np.float32)
+    normalized -= np.array([103.53, 116.28, 123.675], np.float32)
+    normalized /= np.array([57.375, 57.12, 58.395], np.float32)
+    np.testing.assert_array_equal(cv2.LUT(frame, _DETECTOR_LUT), normalized)
+    for image in (frame, frame.astype(np.float32) + 0.25):
+        normalized = image.astype(np.float32) / 255.0
+        normalized -= np.array([0.485, 0.456, 0.406], np.float32)
+        normalized /= np.array([0.229, 0.224, 0.225], np.float32)
+        np.testing.assert_array_equal(RegionTracker._blob(image), cv2.dnn.blobFromImage(normalized))
 
 
 def test_resume_requires_explicit_source(tmp_path, monkeypatch):

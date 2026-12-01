@@ -79,6 +79,14 @@ def get_frame(db, number):
         return json.loads(row[0]) if row else None
 
 
+def get_frames(db, start, count):
+    with closing(connect(db, True)) as con:
+        rows = con.execute(
+            "SELECT n,record FROM frames WHERE n>=? AND n<? ORDER BY n", (start, start + count)
+        )
+        return {n: json.loads(record) for n, record in rows}
+
+
 def summary(db):
     frames=observed=unseen=verified=covered=0
     error=stationary_error=0.

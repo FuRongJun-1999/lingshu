@@ -3,10 +3,29 @@
 import math
 from statistics import median
 
-import numpy as np
-
+from lingshu.world.time_core import cred_blend
 from lingshu.world.world_model import UnifiedWorldModel
 from .perception import center, iou
+
+
+def _error_radius(residuals, box):
+    if not residuals:
+        return max(3.0, 0.25 * max(box[2:]))
+    # Linear 90th percentile of at most 32 samples, also defined for one sample.
+    ordered = sorted(residuals)
+    rank = 0.9 * (len(ordered) - 1)
+    lower = int(rank)
+    span = ordered[math.ceil(rank)] - ordered[lower]
+    return max(2.0, ordered[lower] + (rank - lower) * span)
+
+
+def _association_cost(box, loc, prior_box, expected, limit):
+    overlap = iou(box, prior_box)
+    distance = math.dist(loc, expected)
+    if overlap > 0.04 or distance < limit:
+        iou_distance = 1.0 - overlap
+        return distance / limit + 0.65 * iou_distance
+    return math.inf
 
 
 class VideoWorld:
@@ -56,21 +75,34 @@ class VideoWorld:
 
     def associate(self, number, detections):
         edges = []
+        fixed = {d["template_id"] for d in detections if d.get("template_id")}
+        candidates = {}
+        for j, d in enumerate(detections):
+            if not d.get("template_id"):
+                candidates.setdefault(d["label"], []).append((j, d["box"], center(d["box"])))
         for ti, t in self.tracks.items():
+            if ti in fixed or t["label"] not in candidates:
+                continue
             last = t["path"][-1]
             gap = number - last[0]
             if gap > self.MAX_GAP:
                 continue
-            expected = t["forecast"] if gap == 1 else last[1:3]
-            for j, d in enumerate(detections):
-                if d["label"] != t["label"]:
-                    continue
-                overlap = iou(d["box"], t["box"])
-                distance = math.dist(center(d["box"]), expected)
-                limit = max(18.0, max(t["box"][2:]) * (1.25 + 0.12 * gap))
-                if overlap > 0.04 or distance < limit:
-                    overlap_cost = 1.0 - overlap
-                    edges.append((distance / limit + 0.65 * overlap_cost, ti, j))
+            # Across a short occlusion continue the selected motion for at most
+            # the length of its observed history. A hold forecast stays still.
+            steps = min(gap, len(t["path"]))
+            dx, dy = (steps * (f - p) for f, p in zip(t["forecast"], last[1:3]))
+            expected = [last[1] + dx, last[2] + dy]
+            x, y, w, h = t["box"]
+            projected = [x + dx, y + dy, w, h]
+            limit = max(18.0, max(w, h) * (1.25 + 0.12 * gap))
+            for j, box, loc in candidates[t["label"]]:
+                cost = _association_cost(box, loc, projected, expected, limit)
+                if gap > 1:
+                    # Allow a target that stopped while it was out of sight.
+                    stopped = _association_cost(box, loc, t["box"], last[1:3], limit)
+                    cost = min(cost, stopped + 0.65)
+                if math.isfinite(cost):
+                    edges.append((cost, ti, j))
         used, assigned = set(), {}
         for _, ti, j in sorted(edges):
             if ti not in used and j not in assigned:
@@ -81,6 +113,9 @@ class VideoWorld:
             eid = d.get("template_id") or assigned.get(j)
             if eid is None:
                 eid = f"T{self.next_id:05d}"
+                while eid in fixed or eid in self.tracks:
+                    self.next_id += 1
+                    eid = f"T{self.next_id:05d}"
                 self.next_id += 1
             if eid not in self.tracks:
                 self.tracks[eid] = dict(
@@ -101,9 +136,7 @@ class VideoWorld:
             if contiguous:
                 for name, guess in prior.items():
                     error = math.dist(guess, loc)
-                    t["errors"][name] = (
-                        0.80 * t["errors"].get(name, error) + 0.20 * error
-                    )
+                    t["errors"][name] = cred_blend(t["errors"].get(name, error), 0.20 * error, 0.80)
                 error = math.dist(t["forecast"], loc)
                 obs["verified"] = {
                     "error_px": error,
@@ -119,16 +152,19 @@ class VideoWorld:
                     t["errors"] = {}
                     t["path"] = []
             path = (t["path"] + [[number, *loc, pts]])[-8:]
-            velocities = [[b[j] - a[j] for j in (1, 2)] for a, b in zip(path, path[1:])]
+            recent = path[-4:]
+            velocities = [[b[j] - a[j] for j in (1, 2)] for a, b in zip(recent, recent[1:])]
             vel = (
-                [median(v[j] for v in velocities[-3:]) for j in (0, 1)]
+                [median(v[j] for v in velocities) for j in (0, 1)]
                 if velocities
                 else [0.0, 0.0]
             )
+            last_velocity = velocities[-1] if velocities else [0.0, 0.0]
             prop = {
                 "hold": loc,
                 "velocity": [loc[j] + vel[j] for j in (0, 1)],
                 "world": native[eid],
+                "recent": [loc[j] + 0.75 * last_velocity[j] for j in (0, 1)],
             }
             prop = {
                 k: [
@@ -144,11 +180,7 @@ class VideoWorld:
                     "hold", 0
                 ):
                     mode = option
-            radius = (
-                max(2.0, float(np.quantile(t["residuals"], 0.90)))
-                if t["residuals"]
-                else max(3.0, 0.25 * max(obs["box"][2:]))
-            )
+            radius = _error_radius(t["residuals"], obs["box"])
             t.update(
                 path=path,
                 box=obs["box"],

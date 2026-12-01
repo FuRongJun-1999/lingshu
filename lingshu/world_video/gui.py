@@ -16,10 +16,10 @@ except ModuleNotFoundError as exc:
     tk = None
 
 from .perception import ASSETS
-from .session import analyze, export, get_frame, session_info, simulate, summary, video_reader
+from .session import analyze, export, get_frames, session_info, simulate, summary, video_reader
 
 MODES = {"常见物体": "objects", "框选跟踪": "target", "几何图形": "shapes"}
-POLICIES = {"hold": "保持位置", "velocity": "速度外推", "world": "世界图"}
+POLICIES = {"hold": "保持位置", "velocity": "速度外推", "recent": "近期位移", "world": "世界图"}
 INK = "#212722"
 PAPER = "#f4f5ef"
 ACCENT = "#176954"
@@ -61,6 +61,8 @@ class Studio:
         self.fps = 25.0
         self.mapping = None
         self.play_reader = None
+        self.play_records = {}
+        self.play_db = None
         self.anchor = None
         self._setting = False
         self.mode = tk.StringVar(value="常见物体")
@@ -289,6 +291,8 @@ class Studio:
             self.play_reader = None
         self.playbutton.configure(text="播放")
         self.source, self.frame, self.total, self.fps = Path(path), first, total, fps
+        self.play_records.clear()
+        self.play_db = None
         self.db = self.roi = self.record = None
         self.complete = False
         self.close_panel()
@@ -623,6 +627,23 @@ class Studio:
                 width=2,
             )
 
+    def playback_record(self, n):
+        try:
+            stat = self.db.stat() if self.db is not None else None
+        except FileNotFoundError:
+            stat = None
+        identity = (self.db, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns) if stat else None
+        if identity != self.play_db:
+            self.play_records.clear()
+            self.play_db = identity
+        if identity is None:
+            return None
+        if n not in self.play_records:
+            # Committed records are immutable. Do not cache missing frames in a
+            # paused session since another writer may still append them.
+            self.play_records = get_frames(self.db, n - n % 48, 48)
+        return self.play_records.get(n)
+
     def seek(self, n):
         if self.source is None or self.busy:
             return
@@ -634,11 +655,7 @@ class Studio:
             cap.set(self.cv.CAP_PROP_POS_FRAMES, n)
         ok, frame = cap.read()
         if ok:
-            self.show(
-                frame,
-                get_frame(self.db, n) if self.db and self.db.exists() else None,
-                n,
-            )
+            self.show(frame, self.playback_record(n), n)
 
     def scrub(self, value):
         if not self._setting and not self.busy and self.source:

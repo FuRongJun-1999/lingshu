@@ -6,12 +6,30 @@ from pathlib import Path
 import numpy as np
 
 from lingshu.nn.hex_hier import perceive_scene_hex
+from lingshu.world.time_core import cred_blend, cred_factor
 
 
 CLASSES = """person,bicycle,car,motorcycle,airplane,bus,train,truck,boat,traffic light,fire hydrant,stop sign,parking meter,bench,bird,cat,dog,horse,sheep,cow,elephant,bear,zebra,giraffe,backpack,umbrella,handbag,tie,suitcase,frisbee,skis,snowboard,sports ball,kite,baseball bat,baseball glove,skateboard,surfboard,tennis racket,bottle,wine glass,cup,fork,knife,spoon,bowl,banana,apple,sandwich,orange,broccoli,carrot,hot dog,pizza,donut,cake,chair,couch,potted plant,bed,dining table,toilet,tv,laptop,mouse,remote,keyboard,cell phone,microwave,oven,toaster,sink,refrigerator,book,clock,vase,scissors,teddy bear,hair drier,toothbrush""".split(
     ","
 )
 ASSETS = Path(__file__).parent / "assets"
+
+def _detector_pixels(image):
+    pixels = image.astype(np.float32, copy=False) - np.array([103.53, 116.28, 123.675], np.float32)
+    return pixels / np.array([57.375, 57.12, 58.395], np.float32)
+
+
+def _tracker_pixels(image):
+    pixels = image.astype(np.float32) / 255.0
+    return (pixels - np.array([0.485, 0.456, 0.406], np.float32)) / np.array(
+        [0.229, 0.224, 0.225], np.float32
+    )
+
+
+# Decoded frames have only 256 possible pixel values per channel.
+_PIXELS = np.arange(256, dtype=np.float32)[:, None, None]
+_DETECTOR_LUT = _detector_pixels(_PIXELS)
+_TRACKER_LUT = _tracker_pixels(_PIXELS)
 
 
 def clip_box(box, width, height):
@@ -24,6 +42,12 @@ def clip_box(box, width, height):
 def center(box):
     x, y, w, h = box
     return [x + w / 2, y + h / 2]
+
+
+def context_side(w, h):
+    """Side of the square context around a w x h box, as padded by SiamRPN."""
+    pad = (w + h) * 0.5
+    return np.sqrt((w + pad) * (h + pad))
 
 
 def iou(a, b):
@@ -48,9 +72,8 @@ def shape_observations(bgr):
     if not reading:
         return []
     x, y, r, b = reading["bbox"]
-    box = clip_box(
-        (x / scale, y / scale, (r - x + 1) / scale, (b - y + 1) / scale), w, h
-    )
+    sx, sy = w / small.shape[1], h / small.shape[0]
+    box = clip_box((x * sx, y * sy, (r - x + 1) * sx, (b - y + 1) * sy), w, h)
     return [
         dict(label=reading["category"], box=box, score=float(reading["confidence"]))
     ]
@@ -75,10 +98,10 @@ class ObjectDetector:
         scale = min(416 / width, 416 / height)
         w, h = max(1, round(width * scale)), max(1, round(height * scale))
         ox, oy = (416 - w) // 2, (416 - h) // 2
-        image = np.zeros((416, 416, 3), np.float32)
+        byte_pixels = frame.dtype == np.uint8
+        image = np.zeros((416, 416, 3), np.uint8 if byte_pixels else np.float32)
         image[oy : oy + h, ox : ox + w] = cv2.resize(frame, (w, h))[:, :, ::-1]
-        image -= np.array([103.53, 116.28, 123.675], np.float32)
-        image /= np.array([57.375, 57.12, 58.395], np.float32)
+        image = cv2.LUT(image, _DETECTOR_LUT) if byte_pixels else _detector_pixels(image)
         self.net.setInput(cv2.dnn.blobFromImage(image))
         outputs = [
             arr.reshape(-1, arr.shape[-1])
@@ -133,6 +156,10 @@ class RegionTracker:
 
         self.roi = list(roi)
         self.box = state["box"] if state else None
+        # Checkpoints written before size smoothing store only the integer box.
+        self.size = state.get("size") if state else None
+        if self.size is None and self.box is not None:
+            self.size = [float(v) for v in self.box[2:]]
         self.template = state["template"] if state else None
         self.misses = state.get("misses", 0) if state else 0
         self.net = cv2.dnn.readNetFromONNX(
@@ -153,6 +180,7 @@ class RegionTracker:
     def state(self):
         return {
             "box": self.box,
+            "size": self.size,
             "template": self.template,
             "misses": self.misses,
             "appearance": base64.b64encode(self.appearance.tobytes()).decode("ascii")
@@ -164,9 +192,7 @@ class RegionTracker:
     def _blob(image):
         import cv2
 
-        pixels = image.astype(np.float32) / 255.0
-        pixels -= np.array([0.485, 0.456, 0.406], np.float32)
-        pixels /= np.array([0.229, 0.224, 0.225], np.float32)
+        pixels = cv2.LUT(image, _TRACKER_LUT) if image.dtype == np.uint8 else _tracker_pixels(image)
         return cv2.dnn.blobFromImage(pixels)
 
     @staticmethod
@@ -220,6 +246,7 @@ class RegionTracker:
             self.box = clip_box(self.roi, width, height)
             if min(self.box[2:]) < 8:
                 raise ValueError("目标框需要位于画面内，宽高至少 8 像素")
+            self.size = [float(v) for v in self.box[2:]]
             image, *_ = self._crop(frame, self.box, 2, 128)
             if image.std(axis=(0, 1)).max() < 2:
                 raise ValueError("请选中有可见纹理或边缘的物体")
@@ -246,16 +273,34 @@ class RegionTracker:
             response, sizes, offsets = self.net.forward(
                 ["output1", "output2", "output3"]
             )
-            weights = response.reshape(16, 16) * self.window
-            row, col = np.unravel_index(weights.argmax(), weights.shape)
+            response = response.reshape(16, 16)
+            widths, heights = sizes.reshape(2, 16, 16) * side
+            size_w, size_h = self.size
+            # SiamRPN-style penalty: a candidate that changes scale or aspect ratio
+            # needs a stronger response to win.
+            # Positive box widths/heights are expected from the sigmoid size head.
+            # Guard saturated zeroes when forming the ratios.
+            scale = np.maximum(context_side(widths, heights) / context_side(size_w, size_h), 1e-6)
+            stretch = (size_w / size_h) * np.maximum(heights, 1e-6) / np.maximum(widths, 1e-6)
+            distortion = np.maximum(stretch, 1 / stretch) * np.maximum(scale, 1 / scale) - 1
+            weights = response * self.window
+            log_support = np.full_like(weights, -np.inf)
+            np.log(weights, out=log_support, where=weights > 0)
+            shape_weight = 0.15
+            row, col = np.unravel_index((log_support - shape_weight * distortion).argmax(), weights.shape)
             score = float(weights[row, col])
             if score < 0.20:
                 self.misses += 1
                 return []
             dx, dy = offsets.reshape(2, 16, 16)[:, row, col]
-            bw, bh = sizes.reshape(2, 16, 16)[:, row, col] * side
             cx = x + (col + float(dx)) * side / 16
             cy = y + (row + float(dy)) * side / 16
+            # The regressed size jitters and drifts onto the background. Move the
+            # running size toward it in proportion to the support for this candidate.
+            penalty = cred_factor(shape_weight, distortion[row, col])
+            rate = 0.38 * penalty * float(response[row, col])
+            bw = cred_blend(size_w, float(widths[row, col]) * rate, 1 - rate)
+            bh = cred_blend(size_h, float(heights[row, col]) * rate, 1 - rate)
             box = clip_box((cx - bw / 2, cy - bh / 2, bw, bh), width, height)
             oldw, oldh = search[2:]
             # Under occlusion the regressor can expand onto the surrounding scene.
@@ -268,6 +313,7 @@ class RegionTracker:
                 self.misses += 1
                 return []
             self.box = box
+            self.size = [bw, bh]
             self.misses = 0
         return [
             dict(label="target", box=self.box.copy(), score=score, template_id="T00001")
