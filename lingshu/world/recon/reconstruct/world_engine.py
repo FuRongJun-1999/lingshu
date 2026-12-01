@@ -1,0 +1,151 @@
+# -*- coding: utf-8 -*-
+"""world_engine · 统一端到端 4D 世界模型重建与推理引擎（v0.49）
+
+将 v0.41–v0.48 的全部白箱内核串联为一体化有状态引擎：
+  图像序列 + 内参 K
+    → 特征轨迹 + 双向增量 SfM + Schur 补稀疏 BA (`sfm.py`)
+    → 3D 物理实体聚类 + 外观/邻接关系 (`entity_lift.py`)
+    → 多视角体素雕刻 (`dense_voxel.py`)
+    → 水密表面网格 (`surface_mesh.py`)
+    → 三态可见性占用图 (`visibility.py`)
+    → 可选米制尺度恢复 (`metric_scale.py`)
+    → 4D 时序融合与前向预测 (`temporal_world.py`)
+"""
+from __future__ import annotations
+
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple
+
+import numpy as np
+
+from .dense_voxel import carve_voxel_grid
+from .entity_lift import lift_entities_from_sfm, populate_worldstate_entities
+from .metric_scale import apply_metric_scale, scale_from_baseline
+from .sfm import reconstruct_sequence, sfm_to_worldstate
+from .surface_mesh import extract_surface_mesh
+from .temporal_world import TemporalWorldTracker
+from .visibility import compute_visibility_grid, score_next_best_view
+
+Array = np.ndarray
+
+
+class WorldReconEngineError(ValueError):
+    """引擎配置或输入非法。"""
+
+
+class WorldReconEngine:
+    """统一端到端 4D 世界模型重建与推理引擎。"""
+
+    def __init__(self, *, tracker_alpha: float = 0.65, tracker_beta: float = 0.35) -> None:
+        self.tracker = TemporalWorldTracker(alpha=tracker_alpha, beta=tracker_beta)
+        self.last_sfm: Optional[Dict[str, Any]] = None
+        self.last_voxels: Optional[Dict[str, Any]] = None
+        self.last_mesh: Optional[Dict[str, Any]] = None
+        self.last_visibility: Optional[Dict[str, Any]] = None
+        self.last_worldstate: Optional[Any] = None
+
+    def ingest_sequence(
+        self,
+        images: Sequence[Array],
+        K: Array,
+        *,
+        undistort_fn: Optional[Callable[[Array], Array]] = None,
+        image_size: Optional[Sequence[float]] = None,
+        baseline_prior: Optional[Tuple[str, str, float]] = None,
+        voxel_resolution: int = 20,
+        build_mesh: bool = True,
+        compute_visibility: bool = True,
+        tick: int = 0,
+        t: float = 0.0,
+        seed: int = 0,
+    ) -> Dict[str, Any]:
+        """摄入一段多视角图像序列，完成端到端重建、米制对齐与 4D 时序融合。"""
+        if len(images) < 3:
+            raise WorldReconEngineError("ingest_sequence: 至少需要 3 帧图像")
+        h, w = images[0].shape[:2]
+        img_sz = (float(w), float(h)) if image_size is None else (float(image_size[0]), float(image_size[1]))
+        K = np.asarray(K, dtype=np.float64)
+
+        sfm_res = reconstruct_sequence(
+            images, K, undistort_fn=undistort_fn, image_size=img_sz, seed=seed
+        )
+        if not sfm_res.get("ok"):
+            return {"ok": False, "stage": "sfm", "reason": sfm_res.get("reason")}
+        self.last_sfm = sfm_res
+
+        # 构造当前帧 WorldState（相机 + 聚类 3D 实体）
+        ws = sfm_to_worldstate(sfm_res, K, img_sz, tick=tick, images=images, lift_entities=False)
+        ws.t = float(t)
+        lifted = lift_entities_from_sfm(sfm_res, K, img_sz, images=images)
+        if lifted.get("n_entities", 0) > 0:
+            populate_worldstate_entities(ws, lifted, tick=tick)
+
+        # 可选：米制尺度恢复
+        scale_used = 1.0
+        if baseline_prior is not None:
+            cam_a, cam_b, dist_m = baseline_prior
+            scale_used = scale_from_baseline(ws, cam_a, cam_b, dist_m)
+            ws = apply_metric_scale(ws, scale_used)
+
+        # 稠密体素雕刻 + 表面网格 + 三态可见性
+        voxels = carve_voxel_grid(
+            images, K, sfm_res["poses"],
+            points_3d=sfm_res["points_3d"], resolution=int(voxel_resolution),
+            min_views=min(3, len(sfm_res["registered_views"])), max_color_std=30.0,
+        )
+        self.last_voxels = voxels
+
+        mesh = None
+        if build_mesh and voxels.get("ok") and voxels.get("n_occupied", 0) > 0:
+            mesh = extract_surface_mesh(voxels["occupied"], voxels["bounds"], smooth_iters=1)
+        self.last_mesh = mesh
+
+        vis = None
+        if compute_visibility and voxels.get("ok"):
+            vis = compute_visibility_grid(
+                voxels["occupied"], voxels["bounds"], K, sfm_res["poses"], img_sz
+            )
+        self.last_visibility = vis
+
+        # 4D 时序融合
+        ws_4d = self.tracker.update(ws)
+        self.last_worldstate = ws_4d
+
+        return {
+            "ok": True,
+            "worldstate": ws_4d,
+            "scale_used": scale_used,
+            "sfm": {
+                "registered_views": sfm_res["registered_views"],
+                "n_points": sfm_res["n_points"],
+                "median_err_px": sfm_res["median_err_px"],
+                "rms_err_px": sfm_res["rms_err_px"],
+            },
+            "n_entities": ws_4d.stats()["n_entities"],
+            "n_voxels_surface": int(voxels.get("n_surface", 0)),
+            "n_mesh_faces": int(mesh["n_faces"]) if mesh and mesh.get("ok") else 0,
+            "visibility": {
+                "free_frac": vis["free_frac"],
+                "unknown_frac": vis["unknown_frac"],
+            } if vis else None,
+        }
+
+    def predict_future(self, dt_sec: float) -> Any:
+        """基于 4D 追踪状态前向预测未来 dt_sec 秒的 WorldState。"""
+        return self.tracker.predict(dt_sec)
+
+    def recommend_next_view(
+        self,
+        candidate_poses: Sequence[Tuple[Array, Array]],
+        K: Array,
+        image_size: Sequence[float],
+    ) -> Dict[str, Any]:
+        """基于最新三态可见性栅格推荐最优探索视角（NBV）。"""
+        if self.last_visibility is None or self.last_voxels is None:
+            raise WorldReconEngineError("尚未构建三态可见性栅格，请先调用 ingest_sequence")
+        return score_next_best_view(
+            self.last_visibility["grid"],
+            self.last_voxels["bounds"],
+            K,
+            candidate_poses,
+            image_size,
+        )
