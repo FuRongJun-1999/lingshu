@@ -102,3 +102,42 @@ def test_jsonl_manifest_counts_every_entry_and_preserves_physical_lines(tmp_path
         (1, f"{manifest}:3"), (2, f"{manifest}:4"),
         (3, f"{manifest}:5"), (4, f"{manifest}:6"),
     ]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("depth", 1),
+        ("depth", [["kind", "gt"]]),
+        ("quality", 1),
+        ("quality", []),
+        ("detections", {}),
+        ("ts", 10 ** 400),
+    ],
+    ids=["depth-scalar", "depth-array", "quality-scalar", "quality-array",
+         "detections-object", "timestamp-overflow"],
+)
+def test_manifest_keeps_valid_frames_when_an_entry_has_invalid_fields(tmp_path, field, value):
+    first = _document("frame.png", b"frame")
+    invalid = {**first, "frame_id": 2, field: value}
+    last = {**first, "frame_id": 3}
+    manifest = tmp_path / "frames.json"
+    manifest.write_text(json.dumps([first, invalid, last]), encoding="utf-8")
+
+    result = observation.load_manifest(manifest)
+
+    assert [frame.frame_id for frame in result.frames] == [1, 3]
+    assert [entry.index for entry in result.rejected] == [1]
+    assert field in result.rejected[0].reason
+
+
+def test_manifest_normalizes_numeric_camera_dimensions_before_checking_bounds(tmp_path):
+    document = _document("frame.png", b"frame")
+    document["camera"]["intrinsics"]["image_size"] = ["64", "48"]
+    manifest = tmp_path / "frames.json"
+    manifest.write_text(json.dumps([document]), encoding="utf-8")
+
+    result = observation.load_manifest(manifest)
+
+    assert result.rejected == []
+    assert result.frames[0].camera["intrinsics"]["image_size"] == [64.0, 48.0]

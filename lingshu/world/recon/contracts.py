@@ -45,6 +45,8 @@ def _finite(value: Any, field: str) -> float:
         raise ContractError("%s: 布尔值不得当作数值" % field)
     try:
         v = float(value)
+    except OverflowError as exc:
+        raise ContractError(f"{field}: 超出浮点数范围") from exc
     except (TypeError, ValueError):
         raise ContractError("%s: 不是数值（%r）" % (field, value))
     if not math.isfinite(v):
@@ -146,7 +148,7 @@ def validate_camera(doc: Dict[str, Any]) -> Dict[str, Any]:
 
     size = intr.get("image_size")
     if size is not None:
-        _vec(size, 2, "intrinsics.image_size")
+        size = _vec(size, 2, "intrinsics.image_size")
         w, h = size
         if w <= 0 or h <= 0:
             raise ContractError("intrinsics.image_size: 宽高必须 > 0")
@@ -172,7 +174,7 @@ def validate_camera(doc: Dict[str, Any]) -> Dict[str, Any]:
         "pose_source": _enum(_require(doc, "pose_source"), POSE_SOURCES, "pose_source"),
     }
     if size is not None:
-        out["intrinsics"]["image_size"] = [float(size[0]), float(size[1])]
+        out["intrinsics"]["image_size"] = list(size)
     if dist_norm is not None:
         out["intrinsics"]["distortion"] = dist_norm
 
@@ -251,7 +253,7 @@ def validate_observation(doc: Dict[str, Any]) -> Dict[str, Any]:
         raise ContractError("view_id: 必须是非空字符串")
     frame_id = _int(_require(doc, "frame_id"), "frame_id", 0)
     tick = _int(_require(doc, "tick"), "tick", 0)
-    _finite(_require(doc, "ts"), "ts")
+    timestamp = _finite(_require(doc, "ts"), "ts")
 
     image = _require(doc, "image")
     _relpath(_require(image, "path", "image"), "image.path")
@@ -263,7 +265,7 @@ def validate_observation(doc: Dict[str, Any]) -> Dict[str, Any]:
 
     out = {
         "schema": SCHEMA_OBS, "view_id": view_id, "frame_id": frame_id,
-        "tick": tick, "ts": float(doc["ts"]),
+        "tick": tick, "ts": timestamp,
         "image": {"path": image["path"], "sha256": image["sha256"],
                   "width": w, "height": h},
         "camera": cam,
@@ -271,6 +273,8 @@ def validate_observation(doc: Dict[str, Any]) -> Dict[str, Any]:
 
     depth = doc.get("depth")
     if depth is not None:
+        if not isinstance(depth, dict):
+            raise ContractError("depth: 必须是对象")
         d = dict(depth)
         d["kind"] = _enum(_require(d, "kind", "depth"), ("gt", "estimated", "none"), "depth.kind")
         if d["kind"] == "estimated":
@@ -282,8 +286,10 @@ def validate_observation(doc: Dict[str, Any]) -> Dict[str, Any]:
             _sha(d["sha256"], "depth.sha256")
         out["depth"] = d
 
-    dets = doc.get("detections") or []
-    if not isinstance(dets, list):
+    dets = doc.get("detections")
+    if dets is None:
+        dets = []
+    elif not isinstance(dets, list):
         raise ContractError("detections: 必须是数组")
     checked = []
     for i, det in enumerate(dets):
@@ -297,6 +303,8 @@ def validate_observation(doc: Dict[str, Any]) -> Dict[str, Any]:
 
     quality = doc.get("quality")
     if quality is not None:
+        if not isinstance(quality, dict):
+            raise ContractError("quality: 必须是对象")
         q = dict(quality)
         if q.get("reason") is not None and not isinstance(q["reason"], str):
             raise ContractError("quality.reason: 必须是字符串或 null")
