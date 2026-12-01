@@ -1,0 +1,33 @@
+﻿模块,文件,非空行,用例数,用契约,引用schema,E级,依据,缺口,跨度
+aggregate,lingshu_recon/aggregate.py,102,9,0,,E1,层次合并（bbox 间隙 + 颜色）把部件合成物体；合成/干净图上有效,★ 真实照片实测**不改善物体级 IoU**；背景会吞掉物体顶部；判据不足,
+calibrate,lingshu_recon/calibrate.py,174,5,1,CAM,E1,Zhang 闭式标定，合成棋盘误差 0,真实棋盘未测；不含畸变（见 calibrate_distortion）,
+calibrate_distortion,lingshu_recon/calibrate_distortion.py,212,7,1,CAM,E1,径向 k1/k2 LM 联合优化，合成数据精确恢复,切向/鱼眼/卷帘未做；真实镜头未测,
+camera_io,lingshu_recon/camera_io.py,200,9,1,CAM,E1,Blender 元数据导入，与 scenes.project 逐像素一致（残差 0）,真实 .blend/EXIF 未接；仅合成矩阵往返,
+camera_spec,lingshu_recon/camera_spec.py,166,11,1,CAM,E2,真实相机规格 → 内参：crop 与业界标称 1.5/1.6/2.0/2.7 吻合（≤3%，差值是标称取整）,只覆盖针孔+径向；主点取中心是显式假设；真实照片 EXIF 未接（样本无 EXIF）,四种裁剪系数的实测偏差 ≤3%（1.5/1.6/2.0/2.7）
+contracts,lingshu_recon/contracts.py,387,12,0,CAM|ENT|OBS|VPR|WST,E1,P1–P5 schema 校验；拒绝 bool/NaN/绝对路径/非正交基,未接真实数据；无外部 schema 一致性对照,
+distort_render,lingshu_recon/distort_render.py,282,9,0,,E1,带 k1/k2 的合成多视角渲染（z-buffer + 程序化纹理），与 PinholeCamera 一致到 0.054 px；生成集过 dataset_audit（F 内点 0.948–0.974）；真值位姿下三视图重投影中位 0.89–0.91 px,合成 + 共用相机模型 ⇒ 只能 E1；纹理比真实材质更易匹配；未验证大视场边缘的畸变收益,
+eval_recon,lingshu_recon/eval_recon.py,219,7,0,,E1,P8 指标 + Sim(3) 对齐（Umeyama，n<3 时显式给 reason）,指标口径未与外部基准对照,
+evidence,lingshu_recon/evidence.py,87,8,0,,E1,weak/strong/stable 判据 + 阻断理由链（stable 需跨 tick）,未接真实时序；判据阈值待标定,
+features,lingshu_recon/features.py,451,43,0,,E2,真实照片上 Harris 角点 + **梯度方向直方图描述子（128 维，v0.35）** + 互最近邻/Lowe ratio 匹配 + 三视图联合匹配（视图1点集由构造一致）+ **零描述子守卫**；真实 6 对：一致对应 84.3→105.3（+24.9%）、留出集命中 0.694→0.829（打乱 0.03–0.05）,无旋转/尺度不变性；周期图案本质不可辨（已写进测试）；**匹配变好不改善三视图重投影**（84.89 px 未动）；真实图仅 4 张/6 对,9 配置 × 6 对：留出集命中 0.5280–0.8491、一致对应 47.0–105.3；HOG 相对 patch7 基线 +24.9%；三视图三元组 72–96、重投影 84.89 px 未改善
+gt_masks,lingshu_recon/gt_masks.py,85,11,0,,E1,从合成渲染图按**色度**提取解析 mask 真值（明暗面下色度不变）,只在颜色可分的合成场景有效；basic/depth 三物体同色会显式报错；真实照片无 mask 标注,
+observation,lingshu_recon/observation.py,197,7,1,OBS|VPR,E1,观测加载 + 坏帧门（JSONL 单行坏不影响整批）,无真实相机清单；未接真实帧,
+pipelines,lingshu_recon/pipelines.py,358,13,1,ENT,E1,A/B/B2/C 四条臂；传感器相机与重建相机显式分离,仍为合成场景；C 臂 1/5 场景退化失败,
+predict_horizon,lingshu_recon/predict_horizon.py,128,12,0,,E1,T_h 估计器（点命中率 + 漂移收缩 + 永不置零）,只在合成 hit_rate 序列上跑过,
+real_annotate,lingshu_recon/real_annotate.py,69,10,0,,E2,真实照片 + 最小人工标注（2 图/2 物体/10 部件）算 IoU 匹配的 recall/precision,标注是 AI 目视估计（±20 px）非专业标注；样本极小只能看量级,两图 × 三后端：物体级 0/1–1/1，部件级 0/6–5/6
+recon2d,lingshu_recon/recon2d.py,351,25,0,,E2,二维表征：RLE 形状编码（合成图逐位精确）+ 真实照片 10 张；bbox-only 对照,**真实照片未达 v2.1 门槛**：像素保真 0.193–0.327（中位 0.229）、PSNR 18.9–20.8dB（要求 0.95/25dB）⇒ 0/10 达标；逐位精确率仅 2.8%，『无损』只对分片常数图成立,10 张真实图：RLE 保真 0.193–0.327（1.69 倍）、PSNR 18.93–20.77dB；跨 color_th 10→60 保真 0.598→0.095
+associate,lingshu_recon/reconstruct/associate.py,278,9,1,ENT,E1,成对粗筛 + complete-linkage + ≥3 视角验证 + **环境判据**（各视角占比均≥0.20 判为环境）；2 视角标 ambiguous,2 视角下本质不适定；真实照片无位姿无法关联；部件粒度过细导致跨帧断链,
+bundle,lingshu_recon/reconstruct/bundle.py,376,11,0,,E2,三视图：共享参数捆绑平差 + 重投影三角化 + 基线尺度一维扫描；合成真值位姿下重投影 0.0000px、|t3| 扫到 0.2–1.5% 且对噪声不敏感,**真实三视图重投影 83.6–113.9px（1.4 倍跨度）**，远不能用于重建；v0.23 的 21.28px 已自纠为点选效应；Sampson 捆绑平差噪声下尺度跑飞未解决,9 组匹配参数：真实三视图 RMS 83.60–113.89 px（1.36 倍）；bootstrap 90% 区间 40.68–115.03 px（2.8 倍）
+geometry,lingshu_recon/reconstruct/geometry.py,365,6,0,,E1,8 点法/RANSAC/三角化/退化检测；真值位姿三角化误差 0,纹理缺失场景未测；退化检测阈值经验值,
+group_parts,lingshu_recon/reconstruct/group_parts.py,125,14,0,,E1,跨帧部件归组：按刚体运动一致性（相对位移 std）把部件轨迹并为物体轨迹,当前场景下轨迹已与物体 1:1，归组为空操作；同步同速的两个物体在运动判据下不可分辨,
+refine,lingshu_recon/reconstruct/refine.py,155,6,0,,E1,本质矩阵 LM 精化（5 维局部切空间参数化，无奇异；Sampson 代价最小二乘）；单对代价 5/5 档都降下来了,**逐对精化不能让三视图更一致**：真实 5 档只有 1 档闭合误差变好（0.21–1.14x），合成良解 0.032°→5.21°。闭合是联合性质，需全局捆绑平差,
+track,lingshu_recon/reconstruct/track.py,236,13,0,,E1,多帧轨迹 + 速度门 + 断链追溯；合成 ADE 0.055–0.127 m,真实时序未测；无遮挡后重识别,
+scale,lingshu_recon/scale.py,126,7,0,,E1,三类尺度源（基线/物体尺寸/相机高度）,真实场景需外部真值；未接 IMU,
+scenes,lingshu_recon/scenes.py,411,6,1,CAM,E1,5 类合成场景 + 多 tick 运动场景；解析真值独立于被测实现,合成数据不是真实世界；渲染需水平翻转对齐（已加回归测试）,
+segment_edges,lingshu_recon/segment_edges.py,175,0,0,,E1,边缘 + 膨胀 + 连通域；合成图可用,★ 真实照片实测**失败**（主体与背景始终同区，30 组参数全试过）：要求边缘闭合,
+segment_graph,lingshu_recon/segment_graph.py,152,8,0,,E2,Felzenszwalb 图分割：真实照片上主体点与背景点分开 2/2（跑车/机械），另两法为 1/2 与 0/2,分出来的是**部件**不是完整物体；k 无最优值；无标注算不出 recall/precision,两图 × 三分割法：主体/背景可分 2/2 对 1/2 对 0/2
+three_view,lingshu_recon/three_view.py,252,14,0,,E2,三视图旋转回路闭合 + **联合四重歧义消解** + **平移共面约束** + **三视图重投影**；合成真焦距处重投影 0.06px；真实旋转闭合 3.1–3.5°、平移共面 0.7% 但重投影 104–277px,真实数据上焦距不可辨识；位姿自洽但结构错（3.5° 旋转误差 ⇒ ~39px，需好 20 倍）；无第三方真值,5 个焦距档：旋转闭合 3.06–3.45°，重投影 104–277 px
+two_view,lingshu_recon/two_view.py,280,0,0,,E2,基础矩阵 RANSAC + 打乱**对照** + **退化判据** + **留出集验证**；真实图像 11/11 对留出集可泛化（命中 0.31–0.72 vs 打乱 0.01–0.06）；真实对**首次完成三角化**（22 点，重投影 RMS 7.55px）,焦距是**假设值**（自标定三公式均失败，本机 100 张真实图 0 张带焦距 EXIF）；尺度未知；无第三方真值；重投影 7.55px 远差于合成的 0.95px,11 对真实图像：留出集命中 0.308–0.723，打乱 0.006–0.058
+vprim_producer,lingshu_recon/vprim_producer.py,357,16,1,VPR,E1,确定性 2D 生产者，合成渲染图 recall 0.97 / precision 0.93,★ 真实照片实测**不可用**（颜色连续渐变，洪泛无边界；主体 30% 被误当背景）；需换分割方法,
+w2_entity,lingshu_recon/w2_entity.py,95,7,0,,E2,二维表征 = 直接存**实体与关系**（区域来自下游同一分割器；下游直接消费、不再分割）；4 张真实图三条路径对照,高召回是**结构性保证**（分区同源），不是独立验证；关系图只有 adjacent/contains 两种且非语义推断；真实照片上仍未接人工标注,"4 张真实图：下游召回 1.000（结构保证）；描述体积 6,551–62,700 字节，对比像素表征小 10 倍；对照纯色召回 0.067–0.143"
+w2_utility,lingshu_recon/w2_utility.py,161,11,0,,E2,二维表征的下游验收：结构保持（原图 vs 重构图分割）+ **用 W4 当裁判**（W2 往返后实体还剩多少），均带纯色对照；5 张真实图实测；另验**颜色量化**路径,**W2 是 W4 的瓶颈**：下游召回中位 0.333–0.429，纯色对照 0.04–0.14；**量化把像素保真提 93% 却只让下游召回 +7%**（跨度重叠）；结构召回中位约 0.40；图像 <150 px 时指标无判别力（已写成测试）,5 张真实图 × 3 个 color_th：结构召回中位 0.200–0.417、下游实体召回中位 0.333（0.133–0.857）；纯色对照 0.04–0.14；th 10→30 像素保真降 2.7 倍而结构召回只变 1.04 倍
+worldstate,lingshu_recon/worldstate.py,272,6,1,ENT|WST,E1,WorldState + 4 适配器（object3d/anchor/voxel/wmnode）往返,往返只在合成对象上验证,
