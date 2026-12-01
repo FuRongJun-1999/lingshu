@@ -26,6 +26,12 @@ def center(box):
     return [x + w / 2, y + h / 2]
 
 
+def context_side(w, h):
+    """Side of the square context around a w x h box, as padded by SiamRPN."""
+    pad = (w + h) * 0.5
+    return np.sqrt((w + pad) * (h + pad))
+
+
 def iou(a, b):
     x, y = max(a[0], b[0]), max(a[1], b[1])
     area = max(0, min(a[0] + a[2], b[0] + b[2]) - x) * max(
@@ -133,6 +139,10 @@ class RegionTracker:
 
         self.roi = list(roi)
         self.box = state["box"] if state else None
+        # Checkpoints written before size smoothing store only the integer box.
+        self.size = state.get("size") if state else None
+        if self.size is None and self.box is not None:
+            self.size = [float(v) for v in self.box[2:]]
         self.template = state["template"] if state else None
         self.misses = state.get("misses", 0) if state else 0
         self.net = cv2.dnn.readNetFromONNX(
@@ -153,6 +163,7 @@ class RegionTracker:
     def state(self):
         return {
             "box": self.box,
+            "size": self.size,
             "template": self.template,
             "misses": self.misses,
             "appearance": base64.b64encode(self.appearance.tobytes()).decode("ascii")
@@ -220,6 +231,7 @@ class RegionTracker:
             self.box = clip_box(self.roi, width, height)
             if min(self.box[2:]) < 8:
                 raise ValueError("目标框需要位于画面内，宽高至少 8 像素")
+            self.size = [float(v) for v in self.box[2:]]
             image, *_ = self._crop(frame, self.box, 2, 128)
             if image.std(axis=(0, 1)).max() < 2:
                 raise ValueError("请选中有可见纹理或边缘的物体")
@@ -246,16 +258,32 @@ class RegionTracker:
             response, sizes, offsets = self.net.forward(
                 ["output1", "output2", "output3"]
             )
-            weights = response.reshape(16, 16) * self.window
-            row, col = np.unravel_index(weights.argmax(), weights.shape)
-            score = float(weights[row, col])
+            response = response.reshape(16, 16)
+            widths, heights = sizes.reshape(2, 16, 16) * side
+            size_w, size_h = self.size
+            # SiamRPN-style penalty: a candidate that changes scale or aspect ratio
+            # needs a stronger response to win.
+            scale = context_side(widths, heights) / context_side(size_w, size_h)
+            stretch = (size_w / size_h) / (widths / np.maximum(heights, 1e-6))
+            penalty = np.exp(
+                -(np.maximum(stretch, 1 / stretch) * np.maximum(scale, 1 / scale) - 1)
+                * 0.15
+            )
+            row, col = np.unravel_index(
+                (response * penalty * self.window).argmax(), response.shape
+            )
+            score = float(response[row, col] * self.window[row, col])
             if score < 0.20:
                 self.misses += 1
                 return []
             dx, dy = offsets.reshape(2, 16, 16)[:, row, col]
-            bw, bh = sizes.reshape(2, 16, 16)[:, row, col] * side
             cx = x + (col + float(dx)) * side / 16
             cy = y + (row + float(dy)) * side / 16
+            # The regressed size jitters and drifts onto the background. Move the
+            # running size toward it in proportion to the support for this candidate.
+            rate = float(penalty[row, col] * response[row, col] * 0.38)
+            bw = size_w * (1 - rate) + float(widths[row, col]) * rate
+            bh = size_h * (1 - rate) + float(heights[row, col]) * rate
             box = clip_box((cx - bw / 2, cy - bh / 2, bw, bh), width, height)
             oldw, oldh = search[2:]
             # Under occlusion the regressor can expand onto the surrounding scene.
@@ -268,6 +296,7 @@ class RegionTracker:
                 self.misses += 1
                 return []
             self.box = box
+            self.size = [bw, bh]
             self.misses = 0
         return [
             dict(label="target", box=self.box.copy(), score=score, template_id="T00001")
