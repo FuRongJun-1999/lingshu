@@ -179,82 +179,105 @@ def reconstruct_sequence(
     )
     tracks: List[Dict[int, Array]] = ft["tracks"]
 
-    # 1. 提取 0-1-2 三视图共同轨迹做联合初始化
-    tri_idx = [tid for tid, tr in enumerate(tracks) if 0 in tr and 1 in tr and 2 in tr]
-    if len(tri_idx) < 8:
-        return {"ok": False, "reason": "前三帧共同轨迹不足（%d < 8）" % len(tri_idx), "tracks": ft}
-    p0 = np.asarray([tracks[tid][0] for tid in tri_idx], dtype=np.float64)
-    p1 = np.asarray([tracks[tid][1] for tid in tri_idx], dtype=np.float64)
-    p2 = np.asarray([tracks[tid][2] for tid in tri_idx], dtype=np.float64)
+    # 1. 自适应选择最佳连续三元组 (v0, v0+1, v0+2) 做联合初始化
+    win_cands: List[Tuple[int, int, List[int]]] = []
+    for i in range(n_views - 2):
+        tri_idx = [tid for tid, tr in enumerate(tracks)
+                   if i in tr and (i + 1) in tr and (i + 2) in tr]
+        if len(tri_idx) >= 8:
+            win_cands.append((len(tri_idx), i, tri_idx))
+    win_cands.sort(key=lambda item: item[0], reverse=True)
+    if not win_cands:
+        return {"ok": False, "reason": "任意连续三帧共同轨迹均不足 8", "tracks": ft}
+    # 若起点 (0, 1, 2) 共同点已很充足（>= 80），优先从端头起步以减少向左外推累积误差
+    for idx_w, (cnt_w, i_w, _tr_w) in enumerate(win_cands):
+        if i_w == 0 and cnt_w >= 80:
+            win_cands.insert(0, win_cands.pop(idx_w))
+            break
 
-    init3 = joint_init_three_view(p0, p1, p2, K, image_size=img_sz, seed=seed)
-    if not init3.get("ok"):
-        return {"ok": False, "reason": "三视图联合初始化失败：%s" % init3.get("reason"),
-                "init3": init3, "tracks": ft}
+    init3: Optional[Dict[str, Any]] = None
+    init_start = 0
+    last_init_reason = "三视图联合初始化失败"
+    for _cnt, i, tri_idx in win_cands:
+        p0 = np.asarray([tracks[tid][i] for tid in tri_idx], dtype=np.float64)
+        p1 = np.asarray([tracks[tid][i + 1] for tid in tri_idx], dtype=np.float64)
+        p2 = np.asarray([tracks[tid][i + 2] for tid in tri_idx], dtype=np.float64)
+        cand = joint_init_three_view(p0, p1, p2, K, image_size=img_sz, seed=seed)
+        if cand.get("ok"):
+            init3 = cand
+            init_start = i
+            break
+        last_init_reason = str(cand.get("reason", last_init_reason))
+
+    if init3 is None:
+        return {"ok": False, "reason": "三视图联合初始化失败：%s" % last_init_reason, "tracks": ft}
 
     poses: Dict[int, Tuple[Array, Array]] = {
-        0: (np.eye(3), np.zeros(3)),
-        1: (np.asarray(init3["R2"], float), np.asarray(init3["t2"], float)),
-        2: (np.asarray(init3["R3"], float), np.asarray(init3["t3"], float)),
+        init_start: (np.eye(3), np.zeros(3)),
+        init_start + 1: (np.asarray(init3["R2"], float), np.asarray(init3["t2"], float)),
+        init_start + 2: (np.asarray(init3["R3"], float), np.asarray(init3["t3"], float)),
     }
     cams: Dict[int, PinholeCamera] = {
         v: PinholeCamera(K=K, R=R, t=t, image_size=img_sz)
         for v, (R, t) in poses.items()
     }
 
-    # 2. 三角化前三帧覆盖到的所有轨迹
+    # 2. 三角化初始三帧覆盖到的所有轨迹
     landmarks: Dict[int, Array] = {}
     for tid, tr in enumerate(tracks):
         X = _triangulate_track(tr, cams, max_reproj_px=4.0)
         if X is not None:
             landmarks[tid] = X
 
-    # 3. 增量注册第 3 .. N-1 帧
+    # 3. 双向增量注册（向右 init_start+3..N-1，再向左 init_start-1..0）
     failed_views: Dict[int, str] = {}
-    for v in range(3, n_views):
+
+    def _register_view(v: int, step_dir: int) -> None:
         obs_tids = [tid for tid, X in landmarks.items() if v in tracks[tid]]
         if len(obs_tids) < 6:
             failed_views[v] = "可用 3D-2D 对应点不足（%d < 6）" % len(obs_tids)
-            continue
+            return
         Xw = np.asarray([landmarks[tid] for tid in obs_tids], dtype=np.float64)
         uv = np.asarray([tracks[tid][v] for tid in obs_tids], dtype=np.float64)
 
+        v1 = v - step_dir
+        v2 = v - 2 * step_dir
         R_cands: List[Array] = []
-        if (v - 1) in poses:
-            R_prev = poses[v - 1][0]
+        if v1 in poses:
+            R_prev = poses[v1][0]
             R_cands.append(R_prev)
-            if (v - 2) in poses:
-                dR = R_prev @ poses[v - 2][0].T
+            if v2 in poses:
+                dR = R_prev @ poses[v2][0].T
                 R_cands.append(dR @ R_prev)
+            if len(obs_tids) < 40:
+                pair_tids = [tid for tid, tr in enumerate(tracks) if v1 in tr and v in tr]
+                if len(pair_tids) >= 8:
+                    pa = np.asarray([tracks[tid][v1] for tid in pair_tids], float)
+                    pb = np.asarray([tracks[tid][v] for tid in pair_tids], float)
+                    rp = robust_pair(pa, pb, K, image_size=img_sz, iters=1000, rounds=1, seed=seed + v)
+                    if rp.get("ok"):
+                        R_cands.append(np.asarray(rp["R"], float) @ R_prev)
 
         pnp = pnp_ransac_with_rotations(Xw, uv, K, R_cands, iters=300, seed=seed + v)
-        if not pnp.get("ok") and (v - 1) in poses:
-            # 兜底：用相邻帧 (v-1, v) 估相对旋转再试 PnP
-            pair_tids = [tid for tid, tr in enumerate(tracks) if (v - 1) in tr and v in tr]
-            if len(pair_tids) >= 8:
-                pa = np.asarray([tracks[tid][v - 1] for tid in pair_tids], float)
-                pb = np.asarray([tracks[tid][v] for tid in pair_tids], float)
-                rp = robust_pair(pa, pb, K, image_size=img_sz, iters=1000, rounds=1, seed=seed + v)
-                if rp.get("ok"):
-                    R_cands.append(np.asarray(rp["R"], float) @ poses[v - 1][0])
-                    pnp = pnp_ransac_with_rotations(Xw, uv, K, R_cands, iters=300, seed=seed + v)
-
-        if not pnp.get("ok"):
-            failed_views[v] = str(pnp.get("reason", "PnP 失败"))
-            continue
+        if not pnp.get("ok") or int(pnp.get("n_inliers", 0)) < 12:
+            failed_views[v] = str(pnp.get("reason", "PnP 内点不足（< 12）"))
+            return
 
         Rv = np.asarray(pnp["R"], float)
         tv = np.asarray(pnp["t"], float)
         poses[v] = (Rv, tv)
         cams[v] = PinholeCamera(K=K, R=Rv, t=tv, image_size=img_sz)
-
-        # 增量三角化新共视轨迹
         for tid, tr in enumerate(tracks):
             if tid in landmarks or v not in tr:
                 continue
             X = _triangulate_track(tr, cams, max_reproj_px=3.5)
             if X is not None:
                 landmarks[tid] = X
+
+    for v in range(init_start + 3, n_views):
+        _register_view(v, +1)
+    for v in range(init_start - 1, -1, -1):
+        _register_view(v, -1)
 
     reg_views = sorted(poses.keys())
     if len(reg_views) < 3 or len(landmarks) < 8:
@@ -346,10 +369,13 @@ def sfm_to_worldstate(
     *,
     tick: int = 0,
     max_landmarks: int = 200,
+    images: Optional[Sequence[Array]] = None,
+    lift_entities: bool = False,
 ) -> Any:
     """将 SfM 重建结果写入 WorldState（P5 契约适配器）。"""
     from .. import contracts as C
     from ..worldstate import WorldState
+    from .entity_lift import lift_entities_from_sfm, populate_worldstate_entities
 
     if not sfm_res.get("ok"):
         raise SfMError("sfm_to_worldstate: SfM 未成功（%s）" % sfm_res.get("reason"))
@@ -376,6 +402,11 @@ def sfm_to_worldstate(
                 "coordinate_frame": "ref_camera",
             },
         )
+    if lift_entities:
+        lifted = lift_entities_from_sfm(sfm_res, K, image_size, images=images)
+        if lifted.get("n_entities", 0) > 0:
+            populate_worldstate_entities(ws, lifted, tick=tick)
+            return ws
     pts = np.asarray(sfm_res["points_3d"], float)
     step = max(1, len(pts) // max(1, int(max_landmarks)))
     for i, p in enumerate(pts[::step]):

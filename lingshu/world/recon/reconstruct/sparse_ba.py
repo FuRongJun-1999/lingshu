@@ -44,13 +44,23 @@ def _skew_batch(v: Array) -> Array:
     return S
 
 
+def _project_so3(R: Array) -> Array:
+    """将近似旋转矩阵正交投影回 SO(3)，消除连乘累积浮点漂移。"""
+    U, _s, Vt = np.linalg.svd(R)
+    Q = U @ Vt
+    if float(np.linalg.det(Q)) < 0.0:
+        U[:, -1] *= -1.0
+        Q = U @ Vt
+    return Q
+
+
 def _normalize_gauge(Rs: List[Array], ts: List[Array], Xs: Array,
                      ref: int = 0, scale_ref: int = 1
                      ) -> Tuple[List[Array], List[Array], Array]:
     """将第 ref 台相机刚体固定在 (I, 0)，并令 |t_{scale_ref}| = 1。"""
     R0 = Rs[ref]
     t0 = ts[ref]
-    Rs_n = [R @ R0.T for R in Rs]
+    Rs_n = [_project_so3(R @ R0.T) for R in Rs]
     ts_n = [t - Rn @ t0 for t, Rn in zip(ts, Rs_n)]
     Xs_n = (R0 @ Xs.T + t0[:, None]).T
     s = float(np.linalg.norm(ts_n[scale_ref]))
