@@ -156,7 +156,7 @@
 | `lingshu/world/spacetime_consistency.py` | `world` | `main_chain`（核心主入口可达） | core.py | 2（`lingshu/core/core.py`, `lingshu/world/world_learner.py`） | 2 |
 | `lingshu/world/stable_lease.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |
 | `lingshu/world/svg_backend.py` | `world` | `main_chain`（核心主入口可达） | core.py, WorldModel | 3（`lingshu/world/mesh_svg.py`, `lingshu/world/silhouette3d.py`, `lingshu/world/world3d.py`） | 0 |
-| `lingshu/world/time_core.py` | `world` | `main_chain`（核心主入口可达） | core.py | 3（`lingshu/world/gap_dual.py`, `lingshu/world/recon/predict_horizon.py`, `lingshu/world/seven_layer_loop.py`） | 0 |
+| `lingshu/world/time_core.py` | `world` | `main_chain`（核心主入口可达） | core.py | 5（`lingshu/world/gap_dual.py`, `lingshu/world/recon/predict_horizon.py`, `lingshu/world/seven_layer_loop.py`, `lingshu/world_video/engine.py` 等 5 处） | 0 |
 | `lingshu/world/voxel_world.py` | `world` | `main_chain`（核心主入口可达） | core.py, WorldModel | 2（`lingshu/core/core.py`, `lingshu/world/scene_simulator.py`） | 1 |
 | `lingshu/world/vprim.py` | `world` | `main_chain`（核心主入口可达） | core.py, WorldModel | 3（`lingshu/core/core.py`, `lingshu/world/recon/pipelines.py`, `lingshu/world/world3d.py`） | 0 |
 | `lingshu/world/wm_simloop.py` | `world` | `main_chain`（核心主入口可达） | core.py | 1（`lingshu/core/core.py`） | 3 |
@@ -166,9 +166,9 @@
 | `lingshu/world/world_process.py` | `world` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world/__init__.py`, `lingshu/world/process_ops.py`） | 0 |
 | `lingshu/world_video/__main__.py` | `world_video` | `standalone_leaf`（独立原型叶模块） | — | 0 | 2 |
 | `lingshu/world_video/demo.py` | `world_video` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |
-| `lingshu/world_video/engine.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world_video/session.py`） | 2 |
+| `lingshu/world_video/engine.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world_video/session.py`） | 3 |
 | `lingshu/world_video/gui.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world_video/__main__.py`） | 2 |
-| `lingshu/world_video/perception.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 3（`lingshu/world_video/engine.py`, `lingshu/world_video/gui.py`, `lingshu/world_video/session.py`） | 1 |
+| `lingshu/world_video/perception.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 3（`lingshu/world_video/engine.py`, `lingshu/world_video/gui.py`, `lingshu/world_video/session.py`） | 2 |
 | `lingshu/world_video/session.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world_video/__main__.py`, `lingshu/world_video/gui.py`） | 2 |
 
 ## 四、包初始化模块（9 个 `__init__.py`）
