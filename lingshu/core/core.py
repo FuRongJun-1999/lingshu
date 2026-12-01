@@ -43,6 +43,7 @@ from contextlib import contextmanager
 from typing import Optional, List, Dict, Any, Tuple, Set
 from dataclasses import dataclass, field, asdict, fields as _dc_fields
 from enum import Enum
+from fractions import Fraction
 
 # 统一时间核（钉死批条款3：衰减核形状唯一，实现收口 aeis/time_core.py）
 try:
@@ -1310,18 +1311,27 @@ class SelfModel:
             None if p_trust is None else _require_finite("p_trust", p_trust))
         validated_p_gap = (
             None if p_gap is None else _require_finite("p_gap", p_gap))
+        if isinstance(round_no, bool) or not isinstance(round_no, int):
+            raise ValueError("round_no 必须是整数")
+        try:
+            # The JSON encoder uses the built-in decimal representation.
+            int.__repr__(round_no)
+        except ValueError as exc:
+            raise ValueError("round_no 超出 JSON 整数的编码范围") from exc
+        entry = {"round": round_no, "t_total": t_total, "at": time.time()}
+        history = (self.trust_history + [entry])[-self.TRUST_HISTORY_MAX:]
+        weight = self._compute_e_weight(history)
+
         self.trust_state["t_total"] = t_total
         if validated_p_trust is not None:
             self.trust_state["p_trust"] = validated_p_trust
         if validated_p_gap is not None:
             self.trust_state["p_gap"] = validated_p_gap
-        self.trust_history.append({"round": round_no, "t_total": t_total, "at": time.time()})
-        if len(self.trust_history) > self.TRUST_HISTORY_MAX:
-            self.trust_history = self.trust_history[-self.TRUST_HISTORY_MAX:]
-        self.trust_state["e_weight"] = self._compute_e_weight()
+        self.trust_history = history
+        self.trust_state["e_weight"] = weight
         self._persist()  # #33：信任状态/历史落库（与 trust_state 同取，见恢复范围口径）
 
-    def _compute_e_weight(self) -> float:
+    def _compute_e_weight(self, history: List[Dict]) -> float:
         """e_weight_n = (T_n - 2·T_{n-1} + T_{n-2}) / Δround²；指数平滑 α=0.3；钳制 [-1,1]
 
         读数边界（#119④ · 设计者裁决 C-12 · 2026-10-09）：信任面无时间动力学
@@ -1329,13 +1339,24 @@ class SelfModel:
         ——属设计者认可的有意现状，非机制失效；三处偏离声明详见
         `lingshu/world/channel_credibility.py` 模块头。
         """
-        h = self.trust_history
-        if len(h) < 3:
+        if len(history) < 3:
             return 0.0
-        t0, t1, t2 = h[-3], h[-2], h[-1]
-        d_round = max(1, t2["round"] - t1["round"])
-        d2 = (t2["t_total"] - 2.0 * t1["t_total"] + t0["t_total"]) / (d_round ** 2)
+        t0, t1, t2 = history[-3:]
         prev = self.trust_state.get("e_weight", 0.0)
+        last_round = t1.get("round")
+        if (not isinstance(last_round, (int, float))
+                or (isinstance(last_round, float) and not math.isfinite(last_round))):
+            # Old snapshots can contain missing or invalid round numbers.
+            return prev
+        delta = t2["t_total"] - 2.0 * t1["t_total"] + t0["t_total"]
+        try:
+            gap = max(1, t2["round"] - last_round)
+            d2 = delta / gap ** 2
+        except OverflowError:
+            # Convert the result after division so a large squared gap can
+            # still produce a representable (possibly subnormal) rate.
+            exact_gap = max(1, Fraction(t2["round"]) - Fraction(last_round))
+            d2 = float(Fraction(delta) / exact_gap ** 2)
         smoothed = 0.3 * d2 + 0.7 * prev
         return max(-1.0, min(1.0, smoothed))
 
