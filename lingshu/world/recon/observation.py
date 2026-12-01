@@ -17,7 +17,7 @@ import hashlib
 import json
 import os
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from ..._local_file import LocalFileError, open_regular_file
 from . import contracts as C
@@ -92,16 +92,15 @@ class ObservationSet:
         `verify_hash=True` 时按 `image.path`（相对 `base_dir`）实读文件算 sha256，
         不一致即拒。默认关闭（合成/离线场景无真文件）。
         """
-        idx = len(self._frames) + len(self._rejected)
         try:
             v = C.validate_observation(doc)
         except C.ContractError as exc:
-            self._rejected.append(Rejected(idx, source, str(exc)))
+            self._reject(source, str(exc))
             return None
         if verify_hash:
             err = self._check_hash(v, base_dir)
             if err:
-                self._rejected.append(Rejected(idx, source, err))
+                self._reject(source, err)
                 return None
         fr = Frame(view_id=v["view_id"], frame_id=v["frame_id"], tick=v["tick"],
                    ts=v["ts"], image=v["image"], camera=v["camera"],
@@ -109,6 +108,10 @@ class ObservationSet:
                    quality=v.get("quality"))
         self._frames.append(fr)
         return fr
+
+    def _reject(self, source: str, reason: str) -> None:
+        index = len(self._frames) + len(self._rejected)
+        self._rejected.append(Rejected(index, source, reason))
 
     @staticmethod
     def _check_hash(doc: Dict[str, Any], base_dir: Optional[str]) -> Optional[str]:
@@ -168,52 +171,48 @@ def load_manifest(path: str, *, verify_hash: bool = False,
       · JSONL：每行一个 observation/1 对象
       · JSON：顶层是数组，或 {"frames": [...]}
 
-    单行损坏不影响其余行（记入 rejected，继续加载）。
+    单行损坏不影响其余行。rejected 按输入顺序排列，index 从 0 开始并跳过 JSONL 空行。
     """
     obs = ObservationSet()
     base = base_dir or os.path.dirname(os.path.abspath(path))
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    docs: List[Tuple[str, Any]] = []
 
-    # 判定顺序（重要）：**先尝试整体 JSON 解析，失败才按 JSONL 逐行**。
-    # 若先看首字符，JSONL 的第一行也是 "{"，会被误判成"单个 JSON 对象"，
-    # 整份清单随之解析失败（实测：两行合法 JSONL ⇒ 0 帧被接受）。
-    parsed = None
+    def add_entry(source: str, doc: Any) -> None:
+        if isinstance(doc, dict):
+            obs.add(doc, source=source, verify_hash=verify_hash, base_dir=base)
+        else:
+            obs._reject(source, "观测必须是对象")
+
+    # Try whole-document JSON first. JSONL parsing handles each nonblank
+    # line immediately so rejections keep both input order and line numbers.
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError:
-        parsed = None
-
-    if parsed is not None:
-        if isinstance(parsed, list):
-            docs = [("%s[%d]" % (path, i), d) for i, d in enumerate(parsed)]
-        elif isinstance(parsed, dict) and isinstance(parsed.get("frames"), list):
-            docs = [("%s.frames[%d]" % (path, i), d)
-                    for i, d in enumerate(parsed["frames"])]
-        else:
-            docs = [(path, parsed)]
-    else:
-        # JSONL：逐行解析，单行坏不影响其余行
-        lineno_seen = 0
-        for lineno, line in enumerate(text.splitlines(), 1):
+        for lineno, line in enumerate(text.split("\n"), 1):
             if not line.strip():
                 continue
-            lineno_seen += 1
+            source = f"{path}:{lineno}"
             try:
-                docs.append(("%s:%d" % (path, lineno), json.loads(line)))
+                doc = json.loads(line)
             except json.JSONDecodeError as exc:
-                obs._rejected.append(
-                    Rejected(len(docs), "%s:%d" % (path, lineno),
-                             "行不是合法 JSON：%s" % exc))
-        if lineno_seen == 0:
-            obs._rejected.append(Rejected(0, path, "清单为空"))
+                obs._reject(source, f"行不是合法 JSON：{exc}")
+            else:
+                add_entry(source, doc)
+        if not (obs._frames or obs._rejected):
+            obs._reject(str(path), "清单为空")
+        return obs
 
-    for src, doc in docs:
-        if not isinstance(doc, dict):
-            obs._rejected.append(Rejected(len(docs), src, "观测必须是对象"))
-            continue
-        obs.add(doc, source=src, verify_hash=verify_hash, base_dir=base)
+    if isinstance(parsed, dict) and isinstance(parsed.get("frames"), list):
+        entries, prefix = parsed["frames"], f"{path}.frames"
+    elif isinstance(parsed, list):
+        entries, prefix = parsed, str(path)
+    else:
+        add_entry(str(path), parsed)
+        return obs
+
+    for index, doc in enumerate(entries):
+        add_entry(f"{prefix}[{index}]", doc)
     return obs
 
 

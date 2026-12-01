@@ -1,3 +1,4 @@
+import json
 import hashlib
 import subprocess
 import sys
@@ -66,3 +67,38 @@ def test_manifest_rejects_linked_resource_directory(tmp_path):
     assert frames.add(_document("linked/frame.png", b"image bytes"),
                       verify_hash=True, base_dir=tmp_path) is None
     assert "image.path" in frames.rejected[-1].reason
+
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_json_manifest_reports_rejected_entries_in_source_order(tmp_path, wrapped):
+    frames = [[], _document("frame.png", b"frame"), {}, None]
+    manifest = tmp_path / "frames.json"
+    manifest.write_text(json.dumps({"frames": frames} if wrapped else frames), encoding="utf-8")
+
+    result = observation.load_manifest(manifest)
+
+    assert [frame.frame_id for frame in result.frames] == [1]
+    assert [entry.index for entry in result.rejected] == [0, 2, 3]
+    prefix = f"{manifest}.frames" if wrapped else str(manifest)
+    assert [entry.source for entry in result.rejected] == [
+        f"{prefix}[0]", f"{prefix}[2]", f"{prefix}[3]",
+    ]
+
+
+def test_jsonl_manifest_counts_every_entry_and_preserves_physical_lines(tmp_path):
+    document = _document("frame.png", b"frame")
+    last_document = {**document, "frame_id": 2}
+    manifest = tmp_path / "frames.jsonl"
+    manifest.write_text(
+        "\n".join([json.dumps(document), "", "[]", "{", "{}", "[", json.dumps(last_document)]),
+        encoding="utf-8",
+    )
+
+    result = observation.load_manifest(manifest)
+
+    assert [frame.frame_id for frame in result.frames] == [1, 2]
+    assert [(entry.index, entry.source) for entry in result.rejected] == [
+        (1, f"{manifest}:3"), (2, f"{manifest}:4"),
+        (3, f"{manifest}:5"), (4, f"{manifest}:6"),
+    ]
