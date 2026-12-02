@@ -5,10 +5,10 @@
 
 ## 一、盘点口径与白箱定义
 
-- **扫描范围**：`lingshu/` 下全部 `.py` 文件（共 **142** 个文件：**133** 个非 `__init__` 模块 + **9** 个 `__init__.py`）。
+- **扫描范围**：`lingshu/` 下全部 `.py` 文件（共 **155** 个文件：**146** 个非 `__init__` 模块 + **9** 个 `__init__.py`）。
 - **导入边识别**：AST 扫描 `import ...`、`from ... import ...`（含相对/绝对/子包解析）及 `importlib.import_module("lingshu....")` / `__import__("lingshu....")`（含 `core.py` 方法体内的惰性导入）。
 - **主入口根节点**：`lingshu/core/core.py`（`SpacetimeMemoryEngine`）、`lingshu/world/world_model.py`（`UnifiedWorldModel`）、`lingshu/world/scene_model.py`（`WorldModel`）。
-- **三分类定义**（对全部 **133** 个非 `__init__` 模块互斥完备划分）：
+- **三分类定义**（对全部 **146** 个非 `__init__` 模块互斥完备划分）：
   1. `main_chain`（**核心主入口可达**）：从主入口根节点沿 `lingshu/` 内有向 import 边可达；
   2. `subgraph_only`（**包内子图互调**）：未从主入口直接可达，但在 `lingshu/` 内入度 > 0（含通过包 `__init__.py` 如 `lingshu/world/__init__.py::register_world_process` 等静态解析包内边 接入者）；
   3. `standalone_leaf`（**独立原型叶模块**）：`lingshu/` 包内入度 == 0（包内无任何模块导入它，仅被 `tests/`、`bench/`、`tools/` 或直接 CLI 消费）。
@@ -17,10 +17,10 @@
 
 | 分类 | 模块数 | 占比 | 说明 |
 |---|---:|---:|---|
-| `main_chain`（核心主入口可达） | 42 | 31.6% | 由 `core.py`（含惰性边界）或 `WorldModel` / `UnifiedWorldModel` 静态/惰性可达 |
-| `subgraph_only`（包内子图互调） | 39 | 29.3% | 仅在子包/扩展内部或经 `__init__.py`（含依赖倒置注册接口）互调 |
-| `standalone_leaf`（独立原型叶模块） | 52 | 39.1% | 包内入度为 0，仅被测试 / 基准 / CLI 独立调用 |
-| **非 `__init__` 合计** | **133** | **100.0%** | 与 `docs/architecture.md` 计数同口径 |
+| `main_chain`（核心主入口可达） | 42 | 28.8% | 由 `core.py`（含惰性边界）或 `WorldModel` / `UnifiedWorldModel` 静态/惰性可达 |
+| `subgraph_only`（包内子图互调） | 54 | 37.0% | 仅在子包/扩展内部或经 `__init__.py`（含依赖倒置注册接口）互调 |
+| `standalone_leaf`（独立原型叶模块） | 50 | 34.2% | 包内入度为 0，仅被测试 / 基准 / CLI 独立调用 |
+| **非 `__init__` 合计** | **146** | **100.0%** | 与 `docs/architecture.md` 计数同口径 |
 
 ### 按层分布
 
@@ -28,13 +28,13 @@
 |---|---:|---:|---:|---:|
 | `root` | 2 | 2 | 0 | 0 |
 | `core` | 15 | 8 | 3 | 4 |
-| `world` | 82 | 30 | 19 | 33 |
+| `world` | 95 | 30 | 34 | 31 |
 | `nn` | 15 | 0 | 6 | 9 |
 | `gen` | 7 | 0 | 5 | 2 |
 | `vision` | 5 | 2 | 1 | 2 |
 | `world_video` | 7 | 0 | 5 | 2 |
 
-## 三、全量模块逐件台账（133 个非 `__init__` 模块）
+## 三、全量模块逐件台账（146 个非 `__init__` 模块）
 
 | 模块路径 | 层 | 状态 | 主入口可达径 | 包内入度 / 导入方 | 包内出度 |
 |---|---|---|---|---:|---:|
@@ -112,36 +112,49 @@
 | `lingshu/world/recon/calibrate_distortion.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 2 |
 | `lingshu/world/recon/camera_io.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 3 |
 | `lingshu/world/recon/camera_spec.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 1 |
-| `lingshu/world/recon/contracts.py` | `world` | `subgraph_only`（包内子图互调） | — | 10（`lingshu/world/recon/calibrate.py`, `lingshu/world/recon/calibrate_distortion.py`, `lingshu/world/recon/camera_io.py`, `lingshu/world/recon/camera_spec.py` 等 10 处） | 0 |
+| `lingshu/world/recon/contracts.py` | `world` | `subgraph_only`（包内子图互调） | — | 11（`lingshu/world/recon/calibrate.py`, `lingshu/world/recon/calibrate_distortion.py`, `lingshu/world/recon/camera_io.py`, `lingshu/world/recon/camera_spec.py` 等 11 处） | 0 |
 | `lingshu/world/recon/distort_render.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 1 |
 | `lingshu/world/recon/eval_recon.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 1 |
 | `lingshu/world/recon/evidence.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |
-| `lingshu/world/recon/features.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |
+| `lingshu/world/recon/features.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/recon/reconstruct/sfm.py`） | 0 |
 | `lingshu/world/recon/gt_masks.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 1 |
 | `lingshu/world/recon/observation.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 2 |
 | `lingshu/world/recon/pipelines.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 6 |
 | `lingshu/world/recon/predict_horizon.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 1 |
 | `lingshu/world/recon/real_annotate.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/recon/w2_utility.py`） | 0 |
 | `lingshu/world/recon/recon2d.py` | `world` | `subgraph_only`（包内子图互调） | — | 3（`lingshu/world/recon/vprim_producer.py`, `lingshu/world/recon/w2_entity.py`, `lingshu/world/recon/w2_utility.py`） | 0 |
+| `lingshu/world/recon/reconstruct/active_mapping.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 1 |
 | `lingshu/world/recon/reconstruct/associate.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/recon/reconstruct/track.py`） | 2 |
-| `lingshu/world/recon/reconstruct/bundle.py` | `world` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world/recon/reconstruct/pose_select.py`, `lingshu/world/recon/reconstruct/robust_pose.py`） | 2 |
-| `lingshu/world/recon/reconstruct/geometry.py` | `world` | `subgraph_only`（包内子图互调） | — | 8（`lingshu/world/recon/camera_io.py`, `lingshu/world/recon/pipelines.py`, `lingshu/world/recon/reconstruct/__init__.py`, `lingshu/world/recon/reconstruct/associate.py` 等 8 处） | 0 |
+| `lingshu/world/recon/reconstruct/bundle.py` | `world` | `subgraph_only`（包内子图互调） | — | 5（`lingshu/world/recon/reconstruct/pose_select.py`, `lingshu/world/recon/reconstruct/robust_pose.py`, `lingshu/world/recon/reconstruct/self_calib.py`, `lingshu/world/recon/reconstruct/sfm.py` 等 5 处） | 2 |
+| `lingshu/world/recon/reconstruct/dense_voxel.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/recon/reconstruct/world_engine.py`） | 0 |
+| `lingshu/world/recon/reconstruct/entity_lift.py` | `world` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world/recon/reconstruct/sfm.py`, `lingshu/world/recon/reconstruct/world_engine.py`） | 1 |
+| `lingshu/world/recon/reconstruct/geometry.py` | `world` | `subgraph_only`（包内子图互调） | — | 12（`lingshu/world/recon/camera_io.py`, `lingshu/world/recon/pipelines.py`, `lingshu/world/recon/reconstruct/__init__.py`, `lingshu/world/recon/reconstruct/associate.py` 等 12 处） | 0 |
 | `lingshu/world/recon/reconstruct/group_parts.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |
-| `lingshu/world/recon/reconstruct/joint_ba.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |
+| `lingshu/world/recon/reconstruct/joint_ba.py` | `world` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world/recon/reconstruct/sparse_ba.py`, `lingshu/world/recon/reconstruct/three_view_init.py`） | 0 |
+| `lingshu/world/recon/reconstruct/metric_scale.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/recon/reconstruct/world_engine.py`） | 1 |
 | `lingshu/world/recon/reconstruct/pose_select.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/recon/reconstruct/robust_pose.py`） | 2 |
 | `lingshu/world/recon/reconstruct/refine.py` | `world` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world/recon/reconstruct/bundle.py`, `lingshu/world/recon/reconstruct/robust_pose.py`） | 0 |
-| `lingshu/world/recon/reconstruct/robust_pose.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 4 |
+| `lingshu/world/recon/reconstruct/robust_pose.py` | `world` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world/recon/reconstruct/sfm.py`, `lingshu/world/recon/reconstruct/three_view_init.py`） | 4 |
+| `lingshu/world/recon/reconstruct/self_calib.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/recon/reconstruct/world_engine.py`） | 6 |
+| `lingshu/world/recon/reconstruct/sfm.py` | `world` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world/recon/reconstruct/self_calib.py`, `lingshu/world/recon/reconstruct/world_engine.py`） | 9 |
+| `lingshu/world/recon/reconstruct/sparse_ba.py` | `world` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world/recon/reconstruct/self_calib.py`, `lingshu/world/recon/reconstruct/sfm.py`） | 1 |
+| `lingshu/world/recon/reconstruct/surface_mesh.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/recon/reconstruct/world_engine.py`） | 0 |
+| `lingshu/world/recon/reconstruct/temporal_world.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/recon/reconstruct/world_engine.py`） | 2 |
+| `lingshu/world/recon/reconstruct/three_view_init.py` | `world` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world/recon/reconstruct/self_calib.py`, `lingshu/world/recon/reconstruct/sfm.py`） | 4 |
 | `lingshu/world/recon/reconstruct/track.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 1 |
+| `lingshu/world/recon/reconstruct/visibility.py` | `world` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world/recon/reconstruct/world_engine.py`, `lingshu/world/recon/reconstruct/world_planner.py`） | 0 |
+| `lingshu/world/recon/reconstruct/world_engine.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/recon/reconstruct/active_mapping.py`） | 8 |
+| `lingshu/world/recon/reconstruct/world_planner.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 1 |
 | `lingshu/world/recon/scale.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |
 | `lingshu/world/recon/scenes.py` | `world` | `subgraph_only`（包内子图互调） | — | 5（`lingshu/world/recon/camera_io.py`, `lingshu/world/recon/distort_render.py`, `lingshu/world/recon/eval_recon.py`, `lingshu/world/recon/gt_masks.py` 等 5 处） | 2 |
 | `lingshu/world/recon/segment_edges.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |
 | `lingshu/world/recon/segment_graph.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/recon/vprim_producer.py`） | 0 |
-| `lingshu/world/recon/three_view.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 1 |
+| `lingshu/world/recon/three_view.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/recon/reconstruct/self_calib.py`） | 1 |
 | `lingshu/world/recon/two_view.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 1 |
 | `lingshu/world/recon/vprim_producer.py` | `world` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world/recon/w2_entity.py`, `lingshu/world/recon/w2_utility.py`） | 3 |
 | `lingshu/world/recon/w2_entity.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 2 |
 | `lingshu/world/recon/w2_utility.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 3 |
-| `lingshu/world/recon/worldstate.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/recon/pipelines.py`） | 3 |
+| `lingshu/world/recon/worldstate.py` | `world` | `subgraph_only`（包内子图互调） | — | 4（`lingshu/world/recon/pipelines.py`, `lingshu/world/recon/reconstruct/metric_scale.py`, `lingshu/world/recon/reconstruct/sfm.py`, `lingshu/world/recon/reconstruct/temporal_world.py`） | 3 |
 | `lingshu/world/response_probe.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 2 |
 | `lingshu/world/scenario.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/scenario_cli.py`） | 1 |
 | `lingshu/world/scenario_cli.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 2 |
@@ -156,7 +169,7 @@
 | `lingshu/world/spacetime_consistency.py` | `world` | `main_chain`（核心主入口可达） | core.py | 2（`lingshu/core/core.py`, `lingshu/world/world_learner.py`） | 2 |
 | `lingshu/world/stable_lease.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |
 | `lingshu/world/svg_backend.py` | `world` | `main_chain`（核心主入口可达） | core.py, WorldModel | 3（`lingshu/world/mesh_svg.py`, `lingshu/world/silhouette3d.py`, `lingshu/world/world3d.py`） | 0 |
-| `lingshu/world/time_core.py` | `world` | `main_chain`（核心主入口可达） | core.py | 5（`lingshu/world/gap_dual.py`, `lingshu/world/recon/predict_horizon.py`, `lingshu/world/seven_layer_loop.py`, `lingshu/world_video/engine.py` 等 5 处） | 0 |
+| `lingshu/world/time_core.py` | `world` | `main_chain`（核心主入口可达） | core.py | 6（`lingshu/world/gap_dual.py`, `lingshu/world/recon/predict_horizon.py`, `lingshu/world/recon/reconstruct/temporal_world.py`, `lingshu/world/seven_layer_loop.py` 等 6 处） | 0 |
 | `lingshu/world/voxel_world.py` | `world` | `main_chain`（核心主入口可达） | core.py, WorldModel | 2（`lingshu/core/core.py`, `lingshu/world/scene_simulator.py`） | 1 |
 | `lingshu/world/vprim.py` | `world` | `main_chain`（核心主入口可达） | core.py, WorldModel | 3（`lingshu/core/core.py`, `lingshu/world/recon/pipelines.py`, `lingshu/world/world3d.py`） | 0 |
 | `lingshu/world/wm_simloop.py` | `world` | `main_chain`（核心主入口可达） | core.py | 1（`lingshu/core/core.py`） | 3 |

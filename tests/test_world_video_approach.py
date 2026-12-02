@@ -3,15 +3,11 @@ import sys
 
 import pytest
 
-from lingshu.world.scene_simulator import SceneSimulator
-from lingshu.world.seven_layer_loop import SevenLayerLoop
-from lingshu.world_video.__main__ import main
-from lingshu.world_video.approach import MarkerCamera, VisualApproach
-from lingshu.world_video.engine import VideoWorld
-
 
 @pytest.mark.parametrize(("side", "action"), [("left", "west"), ("right", "east")])
 def test_selected_track_guides_actuator_from_first_step_to_arrival(side, action):
+    from lingshu.world_video.approach import VisualApproach
+
     demo = VisualApproach(side)
     assert demo.target_track not in demo.world.entities
     rows = [demo.step() for _ in range(7)]
@@ -23,6 +19,8 @@ def test_selected_track_guides_actuator_from_first_step_to_arrival(side, action)
 
 
 def test_cli_reports_unknown_and_waits_for_selected_track(capsys):
+    from lingshu.world_video.__main__ import main
+
     assert main(["approach", "--steps", "5", "--occlude", "2", "3"]) == 0
     first, hidden, wait, back, resumed = json.loads(capsys.readouterr().out)["steps"]
     assert (first["distance_before"], first["distance_after"]) == (6, 5)
@@ -37,6 +35,9 @@ def test_cli_reports_unknown_and_waits_for_selected_track(capsys):
 
 
 def test_expired_track_is_not_replaced_by_an_identical_visible_marker():
+    from lingshu.world_video.approach import VisualApproach
+    from lingshu.world_video.engine import VideoWorld
+
     demo = VisualApproach()
     for _ in range(VideoWorld.MAX_GAP + 1):
         assert demo.step(occlude=True)["target_position"] is None
@@ -48,6 +49,8 @@ def test_expired_track_is_not_replaced_by_an_identical_visible_marker():
 
 
 def test_frozen_pixels_override_motion_for_feedback_and_verification(monkeypatch):
+    from lingshu.world_video.approach import VisualApproach
+
     demo = VisualApproach()
     original = demo.image.copy()
     monkeypatch.setattr(demo.camera, "render", lambda markers: original)
@@ -61,6 +64,8 @@ def test_frozen_pixels_override_motion_for_feedback_and_verification(monkeypatch
 
 
 def test_calibration_recovers_both_axes_and_ambiguous_body_stays_unknown():
+    from lingshu.world_video.approach import MarkerCamera
+
     camera = MarkerCamera()
     markers = [("body", (15, 1.5, 8)), ("target", (6.25, 1.5, 9.75))]
     readings = camera.measure(0, camera.render(markers), "actuator")
@@ -72,6 +77,9 @@ def test_calibration_recovers_both_axes_and_ambiguous_body_stays_unknown():
 
 
 def test_sensor_snapshot_is_consumed_once_and_a_hidden_actor_cannot_move():
+    from lingshu.world.scene_simulator import SceneSimulator
+    from lingshu.world.seven_layer_loop import SevenLayerLoop
+
     world = SceneSimulator(size=24)
     actor = world.add_entity("body", pos=(8, 1.5, 8), speed=0)
     calls = []
@@ -102,6 +110,8 @@ def test_sensor_snapshot_is_consumed_once_and_a_hidden_actor_cannot_move():
 
 
 def test_rejected_frame_does_not_cache_partial_evidence_or_advance_time():
+    from lingshu.world.seven_layer_loop import SevenLayerLoop
+
     frame = {"T1": {"category": "target", "pos": [2, 1.5, 4]},
              "T2": {"category": "target", "pos": [float("nan"), 1.5, 8]}}
     observer = SevenLayerLoop(observation_source=lambda tick: frame).explorer
@@ -116,6 +126,8 @@ def test_rejected_frame_does_not_cache_partial_evidence_or_advance_time():
 
 @pytest.mark.parametrize("args", [["--steps", "0"], ["--occlude", "0"], ["--occlude", "2"]])
 def test_cli_rejects_out_of_range_frames(args, capsys):
+    from lingshu.world_video.__main__ import main
+
     assert main(["approach", *args]) == 1
     assert capsys.readouterr().err
 
