@@ -102,6 +102,36 @@ def test_hidden_patrol_keeps_the_pre_action_forecast_without_using_the_simulated
     assert result["last_measured_distance"]["frame"] == 4
 
 
+@pytest.mark.parametrize(("motion", "hidden", "budget"), [
+    ("stationary", [6], 7), ("stationary", [1, 2, 3], 3), ("patrol", [], 24), ("patrol", [5, 6], 8),
+])
+def test_goal_forecast_quality_agrees_with_frame_receipts(motion, hidden, budget):
+    from lingshu.world_video.approach import run_approach, run_approach_goal
+
+    goal = run_approach_goal("right", budget, hidden, target_motion=motion)
+    rows = run_approach("right", goal["frames"], hidden, target_motion=motion)["steps"]
+    issued = [r for r in rows if r["prediction"] is not None]
+    verified = [r for r in issued if r["feedback"] == "verified"]
+    quality = goal["forecast_quality"]
+    total = quality["overall"]
+    assert quality["units"] == "scene_units" and quality["horizon_frames"] == 1
+    assert total["issued"] == len(issued) and quality["frames_without_action_forecast"] == len(rows) - len(issued)
+    assert total["verified"] == len(verified) and total["unobserved"] == len(issued) - len(verified)
+    assert total["pending"] == total["beyond_end"] == total["unqualified"] == 0
+    assert quality["by_group"]["cold_start"]["issued"] == 1
+    if not verified:
+        assert total["mean_error"] is total["mean_hold_error"] is total["skill_vs_hold"] is None
+        return
+    predicted = sum(math.dist(r["prediction"]["predicted_target"], r["target_position"]) for r in verified)
+    held = sum(math.dist(r["prediction"]["observed_target"], r["target_position"]) for r in verified)
+    assert total["mean_error"] == pytest.approx(predicted / len(verified))
+    assert total["mean_hold_error"] == pytest.approx(held / len(verified))
+    if held:
+        assert total["skill_vs_hold"] == pytest.approx(1 - predicted / held)
+    else:
+        assert total["skill_vs_hold"] is None
+
+
 @pytest.mark.parametrize(("hidden", "last_seen", "last_distance"), [
     ([1, 2], 0, None), ([2], 1, {"frame": 1, "distance": 5}),
 ])

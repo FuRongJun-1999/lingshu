@@ -39,6 +39,10 @@ def test_stdio_tool_returns_fresh_goals_and_rejects_invalid_arguments():
                 assert result["body_unobserved_frames"] == result["unverified_action_frames"] == list(range(9, 22, 2))
                 change = result["first_action_changed_by_forecast"]
                 assert change["frame"] == 5 and change["action"] != change["prediction"]["greedy_current_choice"]
+                quality = result["forecast_quality"]
+                assert quality["overall"]["verified"] == quality["overall"]["issued"] == 15
+                assert quality["frames_without_action_forecast"] == 7
+                assert quality["overall"]["mean_error"] < quality["overall"]["mean_hold_error"]
 
                 invalid_motion = await client.call_tool("approach_target", {"target": "right", "target_motion": "random"})
                 assert invalid_motion.isError

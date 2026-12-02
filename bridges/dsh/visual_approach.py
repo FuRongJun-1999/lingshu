@@ -29,6 +29,8 @@ def approach_target(
     lists missing target readings; body_unobserved_frames lists missing body readings.
     first_action_changed_by_forecast gives the earliest choice that differs from aiming
     at the current target position, with the candidate scores and next camera reading.
+    forecast_quality compares one-step target predictions with holding the last measured
+    target position on the same exposures. It also counts frames without an action forecast.
     """
     return run_approach_goal(target, max_steps, occluded_frames or (), target_motion=target_motion)
 

@@ -28,3 +28,7 @@ python -m pip install -e ".[world]" "mcp>=1.30,<2"
 说“靠近右边静止的标记，只给 7 帧，第 6 帧遮住它”。第 7 帧重新看见原目标，身体和目标同帧实测重合，回执为 `reached`。第 6 帧的动作仍保留在 `unverified_action_frames`。`unobserved_frames` 记录看不见目标的帧，`body_unobserved_frames` 记录看不见身体的帧。`last_measured_distance` 取第 1 帧起最近一次同时看见两者的距离并注明帧号。尚无同时观测时为 `null`。预算内没有观测到重合时返回 `step_limit`。
 
 安装 `pytest` 后，在仓库根运行 `python -m pytest -q tests/test_dsh_visual_approach.py` 可从 MCP 客户端复跑握手、左右目标、巡逻目标及参数拒绝。
+
+问“这次预测比沿用目标上次位置准多少”可以查看 `forecast_quality`。`overall` 汇总已经发出的单步目标预测，`by_group` 按 `cold_start` 和 `model_ready` 给出样本数与配对误差。`frames_without_action_forecast` 记录行动端等待新观测、没有发出预测的帧。只要核验帧看见目标，就可以核对目标位置；核验身体到目标的距离还需要同帧看见身体。[误差口径与录像评估](../../docs/visual_forecast_evaluation.md)
+
+在 24 帧预算的巡逻示例中，第 22 帧到达。15 次目标预测有后续目标读数，平均误差为 0.209 个场景单位，原地基线为 0.500；另有 7 帧没有行动预测。静止目标的第 6 帧遮挡示例有 5 次核验、1 次目标缺测和 1 帧没有行动预测，原地基线误差为零时相对分数为 `null`。

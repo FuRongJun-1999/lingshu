@@ -10,7 +10,7 @@ from lingshu.world.scene_simulator import SceneSimulator
 from lingshu.world.seven_layer_loop import SevenLayerLoop
 from lingshu.world.world3d import Camera3D
 
-from .engine import VideoWorld
+from .engine import ForecastComparison, VideoWorld
 from .perception import center
 
 
@@ -195,6 +195,7 @@ def run_approach_goal(side, max_steps=12, occluded_frames=(), *, target_motion="
     """Run one simulated goal until the camera verifies arrival or the frame budget expires."""
     hidden = _occlusion_schedule(max_steps, occluded_frames)
     demo = VisualApproach(side, target_motion=target_motion)
+    scores = ForecastComparison("scene_units")
     last_seen = {"frame": 0, "position": demo.observed_target_position()}
     last_measured = None
     first_changed = None
@@ -216,18 +217,31 @@ def run_approach_goal(side, max_steps=12, occluded_frames=(), *, target_motion="
         if row["action"] is not None and row["distance_after"] is None:
             unverified.append(frame)
         prediction = row["prediction"]
-        if (first_changed is None and prediction is not None and prediction["model_ready"]
-                and row["action"] != prediction["greedy_current_choice"]):
-            first_changed = row
+        if prediction is not None:
+            group = "model_ready" if prediction["model_ready"] else "cold_start"
+            if row["target_position"] is None:
+                scores.miss(group, "unobserved")
+            elif row["feedback"] == "verified":
+                scores.verify(group, prediction["predicted_target"], prediction["observed_target"],
+                              row["target_position"])
+            else:
+                scores.miss(group, "unqualified")
+            if (first_changed is None and prediction["model_ready"]
+                    and row["action"] != prediction["greedy_current_choice"]):
+                first_changed = row
         distance = row["observed_distance"]
         if distance is not None:
             last_measured = {"frame": frame, "distance": distance}
             if row["at_goal"]:
                 status = "reached"
                 break
+    quality = scores.report()
+    quality["group_by"] = "model_readiness"
+    quality["frames_without_action_forecast"] = frame - quality["overall"]["issued"]
     return {"scene": "simulated_marker_plane", "units": "scene_units", "target": side,
             "target_track": demo.target_track, "target_motion": target_motion, "status": status, "frames": frame,
             "movement_steps": movements, "last_observation": last_seen,
             "last_measured_distance": last_measured, "unobserved_frames": unseen,
             "body_unobserved_frames": body_unseen,
-            "unverified_action_frames": unverified, "first_action_changed_by_forecast": first_changed}
+            "unverified_action_frames": unverified, "first_action_changed_by_forecast": first_changed,
+            "forecast_quality": quality}
