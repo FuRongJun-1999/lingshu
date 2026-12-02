@@ -39,6 +39,11 @@ def main(argv=None):
     what.add_argument("target")
     what.add_argument("relation", choices=("seek", "flee"))
     what.add_argument("--horizon", type=int, default=5)
+    approach = sub.add_parser("approach", help="在标定平面模拟里向视觉目标走一步")
+    approach.add_argument("--target", choices=("left", "right"), default="right")
+    approach.add_argument("--steps", type=int, default=1)
+    approach.add_argument("--occlude", type=int, nargs="+", default=[], metavar="FRAME",
+                          help="遮挡所选目标的动作后帧号，从 1 开始")
     args = p.parse_args(argv)
     if args.command in (None, "gui"):
         from .gui import main as desktop
@@ -48,7 +53,11 @@ def main(argv=None):
     from .session import analyze, export, get_frame, session_info
 
     try:
-        if args.command == "analyze":
+        if args.command == "approach":
+            from .approach import run_approach
+
+            result = run_approach(args.target, args.steps, args.occlude)
+        elif args.command == "analyze":
             if args.limit is not None and args.limit < 1:
                 p.error("--limit 至少为 1")
             result = analyze(

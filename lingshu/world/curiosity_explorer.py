@@ -34,7 +34,15 @@ from __future__ import annotations
 
 import math
 import random
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
+
+from .identity import validate_measurements
+
+ObservationSource = Callable[[int], Dict[str, dict]]
+
+
+class InvalidObservationFrame(ValueError):
+    """An external exposure did not provide valid measurements."""
 
 try:
     from .world_learner import WorldLearner, LNNode
@@ -59,7 +67,7 @@ class CuriosityExplorer(WorldLearner):
     POLICY_NAMES = ("curiosity", "random", "round_robin")
 
     def __init__(self, size: int = 24, ground_level: int = 1, seed: int = 42,
-                 window: int = 6, world=None):
+                 window: int = 6, world=None, *, observation_source: Optional[ObservationSource] = None):
         if world is not None:
             # #1096：注入路径回填 seed/ground_level（与 size 的 #345 反推同口径
             # ——真实值在注入世界身上，形参缺省值与此刻实例无关）。否则
@@ -86,8 +94,38 @@ class CuriosityExplorer(WorldLearner):
         self.exploration_log: List[Dict] = []
         self.uncertainty_curve: List[float] = []
         self._rr_index = 0
+        self.observation_source = observation_source
+        self._frame_tick = None
+        self._frame = {}
 
     # ================= 有限带宽传感器 =================
+
+    def _sensor_frame(self) -> Dict:
+        """Read one timestamped external frame once. Missing IDs have no measurement."""
+        tick = self.world.tick_count
+        if tick != self._frame_tick:
+            try:
+                frame = self.observation_source(tick)
+                if not isinstance(frame, dict) or any(not isinstance(k, str) or not k for k in frame):
+                    raise ValueError("sensor frame must map nonempty entity IDs to measurements")
+                validate_measurements(list(frame.values()))
+            except ValueError as exc:
+                raise InvalidObservationFrame(str(exc)) from exc
+            self._frame = {eid: {"category": o["category"], "pos": tuple(o["pos"])}
+                           for eid, o in frame.items()}
+            self._frame_tick = tick
+        return self._frame
+
+    def record_missing_frame(self) -> None:
+        """Advance observation time after physics, leaving the exposure readable on retry."""
+        self.tick = self.world.tick_count + 1
+        if not self.history or self.history[-1]["tick"] != self.tick:
+            self.history.append({"tick": self.tick, "entities": {}})
+        self._patterns = {}
+
+    def available_entities(self):
+        """Return candidate IDs for this exposure; only the default sensor knows the scene registry."""
+        return self.world.entities.keys() if self.observation_source is None else self._sensor_frame().keys()
 
     def _sensor_read(self, eids) -> Dict:
         """传感器读指定实体（只暴露位置/类别——缸中之脑）。"""
@@ -104,10 +142,21 @@ class CuriosityExplorer(WorldLearner):
         （`1/(1+obs_counts.get(eid,0))`）。全带宽 observe 是正常路径——
         `probe()`、`compare_policies` 预热、`seven_layer_loop.run` 自举都走它。
         """
-        if entities is None:
-            entities = list(self.world.entities.keys())
-        self.tick += 1
-        obs = self._sensor_read(entities)
+        if self.observation_source is None:
+            if entities is None:
+                entities = list(self.world.entities)
+            self.tick += 1
+            obs = self._sensor_read(entities)
+        else:
+            frame = self._sensor_frame()
+            obs = frame if entities is None else {e: frame[e] for e in entities if e in frame}
+            self.tick = self._frame_tick + 1  # The initial exposure at world tick 0 seeds tick 1.
+        if self.history and self.history[-1]["tick"] == self.tick:
+            # Two requests for the same exposure can expand the subset, never its weight.
+            recorded = self.history[-1]["entities"]
+            obs = {e: o for e, o in obs.items() if e not in recorded}
+        else:
+            self.history.append({"tick": self.tick, "entities": {}})
         for eid, o in obs.items():
             if eid not in self.nodes:
                 self.nodes[eid] = LNNode(eid=eid, category=o["category"],
@@ -117,7 +166,7 @@ class CuriosityExplorer(WorldLearner):
             self.nodes[eid].last_seen = self.tick
             self.last_observed[eid] = self.tick
             self.obs_counts[eid] = self.obs_counts.get(eid, 0) + 1
-        self.history.append({"tick": self.tick, "entities": obs})
+        self.history[-1]["entities"].update(obs)
         self._patterns = {}
         return {"status": "ok", "tick": self.tick, "observed": len(obs)}
 
@@ -212,7 +261,7 @@ class CuriosityExplorer(WorldLearner):
             raise ValueError(
                 "未知 policy %r（可用：%s）——拒绝静默退化为轮询（issue #233）"
                 % (policy, "/".join(self.POLICY_NAMES)))
-        eids = list(self.world.entities.keys())
+        eids = list(self.available_entities())
         n = len(eids)
         if not n:
             return [], {}
@@ -310,7 +359,7 @@ class CuriosityExplorer(WorldLearner):
         # 钳 0、并受实体数封顶，与 `_select` 的 `b` 同一算式）。旧码只有
         # `int(budget)`，而 `_select` 内部把 0/负数静默升为 1 ⇒ 两者对不上时
         # 从返回值无从判读（改前实测：声明 0、实际每 tick 观测 1 个）。
-        effective_budget = min(max(0, int(budget)), len(self.world.entities))
+        effective_budget = min(max(0, int(budget)), len(self.available_entities()))
         for _ in range(n):
             self.explore_tick(budget=budget, policy=policy)
         return {"status": "ok", "ticks": n, "tick": self.tick,
