@@ -9,6 +9,12 @@
   原因是 Sampson 只约束「点在该对极线上」，**不管三条射线是否交于一点**；
   而重建要的正是「交于一点」。所以代价必须直接量三角化后的重投影误差。
 
+★ v0.41 修复的两个核心问题
+  1. 坐标系口径：`_P(K, R, t)` 必须使用 y-up 相机口径（`K[1, 1] = -K[1, 1]`），
+     与 `PinholeCamera.project` 和 `bundle.projection_matrix_up` 一致；
+  2. 优化器：用**IRLS Huber 加权残差向量**的 Gauss-Newton / LM（`JᵀJ` 曲率），
+     替代标量梯度的秩 1 外积（`g·gᵀ` 等价最速下降，会导致 `|t3|` 卡死不动）。
+
 ★ 参数化（与 gauge 固定）
   · |t2| ≡ 1（单目多视图的经典 gauge，尺度不可观测）；
   · 11 维：ω2(3) 旋转增量、d2(2) 在 t2 正交补里的方向增量、ω3(3)、δ3(3)（t3 全自由，含长度）；
@@ -18,7 +24,7 @@
   Huber（默认 δ=3 px）：外点对代价线性增长，不会把整体拉走。
 
 ★ 诚实边界
-  · 数值雅可比（有限差分）；11 维 ⇒ 每次迭代 11 次代价评估，规模 ≤500 点尚可；
+  · 数值雅可比（有限差分）；11 维 ⇒ 每次迭代 11 次残差评估，规模 ≤500 点尚可；
   · 只优化两视图位姿与 t3，**不优化内参**（f 已知）；
   · 收敛到局部极小的风险存在：返回 `accepted` 与前后代价，不静默采纳。
 """
@@ -57,13 +63,19 @@ def tangent_basis(t: Array) -> Tuple[Array, Array]:
     return u, v
 
 
+def _K_up(K: Array) -> Array:
+    """与 PinholeCamera.project（y 向上）口径一致的 3x3 投影内参。"""
+    Ku = np.asarray(K, dtype=np.float64).copy()
+    Ku[1, 1] = -Ku[1, 1]
+    return Ku
+
+
 def _P(K: Array, R: Array, t: Array) -> Array:
     return np.asarray(K, float) @ np.hstack([np.asarray(R, float), np.asarray(t, float)[:, None]])
 
 
 def _triangulate_batch(Ps: Sequence[Array], uvs: Sequence[Array]) -> Array:
     """批量 DLT：每个点由 n 台相机给出 2n 行，取 AᵀA 最小特征向量。返回 (N,3)。"""
-    N = len(uvs[0])
     rows = []
     for P, uv in zip(Ps, uvs):
         u = np.asarray(uv, float)[:, 0]
@@ -79,12 +91,12 @@ def _triangulate_batch(Ps: Sequence[Array], uvs: Sequence[Array]) -> Array:
     return X[:, :3] / w[:, None]
 
 
-def _project_batch(P: Array, X: Array) -> Array:
+def _project_batch(P: Array, X: Array) -> Tuple[Array, Array]:
     Xh = np.hstack([X, np.ones((len(X), 1))])
     p = Xh @ np.asarray(P, float).T
     z = p[:, 2]
-    z = np.where(np.abs(z) < 1e-12, np.nan, z)
-    return p[:, :2] / z[:, None], z
+    z_safe = np.where(np.abs(z) < 1e-12, np.nan, z)
+    return p[:, :2] / z_safe[:, None], z
 
 
 def joint_reproj_ba(pts1: Array, pts2: Array, pts3: Array, K: Array,
@@ -92,7 +104,7 @@ def joint_reproj_ba(pts1: Array, pts2: Array, pts3: Array, K: Array,
                     huber_px: float = 3.0, iters: int = 60,
                     lam0: float = 1e-3, fd_step: float = 1e-6,
                     improvement_tol: float = 1e-12) -> Dict[str, Any]:
-    """以三角化重投影（Huber）为代价，联合优化 R2,t2,R3,t3。"""
+    """以三角化重投影（Huber）为代价，用 Gauss-Newton LM 联合优化 R2,t2,R3,t3。"""
     p1 = np.asarray(pts1, float)
     p2 = np.asarray(pts2, float)
     p3 = np.asarray(pts3, float)
@@ -101,9 +113,7 @@ def joint_reproj_ba(pts1: Array, pts2: Array, pts3: Array, K: Array,
         raise JointBAError("三视图点数不等：%d/%d/%d" % (len(p1), len(p2), len(p3)))
     if n < 8:
         return {"ok": False, "reason": "点太少（%d < 8）" % n}
-    # PinholeCamera.project uses a camera y axis that points up.
-    K = np.asarray(K, float).copy()
-    K[1, 1] = -K[1, 1]
+    Ku = _K_up(K)
     R2_0 = np.asarray(R2, float).copy()
     R3_0 = np.asarray(R3, float).copy()
     t2_0 = np.asarray(t2, float)
@@ -118,7 +128,7 @@ def joint_reproj_ba(pts1: Array, pts2: Array, pts3: Array, K: Array,
     t3_0 = t3_0 / n2
     u2, v2 = tangent_basis(t2_0)
 
-    def unpack(p: Array):
+    def unpack(p: Array) -> Optional[Tuple[Array, Array, Array, Array]]:
         R2i = rodrigues(p[0:3]) @ R2_0
         tt = t2_0 + float(p[3]) * u2 + float(p[4]) * v2
         nn = float(np.linalg.norm(tt))
@@ -128,66 +138,85 @@ def joint_reproj_ba(pts1: Array, pts2: Array, pts3: Array, K: Array,
         t3i = t3_0 + np.asarray(p[8:11], float)
         return R2i, tt / nn, R3i, t3i
 
-    def cost_of(p: Array) -> float:
+    def eval_residuals(p: Array) -> Tuple[Optional[Array], float]:
         up = unpack(p)
         if up is None:
-            return float("inf")
+            return None, float("inf")
         R2i, t2i, R3i, t3i = up
-        Ps = [_P(K, np.eye(3), np.zeros(3)), _P(K, R2i, t2i), _P(K, R3i, t3i)]
+        Ps = [_P(Ku, np.eye(3), np.zeros(3)), _P(Ku, R2i, t2i), _P(Ku, R3i, t3i)]
         X = _triangulate_batch(Ps, [p1, p2, p3])
         if not np.isfinite(X).all():
-            return float("inf")
-        # ★ 只在**有效点**上归一，且**不要求先有足够内点**：
-        #   初值差时（例如 |t3| 差 2.5 倍）不会出现「一个 Huber 内点都没有 ⇒ 代价 inf」的死锁
-        #   —— v0.40 实测踩过：修复前 cost 一直是 inf，优化器原地不动。
+            return None, float("inf")
+        # ★ 只在**有效点**上归一，且**不要求先有足够内点**（v0.40 教训）；
+        #   同时返回 IRLS Huber 加权残差向量用于真正的 JᵀJ 二阶曲率求解。
+        res_parts = []
         tot = 0.0
         cnt = 0
         for P, uv in zip(Ps, (p1, p2, p3)):
             proj, z = _project_batch(P, X)
             valid = np.isfinite(proj).all(axis=1) & (z > 0)
-            if not valid.any():
-                continue
-            r = np.linalg.norm(proj[valid] - uv[valid], axis=1)
-            small = r <= huber_px
-            tot += float(np.sum(0.5 * r[small] ** 2))
-            tot += float(np.sum(huber_px * (r[~small] - 0.5 * huber_px)))
-            cnt += int(valid.sum())
+            diff = np.where(valid[:, None], proj - uv, 0.0)
+            rn = np.linalg.norm(diff, axis=1)
+            w = np.where(
+                valid,
+                np.where(rn <= huber_px, 1.0, np.sqrt(huber_px / np.maximum(rn, 1e-12))),
+                0.0,
+            )
+            res_parts.append((w[:, None] * diff).ravel())
+            if valid.any():
+                ro = rn[valid]
+                small = ro <= huber_px
+                tot += float(np.sum(0.5 * ro[small] ** 2))
+                tot += float(np.sum(huber_px * (ro[~small] - 0.5 * huber_px)))
+                cnt += int(valid.sum())
         if cnt < 8:
-            return float("inf")
-        return tot / float(cnt)
+            return None, float("inf")
+        return np.concatenate(res_parts), tot / float(cnt)
 
     p = np.zeros(11)
-    c = cost_of(p)
-    if not math.isfinite(c):
-        return {"ok": False, "reason": "初始位姿没有足够的有效重投影"}
+    r, c = eval_residuals(p)
+    if r is None or not np.isfinite(c):
+        return {"ok": False, "reason": "初值无可三角化有效点"}
     c0 = c
     lam = float(lam0)
     it = 0
     for it in range(1, int(iters) + 1):
-        J = np.zeros(11)
+        J = np.zeros((len(r), 11))
+        ok_jac = True
         for k in range(11):
             dp = np.zeros(11)
             dp[k] = fd_step
-            J[k] = (cost_of(p + dp) - c) / fd_step
-        if not np.isfinite(J).all() or float(np.dot(J, J)) < 1e-300:
+            rk, _ = eval_residuals(p + dp)
+            if rk is None:
+                ok_jac = False
+                break
+            J[:, k] = (rk - r) / fd_step
+        if not ok_jac or not np.isfinite(J).all():
             break
-        H = np.outer(J, J)
+        JtJ = J.T @ J
+        g = J.T @ r
+        if float(np.dot(g, g)) < 1e-300:
+            break
+        diag = np.maximum(np.diag(JtJ), 1e-8)
         previous_cost = c
-        try:
-            step = -np.linalg.solve(H + lam * np.eye(11) * max(float(np.dot(J, J)), 1e-12), J)
-        except np.linalg.LinAlgError:
-            break
         accepted = False
+        step = np.zeros(11)
         for _ in range(15):
+            try:
+                step = -np.linalg.solve(JtJ + lam * np.diag(diag), g)
+            except np.linalg.LinAlgError:
+                break
             p_new = p + step
-            c_new = cost_of(p_new)
-            if np.isfinite(c_new) and c_new < c:
-                p, c = p_new, c_new
+            r_new, c_new = eval_residuals(p_new)
+            if r_new is not None and np.isfinite(c_new) and c_new < c:
+                p, r, c = p_new, r_new, c_new
                 lam = max(lam * 0.3, 1e-12)
                 accepted = True
                 break
-            step /= 2.0
+            lam = 4.0 * lam
         if not accepted:
+            break
+        if float(np.linalg.norm(step)) < 1e-9:
             break
         if previous_cost - c <= improvement_tol * max(abs(previous_cost), 1e-30):
             break
