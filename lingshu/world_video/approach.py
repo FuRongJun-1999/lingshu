@@ -20,6 +20,30 @@ TARGET_SIZE = 10
 RING_WIDTH = 2
 
 
+def _marker_detections(image):
+    detections = []
+    for label, (red, green, blue) in COLORS.items():
+        mask = (image[:, :, 0] == red) & (image[:, :, 1] == green) & (image[:, :, 2] == blue)
+        rows = np.flatnonzero(mask.any(axis=1))
+        if not rows.size:
+            continue
+        cols = np.flatnonzero(mask.any(axis=0))
+        left, top = int(cols[0]), int(rows[0])
+        crop = mask[top:rows[-1] + 1, left:cols[-1] + 1]
+        regions = analyze_binary_components(crop.tolist())["components"]
+        size = BODY_SIZE if label == "body" else TARGET_SIZE
+        area = size ** 2 if label == "body" else size ** 2 - (size - 2 * RING_WIDTH) ** 2
+        for region in regions:
+            x, y, right, bottom = region["bbox"]
+            if region["area"] != area or right - x != size or bottom - y != size:
+                continue
+            x, y = x + left, y + top
+            # Only the original image boundary can truncate a marker.
+            if 0 < x and x + size < WIDTH and 0 < y and y + size < HEIGHT:
+                detections.append({"label": label, "box": [x, y, size, size]})
+    return detections
+
+
 class MarkerCamera:
     """Fixed overhead pinhole camera. All marker centers lie on the known plane."""
 
@@ -44,17 +68,7 @@ class MarkerCamera:
     def measure(self, tick, image, actor_id):
         if image.shape != (HEIGHT, WIDTH, 3) or image.dtype != np.uint8:
             raise ValueError("expected a calibrated 192x144 RGB uint8 frame")
-        detections = []
-        for label, color in COLORS.items():
-            mask = np.all(image == color, axis=2)
-            regions = analyze_binary_components(mask.tolist())["components"]
-            size = BODY_SIZE if label == "body" else TARGET_SIZE
-            area = size ** 2 if label == "body" else size ** 2 - (size - 2 * RING_WIDTH) ** 2
-            for region in regions:
-                x, y, right, bottom = region["bbox"]
-                if (region["area"] == area and right - x == bottom - y == size
-                        and not region["touches_boundary"]):
-                    detections.append({"label": label, "box": [x, y, size, size]})
+        detections = _marker_detections(image)
         self.objects = self.video.step(tick, float(tick), detections)["objects"]
         body_count = sum(obj["label"] == "body" for obj in self.objects)
         measurements = {}

@@ -47,6 +47,7 @@ python -m lingshu.world_video approach --target right --steps 5 --occlude 2 3
 .\world-video.exe inspect "target.sqlite" --frame 75
 .\world-video.exe review "scene.sqlite"
 .\world-video.exe review "scene.sqlite" --track T00001
+.\world-video.exe forecasts "scene.sqlite" --track T00001 --start 48 --end 60
 .\world-video.exe export "target.sqlite" "observations.csv"
 .\world-video.exe export "target.sqlite" "observations.jsonl"
 .\world-video.exe export "target.sqlite" "visibility.events.jsonl"
@@ -54,6 +55,8 @@ python -m lingshu.world_video approach --target right --steps 5 --occlude 2 3
 ```
 
 CSV 和 JSONL 保留帧、观测、丢失和预测。以 `.events.jsonl` 结尾的导出仅记录可见类别的启用、撤回和变更，附来源帧及视频时间，可接 `dsh-memory` 的 `cg(op=state_event)`。原视频和数据库留在本机。模型得分是各自模型内部读数，跨模型不可直接比较。
+
+`forecasts` 给出整段及各预测模式的平均像素误差，同时比较在同一批样本上沿用原位置的误差。`--start` 和 `--end` 指发出预测的帧号，含两端。评估第 60 帧发出的预测时，会读取已提交的第 61 帧。省略范围和轨迹参数可评估整段录像。[统计口径与复跑方法](visual_forecast_evaluation.md)
 
 SQLite 每 12 帧提交一次，首帧立即提交。恢复时读取检查点并重建当前世界图，解码器按原顺序前进到已提交帧的末尾，只为新帧取出图像做推理。相同会话同时只允许一个分析写入者，可供其他进程读取。数据库完整性由 SQLite 事务和系统文件锁保障。正常退出再复制会话，活动数据库可能还有 WAL 同步文件。
 
