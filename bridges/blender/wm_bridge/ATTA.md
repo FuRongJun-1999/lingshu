@@ -24,7 +24,9 @@ Explicit `--allow-partial` accepts declared failures without hashing those rows;
 it does not waive validation of successful rows or malformed JSON (including
 non-finite exponent values such as `1e999` at any nesting depth).
 Otherwise exit status is `2`. Unknown schemas and methods fail closed. The scene root is
-a path-containment boundary. Relative paths are preferred. Atta may write
+a path-containment boundary. The verifier reads the manifest and payloads through
+the repository's local regular-file helper. It checks each payload's byte count
+and digest on the same open handle. Relative paths are preferred. Atta may write
 absolute paths; these are accepted only when they resolve inside the explicitly
 provided root. For portable handoffs, place the manifest and all referenced
 files below one directory and use relative paths.

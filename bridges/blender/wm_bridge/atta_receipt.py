@@ -19,6 +19,10 @@ import hashlib
 import json
 import math
 import os
+from contextlib import contextmanager
+from functools import cache
+from importlib import import_module
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -51,14 +55,40 @@ def _reject_duplicate(pairs):
     return out
 
 
+@cache
+def _local_file_helper():
+    try:
+        return import_module("lingshu._local_file")
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("lingshu", "lingshu._local_file"):
+            raise
+        # The checkout's bridge CLI also runs with only bridges/blender on sys.path.
+        helper = Path(__file__).resolve().parents[3] / "lingshu" / "_local_file.py"
+        spec = spec_from_file_location("_wm_bridge_local_file", helper)
+        if spec is None or spec.loader is None or not helper.is_file():
+            raise AttaEvidenceError("The Atta verifier requires the lingshu checkout or package") from exc
+        module = module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+
+@contextmanager
+def _open_receipt_file(path):
+    helper = _local_file_helper()
+    try:
+        with helper.open_regular_file(os.fspath(path)) as stream:
+            yield stream
+    except (helper.LocalFileError, OSError) as exc:
+        raise AttaEvidenceError("文件读取失败：%s" % exc) from exc
+
+
 def load_strict_json(path: os.PathLike[str] | str) -> Dict[str, Any]:
     """Load one JSON object with duplicate-key and NaN/Inf rejection."""
     try:
-        text = Path(path).read_text(encoding="utf-8")
+        with _open_receipt_file(path) as stream:
+            text = stream.read().decode("utf-8")
     except UnicodeDecodeError as exc:
         raise AttaEvidenceError("JSON 必须使用 UTF-8 编码") from exc
-    except OSError as exc:
-        raise AttaEvidenceError("JSON 读失败：%s" % exc) from exc
     try:
         doc = json.loads(
             text,
@@ -106,16 +136,25 @@ def resolve_relative(root: os.PathLike[str] | str, rel: str) -> Path:
     return candidate
 
 
+def _hash_stream(stream, *, max_bytes=None):
+    digest = hashlib.sha256()
+    count = 0
+    while True:
+        chunk_size = 1 << 20 if max_bytes is None else min(1 << 20, max_bytes - count + 1)
+        chunk = stream.read(chunk_size)
+        if not chunk:
+            break
+        count += len(chunk)
+        if max_bytes is not None and count > max_bytes:
+            break
+        digest.update(chunk)
+    return count, digest.hexdigest()
+
+
 def sha256_file(path: os.PathLike[str] | str) -> str:
     """Return the raw SHA-256 of one regular file."""
-    h = hashlib.sha256()
-    try:
-        with Path(path).open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1 << 20), b""):
-                h.update(chunk)
-    except OSError as exc:
-        raise AttaEvidenceError("文件读取失败：%s" % exc) from exc
-    return h.hexdigest()
+    with _open_receipt_file(path) as stream:
+        return _hash_stream(stream)[1]
 
 
 def _hex_sha(value: Any, where: str) -> str:
@@ -162,10 +201,13 @@ def verify_file_record(root: os.PathLike[str] | str, record: Dict[str, Any], *, 
     size = record.get("bytes")
     if isinstance(size, bool) or not isinstance(size, int) or size < 0:
         raise AttaEvidenceError("%s.bytes 必须是非负整数" % where)
-    actual_size = path.stat().st_size
-    if actual_size != size:
-        raise AttaEvidenceError("%s.bytes 不符：receipt=%d disk=%d" % (where, size, actual_size))
-    actual_hash = sha256_file(path)
+    with _open_receipt_file(path) as stream:
+        actual_size = os.fstat(stream.fileno()).st_size
+        if actual_size != size:
+            raise AttaEvidenceError("%s.bytes 不符：receipt=%d disk=%d" % (where, size, actual_size))
+        bytes_read, actual_hash = _hash_stream(stream, max_bytes=size)
+    if bytes_read != size:
+        raise AttaEvidenceError("%s.bytes 不符：receipt=%d read=%d" % (where, size, bytes_read))
     if actual_hash != digest:
         raise AttaEvidenceError("%s.sha256 不符：receipt=%s disk=%s" % (where, digest[:12], actual_hash[:12]))
     return {"format": fmt, "part": part, "ok": True, "error": None,
