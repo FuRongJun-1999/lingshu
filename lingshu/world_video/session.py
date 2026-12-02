@@ -10,7 +10,7 @@ import tempfile
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from .engine import VideoWorld
+from .engine import ForecastComparison, VideoWorld
 from .perception import ObjectDetector, RegionTracker, center, shape_observations
 
 SCHEMA = 1
@@ -145,6 +145,50 @@ def review_tracks(db, track_id=None, *, stop=None):
         if track["last_frame"] < last_frame:
             track["gaps"].append(dict(start=track["last_frame"] + 1, end=last_frame, reappeared=None))
     return dict(last_frame=last_frame, tracks=tracks)
+
+
+def review_forecasts(db, track_id=None, *, start=0, end=None):
+    """Compare stored forecasts issued in [start, end] to the next committed exposure."""
+    if type(start) is not int or start < 0 or (end is not None and (type(end) is not int or end < start)):
+        raise ValueError("预测起止帧必须是递增或相等的非负整数")
+    scores = ForecastComparison("pixels")
+    with closing(connect(db, True)) as con:
+        con.execute("BEGIN")
+        info = _session_info(con)
+        last = info["last_frame"]
+        if end is None:
+            end = last
+        if end > last or (start > last and not (start == 0 and last == -1)):
+            raise ValueError("预测区间超出已提交的视频帧")
+
+        previous = {}
+        previous_frame = None
+        for n, record in con.execute("SELECT n,record FROM frames WHERE n BETWEEN ? AND ? ORDER BY n",
+                                     (start, min(end + 1, last))):
+            objects = {o["id"]: o for o in json.loads(record)["objects"]
+                       if track_id is None or o["id"] == track_id}
+            for eid, forecast in previous.items():
+                if n == previous_frame + 1 and eid in objects:
+                    scores.verify(forecast["mode"], forecast["next_xy"],
+                                  center(forecast["box"]), center(objects[eid]["box"]))
+                else:
+                    scores.miss(forecast["mode"], "unobserved")
+            previous = objects if n <= end else {}
+            previous_frame = n
+
+        # An exposure at the end of the requested window can still use its next frame.
+        if previous:
+            if previous_frame < last:
+                reason = "unobserved"
+            else:
+                reason = "beyond_end" if info["complete"] else "pending"
+            for forecast in previous.values():
+                scores.miss(forecast["mode"], reason)
+
+    if track_id is not None and not scores.groups:
+        raise ValueError(f"指定预测区间内没有目标 {track_id}")
+    return {"start_frame": start, "end_frame": end, "last_frame": last, "complete": info["complete"],
+            "track": track_id, "group_by": "forecast_mode", **scores.report()}
 
 
 def _future_observation(con, number, end, source_id, info):

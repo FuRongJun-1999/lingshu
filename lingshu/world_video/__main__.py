@@ -29,6 +29,11 @@ def main(argv=None):
     review = sub.add_parser("review", help="按目标复盘未观测区间和最大预测误差")
     review.add_argument("session", type=Path)
     review.add_argument("--track", help="仅查看指定目标编号")
+    forecasts = sub.add_parser("forecasts", help="按预测模式比较下一帧误差和原地基线")
+    forecasts.add_argument("session", type=Path)
+    forecasts.add_argument("--track", help="仅评估指定目标编号")
+    forecasts.add_argument("--start", type=int, default=0, help="首个发出预测的帧号")
+    forecasts.add_argument("--end", type=int, help="最后一个发出预测的帧号，含该帧")
     exp = sub.add_parser("export", help="导出 CSV 或 JSONL")
     exp.add_argument("session", type=Path)
     exp.add_argument("destination", type=Path)
@@ -82,6 +87,10 @@ def main(argv=None):
             from .session import review_tracks
 
             result = review_tracks(args.session, args.track)
+        elif args.command == "forecasts":
+            from .session import review_forecasts
+
+            result = review_forecasts(args.session, args.track, start=args.start, end=args.end)
         elif args.command == "simulate":
             from .session import simulate
 
