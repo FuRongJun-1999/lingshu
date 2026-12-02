@@ -365,3 +365,54 @@ def test_validate_atta_cli_emits_a_structured_error_for_wrong_verdict_type(tmp_p
     report = json.loads(capsys.readouterr().out)
     assert report["ok"] is False
     assert "verify.verdict" in report["error"]
+
+
+
+def test_payload_size_comes_from_the_handle_used_for_hashing(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    record = _file_record(tmp_path)
+    payload = tmp_path / record["path"]
+    path_stat = Path.stat
+
+    def stat_with_unrelated_size(path, *args, **kwargs):
+        metadata = path_stat(path, *args, **kwargs)
+        if path == payload:
+            fields = list(metadata)
+            fields[6] += 1
+            return os.stat_result(fields)
+        return metadata
+
+    monkeypatch.setattr(Path, "stat", stat_with_unrelated_size)
+    result = verify_atta_receipt(tmp_path, manifest_path=_write_manifest(tmp_path, _manifest([record])))
+
+    assert result["files"][0]["bytes"] == record["bytes"]
+    assert result["files"][0]["sha256"] == record["sha256"]
+
+
+def test_manifest_parse_uses_the_verified_binary_reader(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    path = _write_manifest(tmp_path, {"schema": "atta.deliver/v3"})
+    original_read_text = Path.read_text
+
+    def require_binary_reader(candidate, *args, **kwargs):
+        if candidate == path:
+            pytest.fail("The manifest must use the verified binary reader")
+        return original_read_text(candidate, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", require_binary_reader)
+    assert load_strict_json(path) == {"schema": "atta.deliver/v3"}
+
+
+
+def test_bridge_verifier_runs_with_only_the_bridge_on_its_import_path(tmp_path):
+    import subprocess
+
+    _write_manifest(tmp_path, _manifest([_file_record(tmp_path)]))
+    command = (
+        "import sys; sys.path.insert(0, sys.argv[1]); "
+        "from wm_bridge.atta_receipt import verify_atta_receipt; "
+        "assert verify_atta_receipt(sys.argv[2])['verified_file_count'] == 1"
+    )
+    subprocess.run([sys.executable, "-I", "-c", command, BRIDGE_ROOT, str(tmp_path)], check=True)
