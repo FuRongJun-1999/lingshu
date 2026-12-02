@@ -58,7 +58,11 @@ class WorldReconEngine:
         t: float = 0.0,
         seed: int = 0,
     ) -> Dict[str, Any]:
-        """摄入一段多视角图像序列，完成端到端重建、米制对齐与 4D 时序融合。"""
+        """摄入一段多视角图像序列，完成端到端重建、米制对齐与 4D 时序融合。
+
+        体素、网格和可见性坐标与返回的 WorldState 同尺度。
+        last_sfm 保留求解器的原始坐标，供重投影诊断。
+        """
         if len(images) < 3:
             raise WorldReconEngineError("ingest_sequence: 至少需要 3 帧图像")
         h, w = images[0].shape[:2]
@@ -70,7 +74,6 @@ class WorldReconEngine:
         )
         if not sfm_res.get("ok"):
             return {"ok": False, "stage": "sfm", "reason": sfm_res.get("reason")}
-        self.last_sfm = sfm_res
 
         # 构造当前帧 WorldState（相机 + 聚类 3D 实体）
         ws = sfm_to_worldstate(sfm_res, K, img_sz, tick=tick, images=images, lift_entities=False)
@@ -87,27 +90,41 @@ class WorldReconEngine:
             ws = apply_metric_scale(ws, scale_used)
 
         # 稠密体素雕刻 + 表面网格 + 三态可见性
+        poses = sfm_res["poses"]
         voxels = carve_voxel_grid(
-            images, K, sfm_res["poses"],
+            images, K, poses,
             points_3d=sfm_res["points_3d"], resolution=int(voxel_resolution),
             min_views=min(3, len(sfm_res["registered_views"])), max_color_std=30.0,
         )
-        self.last_voxels = voxels
+        if voxels.get("ok") and scale_used != 1.0:
+            # Preserve the carved occupancy and convert only its coordinates.
+            voxels = {
+                **voxels,
+                "bounds": tuple(bound * scale_used for bound in voxels["bounds"]),
+                "voxel_size": voxels["voxel_size"] * scale_used,
+                "centers": voxels["centers"] * scale_used,
+            }
+            poses = {
+                view: (rotation, np.asarray(translation) * scale_used)
+                for view, (rotation, translation) in poses.items()
+            }
 
         mesh = None
         if build_mesh and voxels.get("ok") and voxels.get("n_occupied", 0) > 0:
             mesh = extract_surface_mesh(voxels["occupied"], voxels["bounds"], smooth_iters=1)
-        self.last_mesh = mesh
 
         vis = None
         if compute_visibility and voxels.get("ok"):
             vis = compute_visibility_grid(
-                voxels["occupied"], voxels["bounds"], K, sfm_res["poses"], img_sz
+                voxels["occupied"], voxels["bounds"], K, poses, img_sz
             )
-        self.last_visibility = vis
 
         # 4D 时序融合
         ws_4d = self.tracker.update(ws)
+        self.last_sfm = sfm_res
+        self.last_voxels = voxels
+        self.last_mesh = mesh
+        self.last_visibility = vis
         self.last_worldstate = ws_4d
 
         return {
@@ -139,7 +156,10 @@ class WorldReconEngine:
         K: Array,
         image_size: Sequence[float],
     ) -> Dict[str, Any]:
-        """基于最新三态可见性栅格推荐最优探索视角（NBV）。"""
+        """基于最新三态可见性栅格推荐最优探索视角（NBV）。
+
+        候选外参的平移使用最新 WorldState 的坐标尺度。
+        """
         if self.last_visibility is None or self.last_voxels is None:
             raise WorldReconEngineError("尚未构建三态可见性栅格，请先调用 ingest_sequence")
         return score_next_best_view(

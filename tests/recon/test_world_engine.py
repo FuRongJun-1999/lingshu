@@ -63,3 +63,81 @@ def test_world_recon_engine_validates_inputs():
         engine.ingest_sequence([np.zeros((32, 32, 3), dtype=np.uint8)] * 2, np.eye(3))
     with pytest.raises(WorldReconEngineError):
         engine.recommend_next_view([(np.eye(3), np.zeros(3))], np.eye(3), (64, 64))
+
+
+@pytest.fixture
+def known_sfm_geometry(monkeypatch):
+    from lingshu.world.recon.reconstruct import world_engine
+
+    poses = {
+        0: (np.eye(3), np.zeros(3)),
+        1: (np.eye(3), np.array([-1.0, 0.0, 0.0])),
+        2: (np.eye(3), np.array([1.0, 0.0, 0.0])),
+    }
+    sfm = {
+        "ok": True,
+        "poses": poses,
+        "points_3d": np.array([[-1.0, -0.5, 4.0], [1.0, 0.5, 6.0]]),
+        "registered_views": [0, 1, 2],
+        "n_points": 2,
+        "median_err_px": 0.0,
+        "rms_err_px": 0.0,
+    }
+    monkeypatch.setattr(world_engine, "reconstruct_sequence", lambda *a, **kw: dict(sfm))
+    monkeypatch.setattr(world_engine, "lift_entities_from_sfm", lambda *a, **kw: {"n_entities": 0})
+    images = [np.full((48, 64, 3), 128, dtype=np.uint8) for _ in poses]
+    return world_engine, images, T3.intrinsics(30.0, 64, 48), poses
+
+
+def test_dense_outputs_and_visibility_share_the_metric_world_frame(known_sfm_geometry, monkeypatch):
+    world_engine, images, intrinsics, poses = known_sfm_geometry
+    relative = WorldReconEngine()
+    relative.ingest_sequence(images, intrinsics, voxel_resolution=6)
+    real_visibility = world_engine.compute_visibility_grid
+    visibility_inputs = []
+
+    def observe_visibility(occupied, bounds, camera, positions, size):
+        visibility_inputs.append((bounds, positions))
+        return real_visibility(occupied, bounds, camera, positions, size)
+
+    monkeypatch.setattr(world_engine, "compute_visibility_grid", observe_visibility)
+    metric = WorldReconEngine()
+    scale = 2.5
+    result = metric.ingest_sequence(
+        images, intrinsics, voxel_resolution=6,
+        baseline_prior=("cam_0", "cam_1", scale),
+    )
+
+    assert result["scale_used"] == pytest.approx(scale)
+    for key in ("bounds", "centers", "voxel_size"):
+        np.testing.assert_allclose(
+            metric.last_voxels[key], np.asarray(relative.last_voxels[key]) * scale,
+        )
+    np.testing.assert_array_equal(metric.last_voxels["occupied"], relative.last_voxels["occupied"])
+    np.testing.assert_allclose(
+        metric.last_mesh["vertices"], relative.last_mesh["vertices"] * scale, atol=1e-12,
+    )
+    bounds, metric_poses = visibility_inputs[0]
+    np.testing.assert_allclose(bounds, metric.last_voxels["bounds"])
+    for view, (rotation, translation) in poses.items():
+        np.testing.assert_allclose(metric_poses[view][0], rotation)
+        np.testing.assert_allclose(metric_poses[view][1], translation * scale)
+        np.testing.assert_allclose(metric.last_sfm["poses"][view][1], translation)
+
+
+def test_failed_ingest_preserves_artifacts_from_last_success(known_sfm_geometry):
+    from lingshu.world.recon.reconstruct.metric_scale import MetricScaleError
+
+    _, images, intrinsics, _ = known_sfm_geometry
+    engine = WorldReconEngine()
+    engine.ingest_sequence(images, intrinsics, voxel_resolution=6)
+    names = ("last_sfm", "last_voxels", "last_mesh", "last_visibility", "last_worldstate")
+    before = {name: getattr(engine, name) for name in names}
+
+    with pytest.raises(MetricScaleError):
+        engine.ingest_sequence(
+            images, intrinsics, voxel_resolution=6,
+            baseline_prior=("cam_0", "missing", 2.5),
+        )
+
+    assert all(getattr(engine, name) is before[name] for name in names)
