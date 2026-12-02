@@ -88,6 +88,8 @@ class Studio:
             "打开会话": "database",
             "演示": "shapes",
             "实拍示例": "film",
+            "视觉行动": "scan",
+            "推进一帧": "play",
             "重新框选": "scan",
             "开始分析": "play",
             "播放": "play-dark",
@@ -135,6 +137,7 @@ class Studio:
         self.button(top, "打开会话", self.open_db).pack(side="right", padx=8)
         self.button(top, "实拍示例", self.real_demo).pack(side="right", padx=(6, 0))
         self.button(top, "演示", self.load_demo).pack(side="right")
+        self.button(top, "视觉行动", self.visual_approach).pack(side="right", padx=6)
         bottom = tk.Frame(self.root, bg="#dce2d7", padx=13, pady=4)
         bottom.pack(side="bottom", fill="x")
         tk.Label(
@@ -722,6 +725,74 @@ class Studio:
                 self.status.set("已导出  " + str(path))
             except self.session_errors as e:
                 self.fail(e)
+
+    def visual_approach(self):
+        from .approach import HEIGHT, WIDTH, VisualApproach
+
+        existing = self.root.children.get("visual_approach")
+        if existing is not None:
+            existing.lift()
+            return
+        self.stop_playback()
+        window = tk.Toplevel(self.root, name="visual_approach")
+        window.title("视觉行动 · 标定平面模拟")
+        window.transient(self.root)
+        side = tk.StringVar(window, "right")
+        occluded = tk.BooleanVar(window, False)
+        status = tk.StringVar(window)
+        demo = VisualApproach(side.get())
+        toolbar = ttk.Frame(window, padding=8)
+        toolbar.pack(fill="x")
+        canvas = tk.Canvas(window, width=WIDTH * 2, height=HEIGHT * 2,
+                           bg="#1c262d", highlightthickness=0)
+        canvas.pack(padx=8)
+
+        def draw():
+            image = Image.fromarray(demo.image).resize((WIDTH * 2, HEIGHT * 2), Image.Resampling.NEAREST)
+            canvas.photo = ImageTk.PhotoImage(image, master=window)
+            canvas.delete("all")
+            canvas.create_image(0, 0, anchor="nw", image=canvas.photo)
+            for obj in demo.camera.objects:
+                if obj["label"] != "body" and obj["id"] != demo.target_track:
+                    continue
+                x, y, w, h = obj["box"]
+                canvas.create_rectangle(2 * x - 2, 2 * y - 2, 2 * (x + w) + 2, 2 * (y + h) + 2,
+                                        outline="white")
+                label_y = 2 * (y + h) + 12 if obj["label"] == "body" else 2 * y - 12
+                canvas.create_text(2 * x + w, label_y, fill="white",
+                                   text="身体" if obj["label"] == "body" else obj["id"])
+
+        def initial_status():
+            status.set(f"第 0 帧　目标 {demo.target_track} 已观测")
+            draw()
+
+        def restart():
+            nonlocal demo
+            demo = VisualApproach(side.get())
+            occluded.set(False)
+            initial_status()
+
+        def advance():
+            row = demo.step(occlude=occluded.get())
+            action = {"east": "向东", "west": "向西", "north": "向北", "south": "向南",
+                      "stay": "原地", None: "等待观测"}[row["action"]]
+            seen = "已观测" if row["visibility"] == "observed" else "位置未知"
+            before, after = row["distance_before"], row["distance_after"]
+            distance = (f"距离 {before:g} → {after:g} 场景单位" if after is not None
+                        else "距离变化待核验")
+            status.set(f"第 {row['frame']} 帧　{action}　目标 {demo.target_track} {seen}\n{distance}")
+            draw()
+
+        for value, label in (("left", "左目标"), ("right", "右目标")):
+            ttk.Radiobutton(toolbar, text=label, variable=side, value=value,
+                            command=restart).pack(side="left")
+        ttk.Checkbutton(toolbar, text="遮挡目标", variable=occluded).pack(side="right")
+        tk.Label(window, textvariable=status, height=2, anchor="w", justify="left").pack(fill="x", padx=8)
+        controls = ttk.Frame(window, padding=8)
+        controls.pack(fill="x")
+        self.button(controls, "重置", restart).pack(side="left")
+        self.button(controls, "推进一帧", advance, True).pack(side="right")
+        initial_status()
 
     def close_panel(self):
         if self.review_stop is not None:
