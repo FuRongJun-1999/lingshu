@@ -46,7 +46,7 @@ class WorldReconEngine:
     def ingest_sequence(
         self,
         images: Sequence[Array],
-        K: Array,
+        K: Optional[Array] = None,
         *,
         undistort_fn: Optional[Callable[[Array], Array]] = None,
         image_size: Optional[Sequence[float]] = None,
@@ -58,12 +58,22 @@ class WorldReconEngine:
         t: float = 0.0,
         seed: int = 0,
     ) -> Dict[str, Any]:
-        """摄入一段多视角图像序列，完成端到端重建、米制对齐与 4D 时序融合。"""
+        """摄入一段多视角图像序列，完成端到端重建、米制对齐与 4D 时序融合。若 K 为 None 则自动自标定。"""
         if len(images) < 3:
             raise WorldReconEngineError("ingest_sequence: 至少需要 3 帧图像")
         h, w = images[0].shape[:2]
         img_sz = (float(w), float(h)) if image_size is None else (float(image_size[0]), float(image_size[1]))
-        K = np.asarray(K, dtype=np.float64)
+
+        if K is None:
+            from .self_calib import self_calibrate_sequence
+            sc_res = self_calibrate_sequence(images, seed=seed)
+            if not sc_res.get("ok"):
+                return {"ok": False, "stage": "self_calib", "reason": sc_res.get("reason")}
+            K = np.asarray(sc_res["K"], dtype=np.float64)
+            if undistort_fn is None:
+                undistort_fn = sc_res["undistort_fn"]
+        else:
+            K = np.asarray(K, dtype=np.float64)
 
         sfm_res = reconstruct_sequence(
             images, K, undistort_fn=undistort_fn, image_size=img_sz, seed=seed
