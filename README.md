@@ -88,8 +88,9 @@ Pillow 12.3.0——`pyproject.toml` 中 extras 的版本区间由此收敛，**�
 
 ### 桥接（进程外适配器 · 不进 wheel）
 
-[`bridges/`](bridges/) 是**进程外**适配器（当前为 Blender 世界模型桥
-[`bridges/blender/wm_bridge/`](bridges/blender/wm_bridge/)）：它在**宿主进程之外**（Blender 运行时）
+[`bridges/dsh/`](bridges/dsh/) 让 DSH 智能体在无窗口的模拟场景中直接调用身体的视觉行动循环。给出“靠近右边的目标”即可运行，回执包含到达状态、移动步数、最后一次观测和待核验的动作帧。
+
+[Blender 世界模型桥](bridges/blender/wm_bridge/) 在**宿主进程之外**（Blender 运行时）
 充当世界模型的外部观察者 / 真值源，并供货几何与锚点，经 stdio/HTTP 与仓内对接。
 它**刻意不进 `lingshu` 包、不进 wheel**——`pyproject.toml` 的 `packages.find` 只收 `lingshu*`，
 仓内依赖列表也不引入 `bpy`（Blender 内置模块，非 PyPI 包，无法在 `pyproject.toml` 声明）；

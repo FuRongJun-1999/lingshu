@@ -104,29 +104,72 @@ class VisualApproach:
         self.image = self.camera.render(markers)
         return self.camera.measure(tick, self.image, self.body)
 
+    def observed_target_position(self):
+        observed = self.loop.explorer.history[-1]["entities"].get(self.target_track)
+        return [round(p, 4) for p in observed["pos"]] if observed else None
+
     def step(self, *, occlude=False):
         self.occluded_tick = self.world.tick_count + 1 if occlude else None
         rec = self.loop.step()
         trace = rec["L7_action"]
         executed = trace["executed"] or {}
         before, after = executed.get("distance_before"), executed.get("distance_after")
-        observed = self.loop.explorer.history[-1]["entities"].get(self.target_track)
+        position = self.observed_target_position()
         return {"frame": self.world.tick_count, "target_track": self.target_track,
-                "visibility": "observed" if observed else "unknown",
-                "target_position": [round(p, 4) for p in observed["pos"]] if observed else None,
+                "visibility": "observed" if position is not None else "unknown",
+                "target_position": position,
                 "action": trace["chosen_action"], "action_status": trace["status"],
                 "distance_before": before, "distance_after": after,
                 "closer": after < before if before is not None and after is not None else None,
                 "feedback": (trace["outcome"] or {}).get("target_error_status")}
 
 
-def run_approach(side, steps, occluded_frames=()):
+def _occlusion_schedule(steps, occluded_frames):
     if type(steps) is not int or not 1 <= steps <= 120:
         raise ValueError("steps must be an integer between 1 and 120")
-    hidden = set(occluded_frames)
-    if any(type(n) is not int or not 1 <= n <= steps for n in hidden):
-        raise ValueError("occluded frames must be integers between 1 and steps")
+    hidden = set()
+    for n in occluded_frames:
+        if type(n) is not int or not 1 <= n <= steps:
+            raise ValueError("occluded frames must be integers between 1 and steps")
+        hidden.add(n)
+    return hidden
+
+
+def run_approach(side, steps, occluded_frames=()):
+    hidden = _occlusion_schedule(steps, occluded_frames)
     demo = VisualApproach(side)
     return {"scene": "simulated_marker_plane", "units": "scene_units", "side": side,
             "target_track": demo.target_track,
             "steps": [demo.step(occlude=n in hidden) for n in range(1, steps + 1)]}
+
+
+def run_approach_goal(side, max_steps=12, occluded_frames=()):
+    """Run one simulated goal until the camera verifies arrival or the frame budget expires."""
+    hidden = _occlusion_schedule(max_steps, occluded_frames)
+    demo = VisualApproach(side)
+    last_seen = {"frame": 0, "position": demo.observed_target_position()}
+    last_measured = None
+    movements = 0
+    unseen = []
+    unverified = []
+    status = "step_limit"
+    for frame in range(1, max_steps + 1):
+        row = demo.step(occlude=frame in hidden)
+        if row["target_position"] is None:
+            unseen.append(frame)
+        else:
+            last_seen = {"frame": frame, "position": row["target_position"]}
+        if row["action"] not in (None, "stay"):
+            movements += 1
+        if row["action"] is not None and row["distance_after"] is None:
+            unverified.append(frame)
+        if row["distance_after"] is not None:
+            last_measured = {"frame": frame, "distance": row["distance_after"]}
+            if row["distance_after"] == 0:
+                status = "reached"
+                break
+    return {"scene": "simulated_marker_plane", "units": "scene_units", "target": side,
+            "target_track": demo.target_track, "status": status, "frames": frame,
+            "movement_steps": movements, "last_observation": last_seen,
+            "last_measured_distance": last_measured, "unobserved_frames": unseen,
+            "unverified_action_frames": unverified}

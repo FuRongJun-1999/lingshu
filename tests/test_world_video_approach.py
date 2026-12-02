@@ -34,6 +34,30 @@ def test_cli_reports_unknown_and_waits_for_selected_track(capsys):
     assert resumed["target_track"] == first["target_track"] and resumed["closer"]
 
 
+def test_goal_stops_at_measured_arrival_and_keeps_unverified_action():
+    from lingshu.world_video.approach import run_approach_goal
+
+    result = run_approach_goal("right", occluded_frames=[2, 3])
+    assert result["status"] == "reached"
+    assert (result["frames"], result["movement_steps"]) == (8, 6)
+    assert result["last_measured_distance"] == {"frame": 8, "distance": 0}
+    assert result["last_observation"] == {"frame": 8, "position": [18, 1.5, 12]}
+    assert result["unverified_action_frames"] == [2]
+    assert result["unobserved_frames"] == [2, 3]
+
+
+@pytest.mark.parametrize(("hidden", "last_seen", "last_distance"), [
+    ([1, 2], 0, None), ([2], 1, {"frame": 1, "distance": 5}),
+])
+def test_goal_budget_preserves_last_measurements(hidden, last_seen, last_distance):
+    from lingshu.world_video.approach import run_approach_goal
+
+    result = run_approach_goal("left", 2, hidden)
+    assert result["status"] == "step_limit"
+    assert result["last_observation"] == {"frame": last_seen, "position": [6, 1.5, 12]}
+    assert result["last_measured_distance"] == last_distance
+
+
 def test_expired_track_is_not_replaced_by_an_identical_visible_marker():
     from lingshu.world_video.approach import VisualApproach
     from lingshu.world_video.engine import VideoWorld
