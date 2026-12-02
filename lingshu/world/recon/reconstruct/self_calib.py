@@ -207,21 +207,30 @@ def self_calibrate_sequence(
     op_arr = np.asarray(obs_pt, dtype=np.int64)
     oraw_arr = np.asarray(obs_raw, dtype=np.float64)
 
-    final_rms = float("inf")
+    final_rms = None
     for _ in range(int(alt_iters)):
-        # 1. 固定外参与点，优化 (f, k1)
-        f_cur, k1_cur, _c = _refine_fk1_gn(
+        candidate_f, candidate_k1, _cost = _refine_fk1_gn(
             Rs, ts, Xs, oc_arr, op_arr, oraw_arr, float(w), float(h), f_cur, k1_cur
         )
-        # 2. 用更新后的 (f, k1) 去畸变，跑 sparse_bundle_adjust 更新外参与 3D 点
-        K_cur = T3.intrinsics(f_cur, w, h)
-        und_fn = make_radial_undistort(f_cur, w / 2.0, h / 2.0, k1_cur)
+        if not (math.isfinite(candidate_f) and candidate_f > 0 and math.isfinite(candidate_k1)):
+            break
+        candidate_K = T3.intrinsics(candidate_f, w, h)
+        und_fn = make_radial_undistort(candidate_f, w / 2.0, h / 2.0, candidate_k1)
         uv_und = und_fn(oraw_arr)
-        ba = sparse_bundle_adjust(K_cur, Rs, ts, Xs, oc_arr, op_arr, uv_und, iters=25)
-        if ba.get("ok"):
-            Rs, ts, Xs = ba["Rs"], ba["ts"], ba["points_3d"]
-            final_rms = float(ba["rms_err_px"])
+        ba = sparse_bundle_adjust(candidate_K, Rs, ts, Xs, oc_arr, op_arr, uv_und, iters=25)
+        if not ba.get("ok"):
+            break
+        candidate_rms = float(ba["rms_err_px"])
+        if not math.isfinite(candidate_rms):
+            break
 
+        # 内参、外参和残差一起更新，避免返回来自不同迭代的结果。
+        f_cur, k1_cur = candidate_f, candidate_k1
+        Rs, ts, Xs = ba["Rs"], ba["ts"], ba["points_3d"]
+        final_rms = candidate_rms
+
+    if final_rms is None:
+        return {"ok": False, "reason": "自标定未得到具有有限重投影误差的有效解"}
     und_final = make_radial_undistort(f_cur, w / 2.0, h / 2.0, k1_cur)
     return {
         "ok": True,
