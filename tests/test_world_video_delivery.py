@@ -234,6 +234,38 @@ def test_model_normalization_matches_float_reference(video_backend):
         np.testing.assert_array_equal(RegionTracker._blob(image), cv2.dnn.blobFromImage(normalized))
 
 
+def test_weak_edge_peak_checks_target_texture_after_restore(tmp_path, monkeypatch, video_backend):
+    import cv2
+    from lingshu.world_video import perception
+
+    class FixedPeak:
+        def setInput(self, blob, name):
+            pass
+
+        def forward(self, names):
+            response = np.zeros((16, 16), np.float32)
+            response[8, 3] = 0.34
+            sizes = np.full((2, 16, 16), 0.25, np.float32)
+            offsets = np.full_like(sizes, 0.5)
+            return response, sizes, offsets
+
+    (tmp_path / "vittrack.onnx").touch()
+    monkeypatch.setattr(perception, "ASSETS", tmp_path)
+    monkeypatch.setattr(cv2.dnn, "readNetFromONNX", lambda buffer: FixedPeak())
+    roi = [64, 64, 32, 32]
+    textured = np.random.default_rng(31).integers(0, 256, (160, 160, 3), dtype=np.uint8)
+    tracker = perception.RegionTracker(roi)
+    tracker.observe(textured)
+    checkpoint = tracker.state()
+    for active in (tracker, perception.RegionTracker(roi, checkpoint)):
+        assert active.observe(np.full_like(textured, 120)) == []
+        assert active.box == checkpoint["box"] and active.size == checkpoint["size"]
+        assert active.misses == 1
+        obs, = active.observe(textured)
+        assert obs["box"][0] < roi[0]
+        assert 0.20 <= obs["score"] < 0.65 and active.misses == 0
+
+
 def test_resume_requires_explicit_source(tmp_path, monkeypatch):
     from lingshu.world_video.__main__ import main
 

@@ -148,6 +148,20 @@ class ObjectDetector:
         ]
 
 
+def _appearance_patch(frame, box):
+    import cv2
+
+    x, y, w, h = box
+    gray = cv2.cvtColor(frame[y : y + h, x : x + w], cv2.COLOR_BGR2GRAY)
+    return cv2.resize(gray, (32, 32))
+
+
+def _patch_detail(patch):
+    import cv2
+
+    return cv2.mean(cv2.absdiff(patch, cv2.blur(patch, (3, 3))))[0]
+
+
 class RegionTracker:
     """ViTTrack with an explicit serializable template and prior rectangle."""
 
@@ -172,10 +186,12 @@ class RegionTracker:
             image = cv2.imdecode(data, cv2.IMREAD_COLOR)
             self.net.setInput(self._blob(image), "template")
         self.appearance = None
+        self.reference_detail = 0.0
         if state and state.get("appearance"):
             self.appearance = np.frombuffer(
                 base64.b64decode(state["appearance"]), np.uint8
             ).reshape(32, 32)
+            self.reference_detail = _patch_detail(self.appearance)
 
     def state(self):
         return {
@@ -254,10 +270,8 @@ class RegionTracker:
                 "ascii"
             )
             self.net.setInput(self._blob(image), "template")
-            x, y, w, h = self.box
-            self.appearance = cv2.resize(
-                cv2.cvtColor(frame[y : y + h, x : x + w], cv2.COLOR_BGR2GRAY), (32, 32)
-            )
+            self.appearance = _appearance_patch(frame, self.box)
+            self.reference_detail = _patch_detail(self.appearance)
             score = 1.0
         else:
             factor = 4 + min(2, self.misses // 3)
@@ -288,7 +302,9 @@ class RegionTracker:
             np.log(weights, out=log_support, where=weights > 0)
             shape_weight = 0.15
             row, col = np.unravel_index((log_support - shape_weight * distortion).argmax(), weights.shape)
-            score = float(weights[row, col])
+            # Keep the full position prior for ranking. A strong peak near the
+            # search boundary can still be an observation of a fast target.
+            score = float(response[row, col] * (0.5 + 0.5 * self.window[row, col]))
             if score < 0.20:
                 self.misses += 1
                 return []
@@ -312,6 +328,11 @@ class RegionTracker:
             ):
                 self.misses += 1
                 return []
+            if score < 0.65 and self.reference_detail > 0:
+                # A weak peak on a smooth background can survive the geometry checks.
+                if _patch_detail(_appearance_patch(frame, box)) < 0.20 * self.reference_detail:
+                    self.misses += 1
+                    return []
             self.box = box
             self.size = [bw, bh]
             self.misses = 0
