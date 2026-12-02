@@ -21,6 +21,7 @@ Run:
 from __future__ import annotations
 
 import json
+import math
 import random
 import sqlite3
 import sys
@@ -579,6 +580,30 @@ def test_all_seeds_inhibited_preserves_exact_audit_max_act(backend, tmp_path):
         got_steps = [s for s in _read_last_audit(audit)["steps"] if s["phase"] == "propagate"]
         assert got_steps == ref["prop_steps"]
         assert got_steps[0]["max_act"] == pytest.approx(0.125, abs=1e-4)
+    finally:
+        con.close()
+
+
+def test_pruning_preserves_neighbors_at_the_float32_workset_floor(backend, tmp_path):
+    nodes = [
+        ("seed", "锚点", "[]", "{}"),
+        ("neighbor", "邻居", "[]", "{}"),
+    ]
+    edges = [("e", "seed", "neighbor", "causal", None, 0.5)]
+    edge_score = np.float32(EDGE_BASE_DECAY["causal"] * cond_match({}, {}))
+    rounded_floor = math.nextafter(float(edge_score), math.inf)
+    higher_floor = float(np.nextafter(edge_score, np.float32(1.0)))
+    con = _create_raw_graph_db(":memory:", nodes, edges)
+    audit = tmp_path / "float32_floor.jsonl"
+    try:
+        eng = ActivationEngine(conn=con, audit_path=str(audit))
+        for floor, keeps_neighbor in [(rounded_floor, True), (higher_floor, False)]:
+            ref = _reference_activate(con, "锚点", hops=1, act_floor=floor)
+            eng.activate("锚点", hops=1, act_floor=floor)
+            expected = dict(ref["members"])
+            assert ("neighbor" in expected) is keeps_neighbor
+            assert eng.carry_vector() == expected
+            assert _read_last_audit(audit)["steps"][-1] == ref["prop_steps"][0]
     finally:
         con.close()
 
