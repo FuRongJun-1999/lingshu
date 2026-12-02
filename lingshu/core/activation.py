@@ -1123,7 +1123,9 @@ class ActivationEngine:
                     else:
                         uninh = active[~self._inh_dst_mask[active]]
                         m_safe = float(act[uninh].max()) if uninh.size else 0.0
-                    prune_floor = min(float(act_floor), m_safe)
+                    # Workset membership compares a float32 array to the floor.
+                    # Keep edges that round onto that same boundary.
+                    prune_floor = float(np.float32(min(float(act_floor), m_safe)))
                 else:
                     prune_floor = 0.0
                 prop, vis, pru = self._propagate_excitatory(
