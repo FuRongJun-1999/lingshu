@@ -61,10 +61,7 @@ except Exception:
     ACTION_DELTAS: Dict[str, Tuple[float, float]] = {}
     ACTION_NAMES: Tuple[str, ...] = ()
 
-try:
-    from .curiosity_explorer import CuriosityExplorer
-except ImportError:
-    from .curiosity_explorer import CuriosityExplorer
+from .curiosity_explorer import CuriosityExplorer, InvalidObservationFrame, ObservationSource
 
 
 #: F08 合法行动策略（fail-closed 白名单；未知策略名在 configure_action 即拒）
@@ -205,7 +202,7 @@ class ActionDecision:
     # ---- 决策面 ----
 
     def decide(self, explorer, predictions: Optional[Dict] = None,
-               cold_start: bool = False) -> Dict:
+               cold_start: bool = False, *, require_fresh: bool = False) -> Dict:
         """候选未来 → 评分 → 确定性择优；返回本 tick 行动留痕（未执行）。"""
         trace: Dict = {"enabled": True, "status": "ok",
                        "entity": self.entity_id, "target": self.target_ref(),
@@ -226,12 +223,14 @@ class ActionDecision:
                 "policy": self.policy, "fixed_action": self.fixed_action,
                 "decision_tick": explorer.tick, "expected_observation_tick": explorer.tick + 1}
         node = explorer.nodes.get(self.entity_id)
-        if node is None:
+        if node is None or (require_fresh and node.last_seen != explorer.tick):
             trace["status"] = "controlled_unobserved"
             self.last_trace = trace
             return trace
         forecast = self.forecast_target(explorer, predictions)
-        if forecast is None:
+        stale_target = (require_fresh and self.target_kind == "entity" and forecast is not None
+                        and explorer.nodes[self.target].last_seen != explorer.tick)
+        if forecast is None or stale_target:
             trace["status"] = "target_unobserved"
             self.last_trace = trace
             return trace
@@ -524,11 +523,19 @@ class SevenLayerLoop:
 
     def __init__(self, size: int = 24, ground_level: int = 1, seed: int = 42,
                  window: int = 6, budget: int = 2, policy: str = "curiosity",
-                 world: Optional[SceneSimulator] = None):
+                 world: Optional[SceneSimulator] = None, *,
+                 observation_source: Optional[ObservationSource] = None):
+        """An optional source maps a simulator tick to visible IDs with category and pos.
+
+        Positions must be calibrated into the actuator's scene coordinates. Omit
+        missing IDs (or return an empty frame). Only the body ID must match the
+        actuator; a selected target keeps its sensor ID throughout the action.
+        """
         self.world = world or SceneSimulator(size=size, ground_level=ground_level,
                                              seed=seed)
         self.explorer = CuriosityExplorer(size=size, ground_level=ground_level,
-                                          seed=seed, window=window, world=self.world)
+                                          seed=seed, window=window, world=self.world,
+                                          observation_source=observation_source)
         self.budget = max(1, int(budget))
         # issue #233（B）：策略名白名单 fail-closed——未知策略在构造点即拒，
         # 不再「拼错即静默轮询、审计照抄拼错的策略名」。
@@ -627,9 +634,10 @@ class SevenLayerLoop:
         if isinstance(target, str):
             if target == entity_id:
                 raise ValueError("目标不能是受控实体自身（%r）" % (target,))
-            if target not in self.world.entities:
+            available = self.explorer.available_entities()
+            if target not in available:
                 raise ValueError("目标实体 %r 不在场景中（现有：%s）"
-                                 % (target, "/".join(sorted(self.world.entities))))
+                                 % (target, "/".join(sorted(available))))
             return "entity", target
         if isinstance(target, (tuple, list)):
             if len(target) != 3:
@@ -652,6 +660,9 @@ class SevenLayerLoop:
         req = [act.entity_id]
         if act.target_kind == "entity" and act.target != act.entity_id:
             req.append(act.target)
+        if self.explorer.observation_source is not None:
+            # Keep looking for a selected track while the sensor cannot see it.
+            return req
         return [e for e in req if e in self.world.entities]
 
     def _ensure_action_observations(self, act: ActionDecision
@@ -663,6 +674,10 @@ class SevenLayerLoop:
         观测——重复观测会在运动窗口里插入 0 位移读数，把学得速度估计拉低。
         """
         req = self._required_observations(act)
+        if self.explorer.observation_source is not None:
+            cold_start = not self.explorer.history
+            self.explorer.observe(entities=req)
+            return req, cold_start
         missing = [e for e in req if e not in self.explorer.nodes]
         if not missing:
             return req, False
@@ -701,6 +716,11 @@ class SevenLayerLoop:
         else:
             observed_target = [round(float(v), 4) for v in act.target]
             fresh = True
+        if self.explorer.observation_source is not None:
+            if self_node is None or self_node.last_seen != self_tick:
+                observed_self = None
+            if not fresh:
+                observed_target = None
         if act.feedback_policy == "qualified":
             return act.observe_outcome(trace, observed_self, observed_target, fresh,
                 self_fresh=bool(self_node is not None and self_node.last_seen == self_tick),
@@ -709,17 +729,21 @@ class SevenLayerLoop:
 
     # ---- 七层一步 ----
 
-    def _verify(self, predictions: Dict) -> Dict:
+    def _verify(self, predictions: Dict, *, frame_available: bool = True) -> Dict:
         """L5 锚定验证：外部观察者全实体对比；无可比项时 hit_rate=None。"""
         hits, total = 0, 0
         point_hits = 0
         distances, bounds = [], []
         details = []
+        external = self.explorer.observation_source is not None
+        observed = self.world.entities
+        if external:
+            observed = self.explorer._sensor_frame() if frame_available else {}
         for eid, p in predictions.items():
-            e = self.world.entities.get(eid)
+            e = observed.get(eid)
             if e is None:
                 continue
-            dist = math.dist(p["predicted"], tuple(e.pos))
+            dist = math.dist(p["predicted"], e["pos"] if external else e.pos)
             distances.append(dist)
             bounds.append(p["bound"])
             point_hits += dist < self.explorer.hit_threshold
@@ -793,14 +817,17 @@ class SevenLayerLoop:
         rec["L4_prediction"] = {"predictions": pred["predictions"]}
         # F08 行动决策（紧随 L4：候选未来复用同一份学得模型预测）
         if act is not None:
+            external = self.explorer.observation_source is not None
             trace = act.decide(self.explorer, predictions=pred["predictions"],
-                               cold_start=cold_start)
+                               cold_start=cold_start, require_fresh=external)
             rec["L7_action"] = trace
             self._action_log.append(trace)
             if trace.get("status") == "ok":
                 # 真实执行交给 simulator（actuator）；决策值只在这里落地
                 self.world.set_command(act.entity_id, trace["chosen_action"],
                                        act.step_size)
+            elif external:
+                self.world.clear_command(act.entity_id)
             else:
                 # 决策面拿不到必要观测 ⇒ 显式告警 + 本 tick 不登记动作（不猜、
                 # 不静默按旧动作执行）；留痕里的 status 已写明原因。
@@ -813,15 +840,24 @@ class SevenLayerLoop:
         rec["L6_physics"] = {"world_tick": self.world.tick_count,
                              "entities": len(self.world.entities)}
         # L1 感知机（好奇选定的实体，缸中之脑）
-        self.explorer.observe(entities=chosen)
-        anomalies = self.explorer._count_anomalies(chosen)
-        rec["L1_perception"] = {"observed": list(chosen),
-                                "observed_count": len(chosen), "anomalies": anomalies}
+        frame_available = True
+        try:
+            self.explorer.observe(entities=chosen)
+        except InvalidObservationFrame:
+            # The simulator has already advanced. Keep the action receipt and defer feedback.
+            self.explorer.record_missing_frame()
+            frame_available = False
+        observed = [eid for eid in chosen if eid in self.explorer.history[-1]["entities"]]
+        anomalies = self.explorer._count_anomalies(observed)
+        rec["L1_perception"] = {"observed": observed,
+                                "observed_count": len(observed), "anomalies": anomalies}
+        if not frame_available:
+            rec["L1_perception"]["observation_status"] = "invalid_frame"
         if act is not None and rec["L7_action"].get("status") == "ok":
             # 后续观测 → 误差 → 修正下一步（只走观测面）
             self._finalize_action(act, rec["L7_action"])
         # L5 锚定验证（外部观察者全实体）
-        ver = self._verify(pred["predictions"])
+        ver = self._verify(pred["predictions"], frame_available=frame_available)
         rec["L5_verification"] = {key: val for key, val in ver.items() if key != "details"}
         if ver["hit_rate"] is not None:
             self.hit_history.append(ver["hit_rate"])

@@ -197,7 +197,7 @@ def test_scanner_is_alive():
     # ——紧随其后的循环会对该集合逐个断言 `"def render(" in src`。
     assert pil_mods == set(WORLD_PIL_MODULES) | {"anim.py", "hex_gen.py", "hex_train.py",
                                                  "hexgen_c1_real.py", "hexgen_multi_seed.py",
-                                                 "noisy_shapes.py", "gui.py"}, (
+                                                 "noisy_shapes.py", "gui.py", "approach.py"}, (
         "引用 PIL 的模块集合与预期不符（扫描器或代码面已变）：%s" % sorted(pil_mods))
 
     # world 的 4 个 render 件确实各有 render()（Pillow 是它们的**常规路径**依赖）
