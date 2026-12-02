@@ -31,10 +31,25 @@ Windows，Python 3.13.14，60 帧静止目标完整行动循环。基线为 `4e3
 
 从实拍 AVI 新建会话，在 60 帧暂停时有 4 次待核验，续跑至完成后与随仓会话的上述读数一致。另对 240 帧合成形状视频执行相同流程，239 次配对的平均误差为 2.158 像素，原地基线为 4.367 像素，末帧有 1 次预测落在片尾以外。
 
-在完整安装依赖的源码目录执行以下命令。将 `--checkout` 指向基线签出可以使用同一个脚本计时改前实现。
+## 从干净签出复跑
+
+在仓库根目录安装视频和测试依赖。首次运行准备脚本会下载并校验两个 OpenCV Zoo 模型，用随仓的 `real-demo.avi` 生成 `example.sqlite`。
 
 ```sh
+python -m pip install -e ".[video,dev]"
+python tools/world_video/prepare_assets.py
 python bench/bench_visual_approach.py --frames 60 --repeats 5
 python -m lingshu.world_video forecasts lingshu/world_video/assets/example.sqlite
 python -m pytest -q tests/test_visual_forecast_review.py tests/test_world_video_approach.py tests/test_world_video_delivery.py
+```
+
+对照计时时，将同一脚本的 `--checkout` 指向 `4e36c1c` 的独立签出，保持解释器和帧数一致。按场景比较 `median_ms` 和 `receipt_sha256`。
+
+要复算暂停和续跑读数，为下面的 `review-real.sqlite` 选一个新的会话路径。第一次 `forecasts` 应报告 4 次 `pending`。续跑后该值为 0，`overall` 与上面生成的示例会话一致。
+
+```sh
+python -m lingshu.world_video analyze lingshu/world_video/assets/real-demo.avi review-real.sqlite --limit 60
+python -m lingshu.world_video forecasts review-real.sqlite
+python -m lingshu.world_video resume review-real.sqlite --source lingshu/world_video/assets/real-demo.avi
+python -m lingshu.world_video forecasts review-real.sqlite
 ```
