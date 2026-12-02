@@ -58,7 +58,7 @@ gen-diffusion = ["torch", "diffusers"]
 #                          `import librosa`（外部音频离线分析；分析后固化为
 #                          wmmv.score/1，执行期零依赖；见 §3.5.2 已裁 D2）
 film-audio = ["librosa"]
-# dev = 开发/测试面：pytest（运行器）+ PyYAML（**测试件的运行依赖**）。
+# dev = 开发/测试面：pytest（运行器）+ PyYAML（**测试件的运行依赖**）+ MCP SDK（DSH 身体桥的 stdio 回归测试）。
 #   PyYAML 之所以落 dev 而非新建 tools extra / 不入 full：tools/ 不进 wheel
 #   （本文件 packages.find 只收 lingshu*），该依赖只在「本仓开发：跑本仓测试 / 驱动 tools/」
 #   场景下被拉起——tests/test_coggraph_public_paths.py 子进程调用 tools/coggraph/export_coggraph.py，
@@ -66,7 +66,7 @@ film-audio = ["librosa"]
 #   门禁装 `.[full,dev]` 拿不到 PyYAML，出现「本机装了 PyYAML 而绿 / CI 红」的回归。
 #   `pytest-xdist` 同理落 dev：它只是**并行跑**同一套测试的加速器（本机实测
 #   全量 483s → 176s，`-n 4 --dist loadfile`），不引入任何运行时依赖。
-dev = ["pytest", "PyYAML>=6.0,<7", "pytest-xdist>=3.6,<4", "markdown-it-py"]
+dev = ["pytest", "PyYAML>=6.0,<7", "pytest-xdist>=3.6,<4", "markdown-it-py", "mcp>=1.30,<2"]
 #   ^ #604 守卫（tests/test_issue604_repro_html_end_guard.py）的渲染真值对表依赖：
 #     importorskip 守卫的**测试件运行依赖**（与 PyYAML 同形入 dev）；不设版本区间——
 #     markdown-it-py 未入 README「已测版本矩阵」（与 scipy/torch 的「要设区间先补实测」口径同）。

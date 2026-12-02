@@ -1,4 +1,5 @@
 import json
+import math
 import sys
 
 import pytest
@@ -32,6 +33,115 @@ def test_cli_reports_unknown_and_waits_for_selected_track(capsys):
     assert wait["action"] is back["action"] is None
     assert back["visibility"] == "observed" and back["feedback"] is None
     assert resumed["target_track"] == first["target_track"] and resumed["closer"]
+
+
+def test_goal_stops_at_measured_arrival_and_keeps_unverified_action():
+    from lingshu.world_video.approach import run_approach_goal
+
+    result = run_approach_goal("right", occluded_frames=[2, 3])
+    assert result["status"] == "reached"
+    assert (result["frames"], result["movement_steps"]) == (8, 6)
+    assert result["last_measured_distance"] == {"frame": 8, "distance": 0}
+    assert result["last_observation"] == {"frame": 8, "position": [18, 1.5, 12]}
+    assert result["unverified_action_frames"] == [2]
+    assert result["unobserved_frames"] == [2, 3]
+
+
+def test_reacquisition_confirms_arrival_without_verifying_the_occluded_action():
+    from lingshu.world_video.approach import run_approach, run_approach_goal
+
+    rows = run_approach("right", 7, [6])["steps"]
+    hidden, visible = rows[-2:]
+    assert hidden["action"] == "east" and hidden["prediction"]["for_frame"] == 6
+    assert hidden["feedback"] == "feedback_deferred" and hidden["target_error"] is None
+    assert hidden["observed_distance"] is None
+    assert hidden["at_goal"] is None and hidden["body_position"] is not None
+    assert visible["action"] is visible["prediction"] is visible["distance_after"] is None
+    assert visible["at_goal"] and visible["observed_distance"] == 0
+
+    result = run_approach_goal("right", 7, [6])
+    assert result["status"] == "reached" and result["movement_steps"] == 6
+    assert result["last_measured_distance"] == {"frame": 7, "distance": 0}
+    assert result["unverified_action_frames"] == [6]
+    assert result["body_unobserved_frames"] == []
+    assert result["first_action_changed_by_forecast"] is None
+
+
+@pytest.mark.parametrize(("side", "greedy_action"), [("left", "west"), ("right", "east")])
+def test_patrol_forecast_changes_the_action_before_the_verifying_frame(side, greedy_action, capsys):
+    from lingshu.world_video.__main__ import main
+
+    assert main(["approach", "--target", side, "--target-motion", "patrol", "--steps", "5"]) == 0
+    rows = json.loads(capsys.readouterr().out)["steps"]
+    assert rows[0]["prediction"]["model_ready"] is False
+    step = rows[-1]
+    prediction = step["prediction"]
+    assert prediction["model_ready"] and (prediction["from_frame"], prediction["for_frame"]) == (4, 5)
+    assert prediction["observed_target"] == rows[-2]["target_position"]
+    assert prediction["predicted_target"] != prediction["observed_target"]
+    candidates = prediction["candidates"]
+    for choice in candidates:
+        assert choice["score"] == round(math.dist(choice["predicted_self"], prediction["predicted_target"]), 4)
+    greedy = min(candidates, key=lambda c: math.dist(c["predicted_self"], prediction["observed_target"]))
+    assert greedy["action"] == prediction["greedy_current_choice"] == greedy_action
+    assert min(candidates, key=lambda c: c["score"])["action"] == step["action"] == "south"
+    assert step["target_error"] == round(math.dist(step["target_position"], prediction["predicted_target"]), 4)
+    assert step["feedback"] == "verified" and step["distance_after"] == step["observed_distance"]
+
+
+def test_hidden_patrol_keeps_the_pre_action_forecast_without_using_the_simulated_position():
+    from lingshu.world_video.approach import run_approach_goal
+
+    visible = run_approach_goal("right", 5, target_motion="patrol")["first_action_changed_by_forecast"]
+    result = run_approach_goal("right", 5, [5], target_motion="patrol")
+    hidden = result["first_action_changed_by_forecast"]
+    assert hidden["prediction"] == visible["prediction"] and hidden["action"] == visible["action"]
+    assert hidden["target_position"] is hidden["target_error"] is hidden["observed_distance"] is None
+    assert hidden["feedback"] == "feedback_deferred"
+    assert result["status"] == "step_limit" and result["unverified_action_frames"] == [5]
+    assert result["last_measured_distance"]["frame"] == 4
+
+
+@pytest.mark.parametrize(("motion", "hidden", "budget"), [
+    ("stationary", [6], 7), ("stationary", [1, 2, 3], 3), ("patrol", [], 24), ("patrol", [5, 6], 8),
+])
+def test_goal_forecast_quality_agrees_with_frame_receipts(motion, hidden, budget):
+    from lingshu.world_video.approach import run_approach, run_approach_goal
+
+    goal = run_approach_goal("right", budget, hidden, target_motion=motion)
+    rows = run_approach("right", goal["frames"], hidden, target_motion=motion)["steps"]
+    issued = [r for r in rows if r["prediction"] is not None]
+    verified = [r for r in issued if r["feedback"] == "verified"]
+    quality = goal["forecast_quality"]
+    total = quality["overall"]
+    assert quality["units"] == "scene_units" and quality["horizon_frames"] == 1
+    assert total["issued"] == len(issued) and quality["frames_without_action_forecast"] == len(rows) - len(issued)
+    assert total["verified"] == len(verified) and total["unobserved"] == len(issued) - len(verified)
+    assert total["pending"] == total["beyond_end"] == total["unqualified"] == 0
+    assert quality["by_group"]["cold_start"]["issued"] == 1
+    if not verified:
+        assert total["mean_error"] is total["mean_hold_error"] is total["skill_vs_hold"] is None
+        return
+    predicted = sum(math.dist(r["prediction"]["predicted_target"], r["target_position"]) for r in verified)
+    held = sum(math.dist(r["prediction"]["observed_target"], r["target_position"]) for r in verified)
+    assert total["mean_error"] == pytest.approx(predicted / len(verified))
+    assert total["mean_hold_error"] == pytest.approx(held / len(verified))
+    if held:
+        assert total["skill_vs_hold"] == pytest.approx(1 - predicted / held)
+    else:
+        assert total["skill_vs_hold"] is None
+
+
+@pytest.mark.parametrize(("hidden", "last_seen", "last_distance"), [
+    ([1, 2], 0, None), ([2], 1, {"frame": 1, "distance": 5}),
+])
+def test_goal_budget_preserves_last_measurements(hidden, last_seen, last_distance):
+    from lingshu.world_video.approach import run_approach_goal
+
+    result = run_approach_goal("left", 2, hidden)
+    assert result["status"] == "step_limit"
+    assert result["last_observation"] == {"frame": last_seen, "position": [6, 1.5, 12]}
+    assert result["last_measured_distance"] == last_distance
 
 
 def test_expired_track_is_not_replaced_by_an_identical_visible_marker():

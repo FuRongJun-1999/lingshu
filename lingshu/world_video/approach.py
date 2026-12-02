@@ -1,5 +1,7 @@
 """Visually guided approach on a calibrated, simulated marker plane."""
 
+import math
+
 import numpy as np
 from PIL import Image, ImageDraw
 
@@ -8,7 +10,7 @@ from lingshu.world.scene_simulator import SceneSimulator
 from lingshu.world.seven_layer_loop import SevenLayerLoop
 from lingshu.world.world3d import Camera3D
 
-from .engine import VideoWorld
+from .engine import ForecastComparison, VideoWorld
 from .perception import center
 
 
@@ -89,14 +91,23 @@ class MarkerCamera:
 class VisualApproach:
     """Select a camera track once, then step the seven-layer action loop."""
 
-    def __init__(self, side="right"):
+    def __init__(self, side="right", *, target_motion="stationary"):
         if side not in ("left", "right"):
             raise ValueError("target side must be left or right")
+        if target_motion not in ("stationary", "patrol"):
+            raise ValueError("target_motion must be stationary or patrol")
         self.side = side
         self.world = SceneSimulator(size=24, seed=7)
         self.body = self.world.add_entity("body", pos=(12, PLANE_Y, 12), speed=0)
-        self.targets = {name: self.world.add_entity("target", pos=(x, PLANE_Y, 12), speed=0)
-                        for name, x in (("left", 6), ("right", 18))}
+        self.targets = {}
+        for name, x in (("left", 6), ("right", 18)):
+            pos = (x, PLANE_Y, 12)
+            if name == side and target_motion == "patrol":
+                self.world.add_path("marker_patrol", [(x, PLANE_Y, 16), (x, PLANE_Y, 8)])
+                self.targets[name] = self.world.add_entity(
+                    "target", pos=pos, behavior="follow", goal="marker_patrol", speed=0.5)
+            else:
+                self.targets[name] = self.world.add_entity("target", pos=pos, speed=0)
         self.camera = MarkerCamera()
         self.occluded_tick = None
         self.loop = SevenLayerLoop(world=self.world, observation_source=self._observe)
@@ -118,29 +129,119 @@ class VisualApproach:
         self.image = self.camera.render(markers)
         return self.camera.measure(tick, self.image, self.body)
 
+    def _goal_observation(self):
+        entities = self.loop.explorer.history[-1]["entities"]
+        target = entities.get(self.target_track)
+        body = entities.get(self.body)
+        distance = None
+        if body is not None and target is not None:
+            distance = math.dist(body["pos"], target["pos"])
+        return {
+            "visibility": "observed" if target is not None else "unknown",
+            "body_position": [round(p, 4) for p in body["pos"]] if body is not None else None,
+            "target_position": [round(p, 4) for p in target["pos"]] if target is not None else None,
+            "observed_distance": round(distance, 4) if distance is not None else None,
+            "at_goal": distance == 0 if distance is not None else None,
+        }
+
+    def observed_target_position(self):
+        return self._goal_observation()["target_position"]
+
     def step(self, *, occlude=False):
-        self.occluded_tick = self.world.tick_count + 1 if occlude else None
+        decision_frame = self.world.tick_count
+        self.occluded_tick = decision_frame + 1 if occlude else None
         rec = self.loop.step()
         trace = rec["L7_action"]
         executed = trace["executed"] or {}
+        outcome = trace["outcome"] or {}
         before, after = executed.get("distance_before"), executed.get("distance_after")
-        observed = self.loop.explorer.history[-1]["entities"].get(self.target_track)
+        forecast = trace["forecast"]
+        prediction = None
+        if forecast is not None:
+            prediction = {
+                "from_frame": decision_frame, "for_frame": decision_frame + 1,
+                "observed_body": trace["observation"]["self"], "observed_target": forecast["observed"],
+                "predicted_target": forecast["predicted"], "model_ready": forecast["model_ready"],
+                "candidates": trace["candidates"], "greedy_current_choice": trace["greedy_current_choice"],
+            }
         return {"frame": self.world.tick_count, "target_track": self.target_track,
-                "visibility": "observed" if observed else "unknown",
-                "target_position": [round(p, 4) for p in observed["pos"]] if observed else None,
+                **self._goal_observation(), "prediction": prediction,
                 "action": trace["chosen_action"], "action_status": trace["status"],
                 "distance_before": before, "distance_after": after,
                 "closer": after < before if before is not None and after is not None else None,
-                "feedback": (trace["outcome"] or {}).get("target_error_status")}
+                "feedback": outcome.get("target_error_status"), "target_error": outcome.get("target_error_norm")}
 
 
-def run_approach(side, steps, occluded_frames=()):
+def _occlusion_schedule(steps, occluded_frames):
     if type(steps) is not int or not 1 <= steps <= 120:
         raise ValueError("steps must be an integer between 1 and 120")
-    hidden = set(occluded_frames)
-    if any(type(n) is not int or not 1 <= n <= steps for n in hidden):
-        raise ValueError("occluded frames must be integers between 1 and steps")
-    demo = VisualApproach(side)
+    hidden = set()
+    for n in occluded_frames:
+        if type(n) is not int or not 1 <= n <= steps:
+            raise ValueError("occluded frames must be integers between 1 and steps")
+        hidden.add(n)
+    return hidden
+
+
+def run_approach(side, steps, occluded_frames=(), *, target_motion="stationary"):
+    hidden = _occlusion_schedule(steps, occluded_frames)
+    demo = VisualApproach(side, target_motion=target_motion)
     return {"scene": "simulated_marker_plane", "units": "scene_units", "side": side,
-            "target_track": demo.target_track,
+            "target_track": demo.target_track, "target_motion": target_motion,
             "steps": [demo.step(occlude=n in hidden) for n in range(1, steps + 1)]}
+
+
+def run_approach_goal(side, max_steps=12, occluded_frames=(), *, target_motion="stationary"):
+    """Run one simulated goal until the camera verifies arrival or the frame budget expires."""
+    hidden = _occlusion_schedule(max_steps, occluded_frames)
+    demo = VisualApproach(side, target_motion=target_motion)
+    scores = ForecastComparison("scene_units")
+    last_seen = {"frame": 0, "position": demo.observed_target_position()}
+    last_measured = None
+    first_changed = None
+    movements = 0
+    unseen = []
+    body_unseen = []
+    unverified = []
+    status = "step_limit"
+    for frame in range(1, max_steps + 1):
+        row = demo.step(occlude=frame in hidden)
+        if row["target_position"] is None:
+            unseen.append(frame)
+        else:
+            last_seen = {"frame": frame, "position": row["target_position"]}
+        if row["body_position"] is None:
+            body_unseen.append(frame)
+        if row["action"] not in (None, "stay"):
+            movements += 1
+        if row["action"] is not None and row["distance_after"] is None:
+            unverified.append(frame)
+        prediction = row["prediction"]
+        if prediction is not None:
+            group = "model_ready" if prediction["model_ready"] else "cold_start"
+            if row["target_position"] is None:
+                scores.miss(group, "unobserved")
+            elif row["feedback"] == "verified":
+                scores.verify(group, prediction["predicted_target"], prediction["observed_target"],
+                              row["target_position"])
+            else:
+                scores.miss(group, "unqualified")
+            if (first_changed is None and prediction["model_ready"]
+                    and row["action"] != prediction["greedy_current_choice"]):
+                first_changed = row
+        distance = row["observed_distance"]
+        if distance is not None:
+            last_measured = {"frame": frame, "distance": distance}
+            if row["at_goal"]:
+                status = "reached"
+                break
+    quality = scores.report()
+    quality["group_by"] = "model_readiness"
+    quality["frames_without_action_forecast"] = frame - quality["overall"]["issued"]
+    return {"scene": "simulated_marker_plane", "units": "scene_units", "target": side,
+            "target_track": demo.target_track, "target_motion": target_motion, "status": status, "frames": frame,
+            "movement_steps": movements, "last_observation": last_seen,
+            "last_measured_distance": last_measured, "unobserved_frames": unseen,
+            "body_unobserved_frames": body_unseen,
+            "unverified_action_frames": unverified, "first_action_changed_by_forecast": first_changed,
+            "forecast_quality": quality}
