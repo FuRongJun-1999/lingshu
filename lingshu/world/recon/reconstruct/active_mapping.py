@@ -57,7 +57,7 @@ def run_active_exploration(
                     "history": history}
 
         vis_info = out.get("visibility")
-        if not vis_info or not vis_info.get("ok"):
+        if vis_info is None:
             return {"ok": False, "reason": "第 %d 步缺少有效的可见性栅格" % step,
                     "history": history}
         rec: Dict[str, Any] = {
