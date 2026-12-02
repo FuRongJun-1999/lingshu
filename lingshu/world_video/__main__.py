@@ -41,6 +41,8 @@ def main(argv=None):
     what.add_argument("--horizon", type=int, default=5)
     approach = sub.add_parser("approach", help="在标定平面模拟里向视觉目标走一步")
     approach.add_argument("--target", choices=("left", "right"), default="right")
+    approach.add_argument("--target-motion", choices=("stationary", "patrol"), default="stationary",
+                          help="所选标记静止或在模拟平面往返")
     approach.add_argument("--steps", type=int, default=1)
     approach.add_argument("--occlude", type=int, nargs="+", default=[], metavar="FRAME",
                           help="遮挡所选目标的动作后帧号，从 1 开始")
@@ -56,7 +58,7 @@ def main(argv=None):
         if args.command == "approach":
             from .approach import run_approach
 
-            result = run_approach(args.target, args.steps, args.occlude)
+            result = run_approach(args.target, args.steps, args.occlude, target_motion=args.target_motion)
         elif args.command == "analyze":
             if args.limit is not None and args.limit < 1:
                 p.error("--limit 至少为 1")

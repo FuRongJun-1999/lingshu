@@ -29,6 +29,19 @@ def test_stdio_tool_returns_fresh_goals_and_rejects_invalid_arguments():
                     assert result["status"] == "reached" and result["frames"] == 6
                     assert result["last_observation"]["position"] == [x, 1.5, 12]
 
+                patrol = await client.call_tool("approach_target", {
+                    "target": "right", "target_motion": "patrol", "max_steps": 24})
+                assert not patrol.isError
+                result = patrol.structuredContent
+                assert result["target_motion"] == "patrol" and result["status"] == "reached"
+                assert result["last_measured_distance"] == {"frame": 22, "distance": 0}
+                assert result["unobserved_frames"] == []
+                assert result["body_unobserved_frames"] == result["unverified_action_frames"] == list(range(9, 22, 2))
+                change = result["first_action_changed_by_forecast"]
+                assert change["frame"] == 5 and change["action"] != change["prediction"]["greedy_current_choice"]
+
+                invalid_motion = await client.call_tool("approach_target", {"target": "right", "target_motion": "random"})
+                assert invalid_motion.isError
                 invalid = await client.call_tool("approach_target", {"target": "right", "max_steps": True})
                 assert invalid.isError
 

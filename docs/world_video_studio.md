@@ -14,6 +14,14 @@ python -m lingshu.world_video approach --target right --steps 5 --occlude 2 3
 
 第一步的距离从 6 降到 5 个场景单位。第 2 帧在动作后遮住目标，距离核验待定。第 3 帧保持遮挡，第 4 帧重新看见原轨迹，第 5 帧根据这次新观测再次行动。长时间遮挡后，视觉跟踪可能分配新的轨迹编号，行动端会继续等待原编号。动作后的观测帧无效时，审计保留已执行的动作，并将距离反馈标为待核验。
 
+用命令行查看移动标记的五个候选动作及下一帧实测结果。
+
+```sh
+python -m lingshu.world_video approach --target right --target-motion patrol --steps 5
+```
+
+每行 `prediction.from_frame` 是作出预测时的画面，`prediction.for_frame` 是要核验的画面。首次观测时 `model_ready` 为 `false`。`target_position` 和 `body_position` 来自核验帧，两者同时可见才给出 `observed_distance`。`distance_after` 记录该帧已执行动作的距离反馈，等待观测的帧也可以产生新的 `observed_distance`。
+
 这个模拟使用已标定的固定俯视相机和同一高度的标记。遮挡通过在指定帧隐藏所选标记实现。`VideoWorld` 从像素检测框分配轨迹编号，`Camera3D.unproject` 把中心反投影到标记平面，`SevenLayerLoop` 以该轨迹为目标向模拟器发出动作。感知、行动反馈和预测核验共用该时刻的相机观测。这里的距离适用于此模拟平面。
 
 ## 视频与会话

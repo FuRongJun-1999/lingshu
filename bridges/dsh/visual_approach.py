@@ -18,15 +18,19 @@ def approach_target(
     target: Literal["left", "right"],
     max_steps: Frame = 12,
     occluded_frames: Annotated[list[Frame], Field(max_length=120)] | None = None,
+    target_motion: Literal["stationary", "patrol"] = "stationary",
 ) -> dict[str, Any]:
     """Approach the left or right visual target in a fresh simulated scene, without a GUI.
 
     The body chooses its own actions. max_steps limits camera frames. To test loss of
     sight, occluded_frames specifies post-action frames (1-based) in which to hide the
-    selected target. The receipt reports measured arrival or budget exhaustion, moves,
-    the last observed target position, and frames with unverified action feedback.
+    selected target. Use patrol for a marker moving back and forth. The receipt gives
+    the latest same-frame body/target distance and any unverified actions. unobserved_frames
+    lists missing target readings; body_unobserved_frames lists missing body readings.
+    first_action_changed_by_forecast gives the earliest choice that differs from aiming
+    at the current target position, with the candidate scores and next camera reading.
     """
-    return run_approach_goal(target, max_steps, occluded_frames or ())
+    return run_approach_goal(target, max_steps, occluded_frames or (), target_motion=target_motion)
 
 
 if __name__ == "__main__":
