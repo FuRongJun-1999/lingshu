@@ -13,7 +13,8 @@ from __future__ import annotations
 
 import heapq
 import math
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from itertools import product
+from typing import Any, Dict, List, Sequence, Tuple
 
 import numpy as np
 
@@ -35,8 +36,8 @@ def world_to_grid(
     p = np.asarray(pt, dtype=np.float64)
     bmin = np.asarray(bounds[0], dtype=np.float64)
     bmax = np.asarray(bounds[1], dtype=np.float64)
-    span = np.maximum(bmax - bmin, 1e-9)
-    norm_p = (p - bmin) / span
+    span = bmax - bmin
+    norm_p = np.divide(p - bmin, span, out=np.zeros(3), where=span > 0)
     idx = np.round(norm_p * (np.asarray(shape, float) - 1.0)).astype(np.int64)
     return (
         int(np.clip(idx[0], 0, shape[0] - 1)),
@@ -93,13 +94,34 @@ def _line_clear(
     b: Tuple[int, int, int],
     blocked: Array,
 ) -> bool:
-    """检查栅格线段是否无碰撞。"""
-    pa = np.asarray(a, dtype=np.float64)
-    pb = np.asarray(b, dtype=np.float64)
-    steps = max(int(np.ceil(np.linalg.norm(pb - pa) * 2.0)), 2)
-    ts = np.linspace(0.0, 1.0, steps)[:, None]
-    pts = np.round(pa[None, :] + (pb - pa)[None, :] * ts).astype(np.int64)
-    return not bool(np.any(blocked[pts[:, 0], pts[:, 1], pts[:, 2]]))
+    """检查线段触及的每个体素，包括仅触及的棱和角。"""
+    if blocked[a] or blocked[b]:
+        return False
+    delta = tuple(y - x for x, y in zip(a, b))
+    distance = tuple(abs(d) for d in delta)
+    if sum(distance) <= 1:
+        return True
+
+    step = tuple(1 if d > 0 else -1 for d in delta)
+    # 以整数刻度记录边界穿越时刻，使同时穿过多个面的判定不受舍入影响。
+    ticks = math.lcm(*(d for d in distance if d))
+    half_step = {axis: ticks // d for axis, d in enumerate(distance) if d}
+    next_boundary = half_step.copy()
+    cell = list(a)
+    while next_boundary:
+        first = min(next_boundary.values())
+        crossed = [axis for axis, time in next_boundary.items() if time == first]
+        offsets = [(0, step[axis]) if axis in crossed else (0,) for axis in range(3)]
+        for dx, dy, dz in product(*offsets):
+            if blocked[cell[0] + dx, cell[1] + dy, cell[2] + dz]:
+                return False
+        for axis in crossed:
+            cell[axis] += step[axis]
+            if cell[axis] == b[axis]:
+                del next_boundary[axis]
+            else:
+                next_boundary[axis] += 2 * half_step[axis]
+    return True
 
 
 def _shortcut_path(
@@ -133,15 +155,33 @@ def plan_3d_path(
     smooth: bool = True,
 ) -> Dict[str, Any]:
     """在三态栅格上执行 26-邻域 3D A* 路径规划。"""
-    grid = np.asarray(vis_grid, dtype=np.int8)
-    if grid.ndim != 3:
-        raise WorldPlannerError("vis_grid 必须是 3D 数组")
+    grid = np.asarray(vis_grid)
+    if grid.ndim != 3 or not grid.size:
+        raise WorldPlannerError("vis_grid 必须是非空 3D 数组")
+    if not np.isin(grid, (FREE, OCCUPIED, UNKNOWN)).all():
+        raise WorldPlannerError("vis_grid 包含未定义的体素状态")
     shape = grid.shape
+    try:
+        limits = np.asarray(bounds, dtype=np.float64)
+        endpoints = np.asarray((start_world, goal_world), dtype=np.float64)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise WorldPlannerError("边界和起终点必须是有限的三维坐标") from exc
+    if limits.shape != (2, 3) or endpoints.shape != (2, 3):
+        raise WorldPlannerError("边界和起终点必须是有限的三维坐标")
+    if not np.isfinite(limits).all() or not np.isfinite(endpoints).all():
+        raise WorldPlannerError("边界和起终点必须是有限的三维坐标")
+    lower, upper = limits
+    with np.errstate(over="ignore"):
+        span = upper - lower
+    if not np.isfinite(span).all() or (span < 0).any() or ((span == 0) & (np.asarray(shape) > 1)).any():
+        raise WorldPlannerError("栅格边界与体素维度不一致")
+    if ((endpoints < lower) | (endpoints > upper)).any():
+        return {"ok": False, "reason": "起点或终点位于栅格边界外"}
+
     occ = inflate_obstacles(grid == OCCUPIED, radius_vox=int(safety_radius_vox))
     blocked = occ if allow_unknown else (occ | (grid == UNKNOWN))
-
-    start = world_to_grid(start_world, bounds, shape)
-    goal = world_to_grid(goal_world, bounds, shape)
+    world_bounds = (lower, upper)
+    start, goal = (world_to_grid(point, world_bounds, shape) for point in endpoints)
     if blocked[start]:
         return {"ok": False, "reason": "起点位于障碍或禁行区"}
     if blocked[goal]:
@@ -171,7 +211,7 @@ def plan_3d_path(
             if not (0 <= qx < nx and 0 <= qy < ny and 0 <= qz < nz):
                 continue
             nxt = (qx, qy, qz)
-            if nxt in closed or blocked[nxt]:
+            if nxt in closed or not _line_clear(cur, nxt, blocked):
                 continue
             ng = g + step_c
             if ng < g_score.get(nxt, float("inf")):
@@ -190,7 +230,7 @@ def plan_3d_path(
     raw_path.reverse()
 
     final_grid = _shortcut_path(raw_path, blocked) if smooth else raw_path
-    world_pts = np.asarray([grid_to_world(idx, bounds, shape) for idx in final_grid], dtype=np.float64)
+    world_pts = np.asarray([grid_to_world(idx, world_bounds, shape) for idx in final_grid], dtype=np.float64)
     length = float(np.sum(np.linalg.norm(np.diff(world_pts, axis=0), axis=1))) if len(world_pts) > 1 else 0.0
     return {
         "ok": True,
