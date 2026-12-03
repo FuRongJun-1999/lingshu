@@ -68,21 +68,28 @@ class Studio:
         self.play_db = None
         self.anchor = None
         self._setting = False
-        self.mode = tk.StringVar(value="常见物体")
-        self.tracker = tk.StringVar(value="ViTTrack")
+        self.mode = tk.StringVar(root, "常见物体")
+        self.tracker = tk.StringVar(root, "ViTTrack")
         self.icons = {}
-        self.status = tk.StringVar(value="就绪")
-        self.title = tk.StringVar(value="未打开视频")
-        self.counter = tk.StringVar(value="00:00")
-        self.details = tk.StringVar(value="等待观察")
+        self.status = tk.StringVar(root, "就绪")
+        self.title = tk.StringVar(root, "未打开视频")
+        self.counter = tk.StringVar(root, "00:00")
+        self.details = tk.StringVar(root, "等待观察")
         self._build()
         root.protocol("WM_DELETE_WINDOW", self.close)
-        root.after(50, self.poll)
+        self.poll_after = root.after(50, self.poll)
+        root.bind("<Destroy>", self._on_destroy, add="+")
         self.demo_path = Path(demo) if demo else ASSETS / "demo.avi"
         if not demo and (ASSETS / "example.sqlite").is_file():
             self.real_demo()
         elif self.demo_path.is_file():
             self.load_demo()
+
+    def icon(self, name):
+        if name not in self.icons:
+            with Image.open(ASSETS / f"{name}.png") as image:
+                self.icons[name] = ImageTk.PhotoImage(image, master=self.root)
+        return self.icons[name]
 
     def button(self, parent, text, fn, primary=False):
         glyph = {
@@ -98,15 +105,13 @@ class Studio:
             "导出记录": "download",
             "比较关系推演": "git-compare-arrows",
         }.get(text)
-        if glyph and glyph not in self.icons:
-            self.icons[glyph] = tk.PhotoImage(file=str(ASSETS / (glyph + ".png")))
         return tk.Button(
             parent,
             text=text,
             command=fn,
             relief="flat",
             bd=0,
-            image=self.icons.get(glyph),
+            image=self.icon(glyph) if glyph else None,
             compound="left",
             font=("Microsoft YaHei UI", 10),
             padx=13,
@@ -257,6 +262,7 @@ class Studio:
         if self.busy:
             return
         path = filedialog.askopenfilename(
+            parent=self.root,
             title="打开视频",
             filetypes=[
                 ("视频", "*.mp4 *.avi *.mov *.mkv *.webm *.m4v"),
@@ -322,6 +328,7 @@ class Studio:
         if self.busy:
             return
         path = filedialog.askopenfilename(
+            parent=self.root,
             title="打开会话",
             filetypes=[("世界模型会话", "*.sqlite *.db"), ("所有文件", "*")],
         )
@@ -329,7 +336,7 @@ class Studio:
             return
         try:
             info = session_info(path)
-            selected = filedialog.askopenfilename(title="选取会话对应的源视频")
+            selected = filedialog.askopenfilename(parent=self.root, title="选取会话对应的源视频")
             if not selected:
                 return
             source = Path(selected)
@@ -365,8 +372,6 @@ class Studio:
             if self.mode.get() == "框选跟踪" and not self.busy
             else "disabled"
         )
-        if "pause" not in self.icons:
-            self.icons["pause"] = tk.PhotoImage(file=str(ASSETS / "pause.png"))
         finished = self.complete
         self.stats_button.configure(state="normal" if self.db and not self.busy else "disabled")
         self.review_button.configure(state="normal" if self.db and not self.busy else "disabled")
@@ -375,7 +380,7 @@ class Studio:
             if self.busy
             else ("分析完成" if finished else "继续分析" if self.db else "开始分析"),
             state="disabled" if finished else "normal",
-            image=self.icons["pause" if self.busy else "play"],
+            image=self.icon("pause" if self.busy else "play"),
             disabledforeground="#e5efe7",
         )
 
@@ -461,6 +466,7 @@ class Studio:
             return
         if not self.db:
             path = filedialog.asksaveasfilename(
+                parent=self.root,
                 title="选择会话保存位置",
                 defaultextension=".sqlite",
                 initialfile=self.source.stem + ".sqlite",
@@ -524,6 +530,7 @@ class Studio:
         threading.Thread(target=worker, daemon=True).start()
 
     def poll(self):
+        self.poll_after = None
         try:
             frame, rec = self.preview_queue.get_nowait()
             self.show(frame, rec, rec["n"])
@@ -552,7 +559,8 @@ class Studio:
                     self.seek(max(0, result["last_frame"]))
         except queue.Empty:
             pass
-        self.root.after(50, self.poll)
+        if not self.closing or self.busy:
+            self.poll_after = self.root.after(50, self.poll)
 
     def show(self, frame, rec, n):
         if n != self.number and self.review_stop is None:
@@ -623,7 +631,7 @@ class Studio:
         image = Image.fromarray(self.cv.cvtColor(self.frame, self.cv.COLOR_BGR2RGB)).resize(
             (nw, nh), Image.Resampling.BILINEAR
         )
-        self.photo = ImageTk.PhotoImage(image)
+        self.photo = ImageTk.PhotoImage(image, master=c)
         c.delete("all")
         c.create_image(ox, oy, anchor="nw", image=self.photo)
         objects = (self.record or {}).get("objects", [])
@@ -727,6 +735,7 @@ class Studio:
         if not self.db or not self.db.is_file():
             return
         path = filedialog.asksaveasfilename(
+            parent=self.root,
             title="导出帧记录",
             defaultextension=".csv",
             initialfile=self.db.stem + ".csv",
@@ -891,7 +900,7 @@ class Studio:
         picker = ttk.Combobox(panel, values=list(tracks), state="readonly")
         picker.pack(fill="x", pady=4)
         picker.set(selected[0] if selected and selected[0] in tracks else next(iter(tracks)))
-        details = tk.StringVar()
+        details = tk.StringVar(panel)
         tk.Label(panel, textvariable=details, bg=PAPER, fg=INK, justify="left").pack(anchor="w")
 
         def go_to(frame):
@@ -906,7 +915,7 @@ class Studio:
             )
         peak = self.button(panel, "查看最大误差帧", lambda: go_to(tracks[picker.get()]["peak_error"]["frame"]))
         peak.pack(fill="x", pady=4)
-        gap_count = tk.StringVar()
+        gap_count = tk.StringVar(panel)
         tk.Label(panel, textvariable=gap_count, bg=PAPER, fg=INK,
                  font=("Microsoft YaHei UI", 11, "bold")).pack(anchor="w")
         listing = tk.Frame(panel, bg=PAPER)
@@ -983,12 +992,12 @@ class Studio:
             tk.Label(dialog, text=label, bg=PAPER, fg=INK).grid(
                 row=row, column=0, padx=(0, 8), pady=6, sticky="w"
             )
-            var = tk.StringVar(value=default)
+            var = tk.StringVar(dialog, default)
             ttk.Combobox(
                 dialog, textvariable=var, values=options, state="readonly", width=10
             ).grid(row=row, column=1, pady=6, sticky="ew")
             fields.append(var)
-        result = tk.StringVar(value="")
+        result = tk.StringVar(dialog)
         tk.Label(dialog, textvariable=result, bg=PAPER, fg=INK, justify="left",
                  anchor="w", font=("Microsoft YaHei UI", 10)).grid(
             row=5, column=0, columnspan=2, sticky="w", pady=8
@@ -1027,18 +1036,28 @@ class Studio:
         )
 
     def close(self):
-        self.stop_playback()
-        if self.review_stop is not None:
-            self.review_stop.set()
-        if self.play_reader is not None:
-            self.play_reader.release()
-            self.play_reader = None
+        self.closing = True
         if self.busy:
-            self.closing = True
             self.stop_event.set()
             self.status.set("正在提交最后一帧")
         else:
             self.root.destroy()
+
+    def _on_destroy(self, event):
+        if event.widget is not self.root:
+            return
+        self.closing = True
+        self.stop_event.set()
+        if self.review_stop is not None:
+            self.review_stop.set()
+        for timer in (self.poll_after, self.play_after):
+            if timer is not None:
+                self.root.after_cancel(timer)
+        self.poll_after = self.play_after = None
+        self.playing = False
+        if self.play_reader is not None:
+            self.play_reader.release()
+            self.play_reader = None
 
 
 def main():

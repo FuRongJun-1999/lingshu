@@ -178,8 +178,7 @@ def test_mask_scoring_preserves_mask_offsets_and_absent_frames(tmp_path):
         score(truth, db)
 
 
-def test_desktop_runs_selected_tracker_and_reopens_its_session(tmp_path, video_backend, monkeypatch):
-    import time
+def desktop_root():
     from lingshu.world_video import gui
 
     if gui.tk is None:
@@ -191,6 +190,14 @@ def test_desktop_runs_selected_tracker_and_reopens_its_session(tmp_path, video_b
             raise
         pytest.skip("The desktop smoke test requires a display")
     root.withdraw()
+    return root
+
+
+def test_desktop_runs_selected_tracker_and_reopens_its_session(tmp_path, video_backend, monkeypatch):
+    import time
+    from lingshu.world_video import gui
+
+    root = desktop_root()
     video = make_demo(tmp_path / "target.avi", 16, 8, True)
     db = tmp_path / "selected.sqlite"
     try:
@@ -551,9 +558,15 @@ def test_desktop_requests_source_before_opening_session(monkeypatch):
     from lingshu.world_video import gui
 
     prompts = iter(["session.sqlite", ""])
+    window = object()
+
+    def select_file(**options):
+        assert options["parent"] is window
+        return next(prompts)
+
     monkeypatch.setattr(gui, "session_info", lambda _: {})
-    monkeypatch.setattr(gui, "filedialog", SimpleNamespace(askopenfilename=lambda **_: next(prompts)))
-    gui.Studio.open_db(SimpleNamespace(busy=False, session_errors=(ValueError,)))
+    monkeypatch.setattr(gui, "filedialog", SimpleNamespace(askopenfilename=select_file))
+    gui.Studio.open_db(SimpleNamespace(root=window, busy=False, session_errors=(ValueError,)))
 
 
 def test_csv_export_keeps_session_text_literal(tmp_path):
@@ -620,15 +633,7 @@ def test_desktop_opens_demo_and_shows_analysis_panels(video_backend):
     import time
     from lingshu.world_video import gui
 
-    if gui.tk is None:
-        pytest.skip("Tk is not installed")
-    try:
-        root = gui.tk.Tk()
-    except gui.tk.TclError:
-        if sys.platform == "win32":
-            raise
-        pytest.skip("The desktop smoke test requires a display")
-    root.withdraw()
+    root = desktop_root()
     try:
         studio = gui.Studio(root)
         assert studio.number == 60 and studio.complete
@@ -676,3 +681,28 @@ def test_desktop_opens_demo_and_shows_analysis_panels(video_backend):
         assert studio.panel is None and studio.review_id is None
     finally:
         root.destroy()
+
+
+def test_embedded_desktop_owns_images_variables_and_timers(video_backend):
+    from lingshu.world_video import gui
+
+    host = desktop_root()
+    try:
+        window = desktop_root()
+        try:
+            studio = gui.Studio(window)
+            assert window.getvar(str(studio.mode)) == "常见物体"
+            assert studio.photo.tk is window.tk
+            assert studio.icons["folder-open"].tk is window.tk
+            studio.playbutton.invoke()
+            reader = studio.play_reader
+            assert reader.isOpened()
+            timers = (studio.poll_after, studio.play_after)
+            assert set(timers) <= set(window.tk.call("after", "info"))
+        finally:
+            window.destroy()
+        assert set(timers).isdisjoint(window.tk.call("after", "info"))
+        assert not reader.isOpened()
+        host.update()
+    finally:
+        host.destroy()
