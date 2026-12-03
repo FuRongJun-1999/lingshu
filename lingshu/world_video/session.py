@@ -10,10 +10,20 @@ import tempfile
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from .engine import ForecastComparison, VideoWorld
-from .perception import ObjectDetector, RegionTracker, center, shape_observations
+from lingshu.world.forecast_evaluation import ForecastComparison
+from .engine import VideoWorld
+from .geometry import center
 
 SCHEMA = 1
+
+
+def __getattr__(name):
+    # Preserve historical session imports without loading the camera stack for readers.
+    if name in ("ObjectDetector", "RegionTracker", "shape_observations"):
+        from . import perception
+
+        return getattr(perception, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def encode(value):
@@ -289,6 +299,7 @@ def analyze(source, db, mode="objects", roi=None, stop=None, progress=None, limi
 
 def _analyze(source, db, mode, roi, stop, progress, limit):
     import cv2
+    from .perception import ObjectDetector, RegionTracker, shape_observations
 
     source, db = Path(source).resolve(), Path(db).resolve()
     if mode not in ("objects", "target", "shapes") or source == db:

@@ -7,6 +7,7 @@ import numpy as np
 
 from lingshu.nn.hex_hier import perceive_scene_hex
 from lingshu.world.time_core import cred_blend, cred_factor
+from .geometry import center as center, clip_box, iou as iou
 
 
 CLASSES = """person,bicycle,car,motorcycle,airplane,bus,train,truck,boat,traffic light,fire hydrant,stop sign,parking meter,bench,bird,cat,dog,horse,sheep,cow,elephant,bear,zebra,giraffe,backpack,umbrella,handbag,tie,suitcase,frisbee,skis,snowboard,sports ball,kite,baseball bat,baseball glove,skateboard,surfboard,tennis racket,bottle,wine glass,cup,fork,knife,spoon,bowl,banana,apple,sandwich,orange,broccoli,carrot,hot dog,pizza,donut,cake,chair,couch,potted plant,bed,dining table,toilet,tv,laptop,mouse,remote,keyboard,cell phone,microwave,oven,toaster,sink,refrigerator,book,clock,vase,scissors,teddy bear,hair drier,toothbrush""".split(
@@ -32,30 +33,10 @@ _DETECTOR_LUT = _detector_pixels(_PIXELS)
 _TRACKER_LUT = _tracker_pixels(_PIXELS)
 
 
-def clip_box(box, width, height):
-    x, y, w, h = box
-    left, top = max(0, round(x)), max(0, round(y))
-    right, bottom = min(width, round(x + w)), min(height, round(y + h))
-    return [left, top, max(0, right - left), max(0, bottom - top)]
-
-
-def center(box):
-    x, y, w, h = box
-    return [x + w / 2, y + h / 2]
-
-
 def context_side(w, h):
     """Side of the square context around a w x h box, as padded by SiamRPN."""
     pad = (w + h) * 0.5
     return np.sqrt((w + pad) * (h + pad))
-
-
-def iou(a, b):
-    x, y = max(a[0], b[0]), max(a[1], b[1])
-    area = max(0, min(a[0] + a[2], b[0] + b[2]) - x) * max(
-        0, min(a[1] + a[3], b[1] + b[3]) - y
-    )
-    return area / max(1, a[2] * a[3] + b[2] * b[3] - area)
 
 
 def shape_observations(bgr):
