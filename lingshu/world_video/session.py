@@ -292,18 +292,32 @@ def writer_lock(db):
         yield
 
 
-def analyze(source, db, mode="objects", roi=None, stop=None, progress=None, limit=None):
+def analyze(source, db, mode="objects", roi=None, stop=None, progress=None, limit=None, *, tracker=None):
     with writer_lock(db):
-        return _analyze(source, db, mode, roi, stop, progress, limit)
+        return _analyze(source, db, mode, roi, stop, progress, limit, tracker)
 
 
-def _analyze(source, db, mode, roi, stop, progress, limit):
+def make_target_tracker(name, roi, state=None):
+    if name == "nanotrack-v3":
+        from .nano_tracker import NanoTracker
+
+        return NanoTracker(roi, state)
+    if name == "vittrack":
+        from .perception import RegionTracker
+
+        return RegionTracker(roi, state)
+    raise ValueError(f"未知的目标跟踪器 {name}")
+
+
+def _analyze(source, db, mode, roi, stop, progress, limit, tracker):
     import cv2
-    from .perception import ObjectDetector, RegionTracker, shape_observations
+    from .perception import ObjectDetector, shape_observations
 
     source, db = Path(source).resolve(), Path(db).resolve()
     if mode not in ("objects", "target", "shapes") or source == db:
         raise ValueError("无效的分析模式或会话路径")
+    if tracker is not None and (mode != "target" or tracker not in ("vittrack", "nanotrack-v3")):
+        raise ValueError("目标跟踪器需要 target 模式，并支持 vittrack 或 nanotrack-v3")
     if mode == "target" and (
         roi is None or len(roi) != 4 or any(not math.isfinite(float(v)) for v in roi)
     ):
@@ -332,6 +346,8 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
             height=h,
             advertised_frames=total,
         )
+        if mode == "target":
+            info["tracker"] = tracker or "vittrack"
         with con:
             con.execute(
                 "INSERT OR IGNORE INTO session VALUES(1,?,-1,'{}',0)", (encode(info),)
@@ -347,10 +363,14 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
         )
         if any(stored.get(k) != v for k, v in settings.items()):
             raise ValueError("视频内容或分析设置与此会话不符，请选择新会话")
+        engine = stored.get("tracker", "vittrack")
+        if mode == "target" and (engine not in ("vittrack", "nanotrack-v3") or
+                                 (tracker is not None and engine != tracker)):
+            raise ValueError("跟踪器与此会话不符，请选择新会话")
         if done:
             return session_info(db)
         world = VideoWorld(w, h, data.get("world"))
-        target = RegionTracker(roi, data.get("region")) if mode == "target" else None
+        target = make_target_tracker(engine, roi, data.get("region")) if mode == "target" else None
         detector = ObjectDetector() if mode == "objects" else None
         if last >= 0:
             epoch = last - last % world.EPOCH

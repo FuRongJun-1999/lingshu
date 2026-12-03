@@ -86,6 +86,151 @@ def test_crash_rolls_back_partial_batch(tmp_path, video_backend):
         assert con.execute("pragma integrity_check").fetchone() == ("ok",)
 
 
+def test_target_session_pins_tracker_and_preserves_pre_selector_sessions(tmp_path, video_backend):
+    video = make_demo(tmp_path / "target.avi", 27, 8, True)
+    roi = [43, 25, 17, 17]
+    for engine in ("vittrack", "nanotrack-v3"):
+        uninterrupted = tmp_path / f"{engine}-full.sqlite"
+        partial = tmp_path / f"{engine}-resume.sqlite"
+        assert session.analyze(video, uninterrupted, "target", roi, tracker=engine)["tracker"] == engine
+        session.analyze(video, partial, "target", roi, tracker=engine, limit=12)
+        if engine == "vittrack":
+            with closing(sqlite3.connect(partial)) as con, con:
+                meta = json.loads(con.execute("select info from session").fetchone()[0])
+                del meta["tracker"]
+                con.execute("update session set info=?", (json.dumps(meta),))
+        other = "vittrack" if engine == "nanotrack-v3" else "nanotrack-v3"
+        with pytest.raises(ValueError, match="跟踪器"):
+            session.analyze(video, partial, "target", roi, tracker=other)
+        assert session.session_info(partial)["last_frame"] == 11
+        assert session.analyze(video, partial, "target", roi)["complete"]
+        assert rows(partial) == rows(uninterrupted)
+
+
+def test_missing_nanotrack_weights_explain_setup(tmp_path, video_backend, monkeypatch):
+    from lingshu.world_video import nano_tracker
+
+    monkeypatch.setattr(nano_tracker, "ASSETS", tmp_path)
+    with pytest.raises(FileNotFoundError, match="prepare_assets"):
+        nano_tracker.NanoTracker([0, 0, 16, 16])
+
+
+def test_nanotrack_restores_after_missing_frames(tmp_path, video_backend):
+    from lingshu.world_video.nano_tracker import NanoTracker
+
+    video = make_demo(tmp_path / "clip.avi", 8, 8, True)
+    with session.video_reader(video) as cap:
+        frames = [cap.read()[1] for _ in range(8)]
+    tracker = NanoTracker([43, 25, 17, 17])
+    for frame in frames[:4]:
+        tracker.observe(frame)
+    blank = np.zeros_like(frames[0])
+    for _ in range(3):
+        assert tracker.observe(blank) == []
+    assert tracker.state()["misses"] == 3
+    restored = NanoTracker(tracker.roi, json.loads(session.encode(tracker.state())))
+    for frame in [blank, *frames[4:]]:
+        assert restored.observe(frame) == tracker.observe(frame)
+    assert tracker.state() == restored.state()
+
+
+def test_paired_forecasts_use_the_same_issued_transition(tmp_path):
+    tool = Path(__file__).resolve().parents[1] / "tools/world_video/acceptance.py"
+    compare = runpy.run_path(str(tool))["compare_tracking"]
+    truth = tmp_path / "labels.txt"
+    np.savetxt(truth, [[2 * n, 0, 4, 4] for n in range(6)], fmt="%d", delimiter=",")
+    baseline, candidate = tmp_path / "a.sqlite", tmp_path / "b.sqlite"
+    info = dict(sha256="source", mode="target", roi=[0, 0, 4, 4])
+    for db, positions in [(baseline, [0, 2, 4, None, None, 10]), (candidate, [0, 22, None, 6, None, None])]:
+        with closing(session.connect(db)) as con, con:
+            con.execute("INSERT INTO session VALUES(1,?,5,'{}',1)", (session.encode(info),))
+            for n, x in enumerate(positions):
+                objects = [] if x is None else [dict(id="T00001", box=[x, 0, 4, 4], next_xy=[x + 4, 2])]
+                con.execute("INSERT INTO frames VALUES(?,?)", (n, session.encode(dict(objects=objects))))
+    report = compare(truth, baseline, candidate)
+    assert report["coverage"] == dict(both=2, hit_hit=1, hit_off=1, baseline_only=1, candidate_only=1, neither=1)
+    assert report["baseline"]["by_group"]["both"]["mean_error"] == 0
+    assert report["candidate"]["by_group"]["both"]["mean_error"] == 10
+    assert report["candidate"]["by_group"]["candidate_only"]["verified"] == 1
+    with closing(session.connect(candidate)) as con, con:
+        con.execute("UPDATE session SET info=?", (session.encode(dict(info, sha256="different")),))
+    with pytest.raises(ValueError, match="same source"):
+        compare(truth, baseline, candidate)
+
+
+def test_mask_scoring_preserves_mask_offsets_and_absent_frames(tmp_path):
+    tool = Path(__file__).resolve().parents[1] / "tools/world_video/score_masks.py"
+    score = runpy.run_path(str(tool))["score_masks"]
+    truth = tmp_path / "truth.mask"
+    truth.write_text("m4,3,2,2,0,4\nm4,3,3,2,1,2,1,1,1\nm0,0,0,0,0\nm4,3,2,2,0,4\n")
+    db = tmp_path / "target.sqlite"
+    meta = dict(sha256="mask-video", mode="target", roi=[4, 3, 2, 2])
+    with closing(session.connect(db)) as con, con:
+        con.execute("INSERT INTO session VALUES(1,?,3,'{}',1)", (session.encode(meta),))
+        for n, box in enumerate(([4, 3, 2, 2], [4, 3, 4, 2], [4, 3, 2, 2], None)):
+            objects = [dict(id="T00001", box=box)] if box else []
+            con.execute("INSERT INTO frames VALUES(?,?)", (n, session.encode(dict(objects=objects))))
+    report = score(truth, db)
+    assert (report["visible"], report["observed"], report["absent"], report["false_positives"]) == (2, 1, 1, 1)
+    assert (report["box_hits"], report["mask_hits"]) == (1, 0)
+    truth.write_text("m4,3,2,2,0,5\n")
+    with pytest.raises(ValueError, match="mask runs"):
+        score(truth, db)
+
+
+def test_desktop_runs_selected_tracker_and_reopens_its_session(tmp_path, video_backend, monkeypatch):
+    import time
+    from lingshu.world_video import gui
+
+    if gui.tk is None:
+        pytest.skip("Tk is not installed")
+    try:
+        root = gui.tk.Tk()
+    except gui.tk.TclError:
+        if sys.platform == "win32":
+            raise
+        pytest.skip("The desktop smoke test requires a display")
+    root.withdraw()
+    video = make_demo(tmp_path / "target.avi", 16, 8, True)
+    db = tmp_path / "selected.sqlite"
+    try:
+        studio = gui.Studio(root, demo=tmp_path / "unused.avi")
+        root.attributes("-alpha", 0)
+        root.deiconify()
+        root.update()
+        studio.load_source(video, "target")
+        studio.tracker_menu.set("NanoTrack V3")
+        root.update_idletasks()
+        ox, oy, scale = studio.mapping
+        for event, x, y in [("<ButtonPress-1>", 43, 25), ("<B1-Motion>", 60, 42), ("<ButtonRelease-1>", 60, 42)]:
+            studio.canvas.event_generate(event, x=round(ox + x * scale), y=round(oy + y * scale))
+        assert studio.roi == [43, 25, 17, 17]
+        monkeypatch.setattr(gui.filedialog, "asksaveasfilename", lambda **kw: str(db))
+        studio.runbutton.invoke()
+        deadline = time.monotonic() + 30
+        while studio.busy and time.monotonic() < deadline:
+            root.update()
+            time.sleep(0.01)
+        assert studio.complete and session.session_info(db)["tracker"] == "nanotrack-v3"
+        selected = iter((str(db), str(video)))
+        monkeypatch.setattr(gui.filedialog, "askopenfilename", lambda **kw: next(selected))
+        studio.open_db()
+        assert studio.tracker_menu.get() == "NanoTrack V3"
+        assert str(studio.tracker_menu.cget("state")) == "disabled"
+        unknown = tmp_path / "unknown.sqlite"
+        with closing(session.connect(unknown)) as con, con:
+            settings = dict(session.session_info(db), tracker="unknown")
+            con.execute("INSERT INTO session VALUES(1,?,15,'{}',1)", (session.encode(settings),))
+        selected = iter((str(unknown), str(video)))
+        errors = []
+        monkeypatch.setattr(studio, "fail", errors.append)
+        studio.open_db()
+        assert errors and "未知" in str(errors[0])
+        assert studio.db == db and studio.tracker_menu.get() == "NanoTrack V3"
+    finally:
+        root.destroy()
+
+
 def test_lock_settings_and_export(tmp_path, video_backend):
     path = make_demo(tmp_path / "video.avi", 26, 8, True)
     db = tmp_path / "events.sqlite"

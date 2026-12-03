@@ -6,6 +6,7 @@ import math
 import sqlite3
 import sys
 import time
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
@@ -14,8 +15,9 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from lingshu.nn.hex_hier import make_scene_dataset, perceive_scene_hex
+from lingshu.world.forecast_evaluation import ForecastComparison
 from lingshu.world_video.geometry import center, iou
-from lingshu.world_video.session import analyze, file_hash
+from lingshu.world_video.session import analyze, connect, file_hash, make_target_tracker, session_info, video_reader
 
 
 def shapes():
@@ -88,11 +90,12 @@ def _polygon_iou(box, polygon):
     return max(0.0, min(1.0, intersection / union))
 
 
-def tracking(video, labels, db, start, mode="target"):
+def tracking(video, labels, db, start, mode="target", tracker=None):
     truth, polygons = _annotations(labels)
     # Ground truth is provided to the tracker once at initialization.
     out = analyze(
-        video, db, mode, truth[0].astype(int).tolist() if mode == "target" else None
+        video, db, mode, truth[0].astype(int).tolist() if mode == "target" else None,
+        tracker=tracker,
     )
     if not out["complete"] or out["last_frame"] + 1 != len(truth):
         raise ValueError("video and annotation frame counts must agree")
@@ -146,6 +149,92 @@ def tracking(video, labels, db, start, mode="target"):
     )
 
 
+def _target(line):
+    return next((obj for obj in json.loads(line)["objects"] if obj["id"] == "T00001"), None)
+
+
+def compare_tracking(labels, baseline, candidate):
+    boxes, _ = _annotations(labels)
+    meta = [session_info(db) for db in (baseline, candidate)]
+    roi = boxes[0].astype(int).tolist()
+    if not all(m["complete"] and m["mode"] == "target" and m["last_frame"] + 1 == len(boxes)
+               and m["roi"] == roi for m in meta):
+        raise ValueError("expected complete target sessions with the annotated frame count and initial ROI")
+    if meta[0]["sha256"] != meta[1]["sha256"]:
+        raise ValueError("target sessions must use the same source video")
+
+    coverage = Counter()
+    scores = [ForecastComparison("px"), ForecastComparison("px")]
+    query = "SELECT n, record FROM frames ORDER BY n"
+    with closing(connect(baseline, True)) as first, closing(connect(candidate, True)) as second:
+        for n, (before, after, truth) in enumerate(zip(first.execute(query), second.execute(query), boxes, strict=True)):
+            if before[0] != n or after[0] != n:
+                raise ValueError("session frame numbers must match annotation rows")
+            if n == len(boxes) - 1:
+                continue
+            objects = [_target(before[1]), _target(after[1])]
+            if all(objects):
+                group = "_".join("hit" if iou(obj["box"], truth) >= 0.5 else "off" for obj in objects)
+                coverage["both"] += 1
+            elif objects[0]:
+                group = "baseline_only"
+            elif objects[1]:
+                group = "candidate_only"
+            else:
+                group = "neither"
+            coverage[group] += 1
+            destination = center(boxes[n + 1])
+            for score, obj in zip(scores, objects):
+                if obj:
+                    position = center(obj["box"])
+                    score.verify(group, obj["next_xy"], position, destination)
+                    if all(objects):
+                        score.verify("both", obj["next_xy"], position, destination)
+
+    return {
+        "source_sha256": meta[0]["sha256"], "annotation_sha256": file_hash(labels),
+        "scored_transitions": len(boxes) - 1, "coverage": dict(coverage),
+        **{key: {"tracker": m.get("tracker", "vittrack"), "by_group": score.report()["by_group"]}
+           for key, m, score in zip(("baseline", "candidate"), meta, scores)},
+    }
+
+
+def absence_controls(video, labels, tracker, scene):
+    """Count false observations after an eight-frame prefix with the selected object."""
+    import cv2
+
+    cv2.setNumThreads(1)
+    roi = _annotations(labels)[0][0].astype(int).tolist()
+
+    def first_frames(path, count):
+        with video_reader(path) as cap:
+            for _ in range(count):
+                ok, frame = cap.read()
+                if not ok:
+                    raise ValueError(f"expected at least {count} frames in {path}")
+                yield frame
+
+    prefix = list(first_frames(video, 8))
+    height, width = prefix[0].shape[:2]
+    rng = np.random.default_rng(616)
+    noise = rng.integers(0, 256, prefix[0].shape, dtype=np.uint8)
+    tile = cv2.resize(rng.integers(0, 256, (12, 16, 3), dtype=np.uint8), (width, height))
+    black = np.zeros_like(prefix[0])
+    controls = {
+        "dark": (black for _ in range(18)),
+        "noise": (np.roll(noise, (2 * i, 4 * i), (0, 1)) for i in range(18)),
+        "texture": (np.roll(tile, (2 * i, 4 * i), (0, 1)) for i in range(18)),
+        "scene_cut": (cv2.resize(frame, (width, height)) for frame in first_frames(scene, 18)),
+    }
+    counts = {}
+    for name, frames in controls.items():
+        model = make_target_tracker(tracker, roi)
+        for frame in prefix:
+            model.observe(frame)
+        counts[name] = sum(bool(model.observe(frame)) for frame in frames)
+    return {"tracker": tracker, "frames_per_control": 18, "false_positives": counts}
+
+
 def soak(video, db, roi, realtime=False):
     from lingshu.world_video.demo import make_demo
 
@@ -185,10 +274,13 @@ def soak(video, db, roi, realtime=False):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("case", choices=("shapes", "tracking", "soak"))
+    p.add_argument("case", choices=("shapes", "tracking", "paired", "absence", "soak"))
     p.add_argument("--video", type=Path)
     p.add_argument("--truth", type=Path)
+    p.add_argument("--tracker", choices=("vittrack", "nanotrack-v3"))
+    p.add_argument("--scene", type=Path, default=ROOT / "lingshu/world_video/assets/real-demo.avi")
     p.add_argument("--db", type=Path)
+    p.add_argument("--candidate-db", type=Path, help="Completed candidate session for the paired comparison")
     p.add_argument("--start", type=int, default=0)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument(
@@ -200,7 +292,13 @@ if __name__ == "__main__":
     if a.case == "shapes":
         result = shapes()
     elif a.case == "tracking":
-        result = tracking(a.video, a.truth, a.db, a.start)
+        result = tracking(a.video, a.truth, a.db, a.start, tracker=a.tracker)
+    elif a.case == "paired":
+        if not all((a.truth, a.db, a.candidate_db)):
+            p.error("paired requires --truth, --db and --candidate-db")
+        result = compare_tracking(a.truth, a.db, a.candidate_db)
+    elif a.case == "absence":
+        result = absence_controls(a.video, a.truth, a.tracker or "vittrack", a.scene)
     else:
         result = soak(a.video, a.db, [43, 26, 17, 17], a.realtime)
     a.out.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

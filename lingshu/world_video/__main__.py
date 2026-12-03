@@ -18,6 +18,7 @@ def main(argv=None):
         "--mode", choices=("objects", "target", "shapes"), default="objects"
     )
     run.add_argument("--roi", nargs=4, type=int, metavar=("X", "Y", "WIDTH", "HEIGHT"))
+    run.add_argument("--tracker", choices=("vittrack", "nanotrack-v3"), help="框选模式的跟踪器；新会话默认 vittrack")
     run.add_argument("--limit", type=int, help="处理指定帧数后暂停")
     resume = sub.add_parser("resume", help="从已提交帧继续")
     resume.add_argument("session", type=Path)
@@ -68,7 +69,7 @@ def main(argv=None):
             if args.limit is not None and args.limit < 1:
                 p.error("--limit 至少为 1")
             result = analyze(
-                args.source, args.session, args.mode, args.roi, limit=args.limit
+                args.source, args.session, args.mode, args.roi, limit=args.limit, tracker=args.tracker
             )
         elif args.command == "resume":
             meta = session_info(args.session)

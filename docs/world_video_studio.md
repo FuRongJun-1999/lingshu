@@ -31,10 +31,10 @@ python -m lingshu.world_video approach --target right --target-motion patrol --s
 | 模式 | 适用输入 | 输出 |
 |---|---|---|
 | 物体 | 自然画面 | NanoDet 的 80 类 COCO 常见物体及检测框，跨帧关联编号 |
-| 框选 | 首帧上手动框选一个目标 | ViTTrack 的目标框、外观得分及暂时丢失状态 |
+| 框选 | 首帧上手动框选一个目标 | ViTTrack 或 NanoTrack V3 的目标框、模型得分及暂时丢失状态 |
 | 几何 | 单个红、绿或蓝色圆形、三角形、条纹 | 形状与颜色、坐标框；低信噪比或轮廓含混时可返回空观察 |
 
-框选模式允许快速移动的目标出现在搜索区边缘。候选得分较低时，工作台会对照首帧目标的纹理细节。如果候选区域明显更平滑，本帧记为暂时丢失，保留上一次确认的位置供后续搜索。
+框选后、首次分析前可选择跟踪器。默认的 ViTTrack 允许快速移动的目标出现在搜索区边缘，得分较低时会核对首帧纹理。NanoTrack V3 结合首帧目标与周边背景的颜色给候选框排序，核对纹理后才写入观测。两者在暂时丢失时保留上次确认的位置。会话记住所选的模型，重开后从原模型继续；早期未记录模型名的会话使用 ViTTrack。76 段人工标注录像的逐段成绩、CPU 耗时和预测误差见[跟踪对照报告](testing/world-video-target-tracking/README.md)。
 
 点击开始分析并选择会话数据库。暂停会提交当前批次。重新打开会话时，请选择内容相同的源视频。工作台通过 SHA-256 校验视频内容。界面中的绿色框是本帧观测，黄色十字是下一帧预报。右栏显示上一次可验证预报的像素误差。误差半径来自近期观测残差，其覆盖率随场景变化。中间丢帧或目标消失时，未验证项保持空。
 
@@ -70,12 +70,19 @@ SQLite 每 12 帧提交一次，首帧立即提交。恢复时读取检查点并
 
 ## 从源码复建
 
-在仓库根目录使用带 Tk 的 Python 3.12。首次准备会从 OpenCV Zoo 下载两个模型并核对 SHA-256，再用随仓实拍片段生成 108 帧的示例会话。准备完成后可离线使用。
+在仓库根目录使用带 Tk 的 Python 3.12。首次准备从 OpenCV Zoo 下载 NanoDet 和 ViTTrack，从 SiamTrackers 下载 NanoTrack V3 的骨干网络和跟踪头。四份权重均校验 SHA-256。随后以随仓实拍片段生成 108 帧示例会话。准备完成后可离线使用。
 
 ```powershell
 python -m pip install -e ".[video]"
 python tools/world_video/prepare_assets.py
 python -m lingshu.world_video
+```
+
+从源码选择 NanoTrack V3 并续跑同一会话。
+
+```powershell
+python -m lingshu.world_video analyze "input.mp4" "nano.sqlite" --mode target --roi 100 80 60 50 --tracker nanotrack-v3 --limit 100
+python -m lingshu.world_video resume "nano.sqlite" --source "input.mp4"
 ```
 
 构建 Windows 桌面包时，在同一环境执行下列命令。

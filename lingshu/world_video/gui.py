@@ -19,6 +19,7 @@ from .perception import ASSETS
 from .session import analyze, export, get_frames, review_tracks, session_info, simulate, summary, video_reader
 
 MODES = {"常见物体": "objects", "框选跟踪": "target", "几何图形": "shapes"}
+TRACKERS = {"ViTTrack": "vittrack", "NanoTrack V3": "nanotrack-v3"}
 POLICIES = {"hold": "保持位置", "velocity": "速度外推", "recent": "近期位移", "world": "世界图"}
 INK = "#212722"
 PAPER = "#f4f5ef"
@@ -68,6 +69,7 @@ class Studio:
         self.anchor = None
         self._setting = False
         self.mode = tk.StringVar(value="常见物体")
+        self.tracker = tk.StringVar(value="ViTTrack")
         self.icons = {}
         self.status = tk.StringVar(value="就绪")
         self.title = tk.StringVar(value="未打开视频")
@@ -171,6 +173,7 @@ class Studio:
             self.selectors.append(control)
         self.roi_button = self.button(side, "重新框选", self.pick_roi)
         self.roi_button.pack(fill="x", pady=(0, 8))
+        self.tracker_menu = ttk.Combobox(side, values=list(TRACKERS), textvariable=self.tracker, state="readonly")
         self.runbutton = self.button(side, "开始分析", self.run_or_pause, True)
         self.runbutton.pack(fill="x", pady=(0, 18))
         self.heading(side, "当前帧观察")
@@ -306,6 +309,7 @@ class Studio:
         self.close_panel()
         self.number = 0
         self.mode.set(next(k for k, v in MODES.items() if v == mode))
+        self.tracker.set("ViTTrack")
         self.title.set(self.source.name)
         self.slider.configure(to=max(1, self.total - 1))
         self.status.set(
@@ -333,10 +337,15 @@ class Studio:
 
             if file_hash(source) != info["sha256"]:
                 raise ValueError("视频内容与会话不一致")
+            engine = info.get("tracker", "vittrack")
+            if info["mode"] == "target" and engine not in TRACKERS.values():
+                raise ValueError(f"会话使用了未知的跟踪器 {engine}")
             self.load_source(source, info["mode"])
             self.db = Path(path)
             self.complete = info["complete"]
             self.roi = info["roi"]
+            if info["mode"] == "target":
+                self.tracker.set(next(k for k, v in TRACKERS.items() if v == engine))
             self.seek(max(0, info["last_frame"]))
             self.status.set("已完成" if info["complete"] else "已暂停，可继续分析")
             self.reset_controls()
@@ -344,6 +353,11 @@ class Studio:
             self.fail(e)
 
     def reset_controls(self):
+        if self.mode.get() == "框选跟踪":
+            self.tracker_menu.pack(before=self.runbutton, fill="x", pady=(0, 6))
+            self.tracker_menu.configure(state="disabled" if self.db or self.busy else "readonly")
+        else:
+            self.tracker_menu.pack_forget()
         for control in self.selectors:
             control.configure(state="disabled" if self.busy else "normal")
         self.roi_button.configure(
@@ -441,6 +455,7 @@ class Studio:
         if not self.source:
             return
         mode = MODES[self.mode.get()]
+        tracker = TRACKERS[self.tracker.get()] if mode == "target" else None
         if mode == "target" and not self.roi:
             self.pick_roi()
             return
@@ -462,6 +477,8 @@ class Studio:
                 if (info["mode"] != mode or info["roi"] != self.roi
                         or info["sha256"] != file_hash(self.source)):
                     raise ValueError("所选会话的视频、模式或目标框不同，请选择新的会话文件")
+                if tracker and info.get("tracker", "vittrack") != tracker:
+                    raise ValueError("所选会话的跟踪器不同，请打开原会话或选择新文件")
                 if info["complete"]:
                     self.complete = True
                     self.reset_controls()
@@ -498,7 +515,7 @@ class Studio:
 
             try:
                 info = analyze(
-                    source, db, mode, roi, stop=self.stop_event.is_set, progress=update
+                    source, db, mode, roi, stop=self.stop_event.is_set, progress=update, tracker=tracker
                 )
                 self.messages.put(("done", info))
             except self.session_errors as exc:

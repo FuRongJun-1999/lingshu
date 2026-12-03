@@ -1,4 +1,4 @@
-"""Fetch pinned OpenCV Zoo weights and build the portable demo session."""
+"""Fetch pinned video model weights and build the portable demo session."""
 
 import json
 import shutil
@@ -20,17 +20,25 @@ MODEL_ROOT = (
     "https://media.githubusercontent.com/media/opencv/opencv_zoo/"
     "48b10fa505aeb51fbd127fc60a5c660040e823b7/models/"
 )
+NANO_ROOT = (
+    "https://raw.githubusercontent.com/HonglinChu/SiamTrackers/"
+    "248663fde6bf7c40190cf10ee396d5662919ecd3/NanoTrack/models/nanotrackv3/"
+)
 MODELS = (
     (
         "nanodet.onnx",
-        "object_detection_nanodet/object_detection_nanodet_2022nov.onnx",
+        MODEL_ROOT + "object_detection_nanodet/object_detection_nanodet_2022nov.onnx",
         "4b82da9944b88577175ee23a459dce2e26e6e4be573def65b1055dc2d9720186",
     ),
     (
         "vittrack.onnx",
-        "object_tracking_vittrack/object_tracking_vittrack_2023sep.onnx",
+        MODEL_ROOT + "object_tracking_vittrack/object_tracking_vittrack_2023sep.onnx",
         "2990f0b7cd44d92afa48cd97db6de7be113fc1d9594fddb74e2725c10478e91d",
     ),
+    ("nanotrack_backbone.onnx", NANO_ROOT + "nanotrack_backbone.onnx",
+     "50be1320abf9384fd3479ea829f95e244cf3f3838190c5ab60c750fb8c1ce828"),
+    ("nanotrack_head.onnx", NANO_ROOT + "nanotrack_head.onnx",
+     "75357903be3f4817c965af16cb5a11fd32b1467f597a408405a98635ac63f61d"),
 )
 
 
@@ -42,7 +50,7 @@ def main():
             if target.is_file() and file_hash(target) == expected:
                 continue
             pending = temp / filename
-            with urllib.request.urlopen(MODEL_ROOT + upstream, timeout=90) as response:
+            with urllib.request.urlopen(upstream, timeout=90) as response:
                 with pending.open("wb") as output:
                     shutil.copyfileobj(response, output)
             if file_hash(pending) != expected:
