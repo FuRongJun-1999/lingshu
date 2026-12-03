@@ -118,6 +118,57 @@ def test_native_resume_in_observation_gap(tmp_path, video_backend):
     assert session.get_frame(partial, 21)["objects"][0]["id"] == "T00001"
 
 
+def test_native_rejected_frame_preserves_target_state(video_backend, monkeypatch):
+    from lingshu.world_video.native_tracker import NativeTracker
+
+    roi = [20, 16, 24, 22]
+    image = np.random.default_rng(73).integers(0, 255, (64, 80, 3), dtype=np.uint8)
+    tracker = NativeTracker(roi)
+    for _ in range(3):
+        assert tracker.observe(image)
+    before = tracker.state()
+    assert before["frames"] == 3
+    for observer in tracker.observers:
+        monkeypatch.setattr(observer, "_locate", lambda f, xy, size: (0.95, xy + 3, size, 0.25, 8.0))
+    # Frame four would normally update both learned templates. Its dark crop is rejected.
+    assert tracker.observe(np.zeros_like(image)) == []
+    after = tracker.state()
+    assert after["frames"] == 4 and after["misses"] == 1
+    assert after["view"] == before["view"]
+    for name, branch in after["observers"].items():
+        assert branch["misses"] == 1
+        for field in ("xy", "size", "previous_patch", "scene", "recent", "adaptive"):
+            assert branch[field] == before["observers"][name][field]
+    with pytest.raises(ValueError, match="帧序号"):
+        NativeTracker(roi, dict(after, frames=False))
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_native_updates_follow_checkpoint_policy(video_backend, monkeypatch, legacy):
+    from lingshu.world_video.native_tracker import LEGACY_MODEL_VERSION, NativeTracker
+
+    roi = [20, 16, 24, 22]
+    frame = np.random.default_rng(31).integers(0, 255, (64, 96, 3), dtype=np.uint8)
+    tracker = NativeTracker(roi)
+    tracker.observe(frame)
+    saved = tracker.state()
+    if legacy:
+        saved["model"] = LEGACY_MODEL_VERSION
+        del saved["frames"]
+    tracker = NativeTracker(roi, saved)
+    learned = [[], [], []]
+    for i, obs in enumerate(tracker.observers):
+        # Two branches stay on the target. The third confidently follows another patch.
+        xy = obs.xy + [38 if i == 1 else 0, 0]
+        monkeypatch.setattr(obs, "_locate", lambda f, origin, size, pos=xy: (0.95, pos, size, 0.2, 8.0))
+        monkeypatch.setattr(obs, "learn", lambda f, crop, old, log=learned[i]: log.append(old))
+    for _ in range(3):
+        assert tracker.observe(frame)[0]["box"] == roi
+    assert learned == ([[True] * 3] * 3 if legacy else [[False], [], [False]])
+    assert tracker.state()["model"] == saved["model"]
+    assert tracker.state().get("frames") == (None if legacy else 4)
+
+
 def test_native_real_video_restores_calibration_precision(video_backend):
     from lingshu.world_video.native_tracker import NativeTracker
 

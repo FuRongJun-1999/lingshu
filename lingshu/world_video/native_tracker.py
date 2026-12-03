@@ -3,6 +3,7 @@
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -11,7 +12,9 @@ from lingshu.nn.hex_cnn import hex_conv, kernel_center_surround
 from .geometry import center, clip_box, iou
 
 ASSETS = Path(__file__).parent / "assets"
-MODEL_VERSION = "hex-region-1-c17d0d94-e4d15ad1-0ce9486e"
+LEGACY_MODEL_VERSION = "hex-region-1-c17d0d94-e4d15ad1-0ce9486e"
+MODEL_VERSION = "hex-region-2-c17d0d94-e4d15ad1-0ce9486e"
+APPEARANCE_PERIOD = 4
 # The executor starts threads on demand. Share its budget across simultaneous sessions.
 _WORKERS = ThreadPoolExecutor(max_workers=3, thread_name_prefix="native-observer")
 TARGET_PIXELS = 30.24  # Apparent width and height of the nominal training box.
@@ -159,6 +162,15 @@ def _restore(value, dtype, shape):
     if not np.isfinite(result).all():
         raise ValueError("原生跟踪检查点包含非有限数")
     return result
+
+
+class _Candidate(NamedTuple):
+    box: list
+    score: float
+    xy: np.ndarray
+    size: np.ndarray
+    patch: np.ndarray
+    training_crop: np.ndarray | None
 
 
 class _Observer:
@@ -396,67 +408,76 @@ class _Observer:
             return None
         return max(score, best), mid, np.sqrt(size * extent), max(peak, 0.14), contrast
 
-    def observe(self, frame, scene):
+    def propose(self, frame, scene, legacy):
         h, w = frame.shape[:2]
-        if self.xy is None:
-            box, score = self._initialize(frame, scene), 1.0
-        else:
-            origin = np.clip(self.xy + 0.64 * self.velocity, (0, 0), (w - 1, h - 1))
-            extent = self.size * min(1.55, 1 + 0.06 * self.misses)
-            score, xy, size, peak, contrast = self._locate(frame, origin, extent)
+        origin = np.clip(self.xy + 0.64 * self.velocity, (0, 0), (w - 1, h - 1))
+        extent = self.size * min(1.55, 1 + 0.06 * self.misses)
+        score, xy, size, peak, contrast = self._locate(frame, origin, extent)
+        if (
+            self.name == "native-shape"
+            and self.misses >= 2
+            and (self.misses <= 4 or self.misses % 6 == 0)
+        ):
+            recovered = self._recover(frame)
+            if recovered is not None:
+                score, xy, size, peak, contrast = recovered
+        xy = np.clip(xy, (0, 0), (w - 1, h - 1))
+        change = np.log(np.clip(size / self.size, 0.62, 1.58))
+        change = np.sign(change) * np.maximum(0, abs(change) - 0.025)
+        original = np.array(self.roi[2:] if legacy else clip_box(self.roi, w, h)[2:])
+        # A persistent size bias can progressively shrink the crop onto a small part.
+        adjustment = (
+            0.22 * change
+            if legacy
+            else 0.21 * change + 0.035 * np.log(original / self.size)
+        )
+        size = np.clip(
+            self.size * np.exp(adjustment),
+            np.maximum(6, original * 0.25),
+            np.minimum((w, h), original * 4),
+        )
+        crop = _crop(frame, xy, size * (CONTEXT / 128), 128)
+        patch = _appearance(crop)
+        if score < max(0.31, 0.43 * self.ref_score) and (peak < 0.12 or contrast < 5.5):
+            return None
+        if self.name == "native-shape":
+            color = _signature(patch)
+            identity = max(
+                color @ self.anchor_signature, color @ _signature(self.previous_patch)
+            )
+            texture_floor = min(self.anchor_detail, _detail(self.previous_patch))
+            changed_scene = scene @ self.scene < 0.63 and (
+                identity < 0.68 or peak < 0.085
+            )
             if (
-                self.name == "native-shape"
-                and self.misses >= 2
-                and (self.misses <= 4 or self.misses % 6 == 0)
+                changed_scene
+                or _detail(patch) < max(0.8, 0.17 * texture_floor)
+                or (identity < 0.34 and peak < 0.14 and score < 0.83)
             ):
-                recovered = self._recover(frame)
-                if recovered is not None:
-                    score, xy, size, peak, contrast = recovered
-            xy = np.clip(xy, (0, 0), (w - 1, h - 1))
-            change = np.log(np.clip(size / self.size, 0.62, 1.58))
-            change = np.sign(change) * np.maximum(0, abs(change) - 0.025)
-            original = np.array(self.roi[2:])
-            size = np.clip(
-                self.size * np.exp(0.22 * change),
-                np.maximum(6, original * 0.25),
-                np.minimum((w, h), original * 4),
-            )
-            crop = _crop(frame, xy, size * (CONTEXT / 128), 128)
-            part = _appearance(crop)
-            weak = score < max(0.31, 0.43 * self.ref_score) and (
-                peak < 0.12 or contrast < 5.5
-            )
-            if not weak and self.name == "native-shape":
-                color = _signature(part)
-                identity = max(
-                    color @ self.anchor_signature,
-                    color @ _signature(self.previous_patch),
-                )
-                texture_floor = min(self.anchor_detail, _detail(self.previous_patch))
-                changed_scene = scene @ self.scene < 0.63 and (
-                    identity < 0.68 or peak < 0.085
-                )
-                weak = (
-                    changed_scene
-                    or _detail(part) < max(0.8, 0.17 * texture_floor)
-                    or (identity < 0.34 and peak < 0.14 and score < 0.83)
-                )
-            if weak:
-                self.misses += 1
-                self.velocity *= 0.55
-                return []
-            self.velocity = 0.5 * self.velocity + 0.5 * (xy - self.xy) / (
-                1 + self.misses
-            )
-            self.xy, self.size, self.scene, self.previous_patch = xy, size, scene, part
-            self.misses = 0
-            box = clip_box((*(xy - size / 2), *size), w, h)
-            if score > 0.50 and (peak > 0.07 or score > 0.76):
-                self.recent += 0.10 * (self._describe(frame) - self.recent)
-                self.adaptive += 0.075 * (_fit_filter(crop) - self.adaptive)
-        return [
-            {"label": "target", "box": box, "score": score, "template_id": "T00001"}
-        ]
+                return None
+        box = clip_box((*(xy - size / 2), *size), w, h)
+        can_learn = score > 0.50 and (peak > 0.07 or score > 0.76)
+        return _Candidate(box, score, xy, size, patch, crop if can_learn else None)
+
+    def miss(self):
+        self.misses += 1
+        self.velocity *= 0.55
+
+    def accept(self, candidate, scene):
+        self.velocity = 0.5 * self.velocity + 0.5 * (candidate.xy - self.xy) / (
+            1 + self.misses
+        )
+        self.xy, self.size = candidate.xy, candidate.size
+        self.previous_patch, self.scene = candidate.patch, scene
+        self.misses = 0
+
+    def learn(self, frame, crop, legacy):
+        self.recent += (0.10 if legacy else 0.22) * (
+            self._describe(frame) - self.recent
+        )
+        self.adaptive += (0.075 if legacy else 0.17) * (
+            _fit_filter(crop) - self.adaptive
+        )
 
 
 class NativeTracker:
@@ -465,7 +486,10 @@ class NativeTracker:
     def __init__(self, roi, state=None):
         names = ("native", "native-motion", "native-shape")
         if state is not None:
-            if not isinstance(state, dict) or state.get("model") != MODEL_VERSION:
+            if not isinstance(state, dict) or state.get("model") not in (
+                LEGACY_MODEL_VERSION,
+                MODEL_VERSION,
+            ):
                 raise ValueError("原生跟踪检查点的模型版本不符")
             branches = state.get("observers")
             counters = state.get("divergence")
@@ -481,6 +505,12 @@ class NativeTracker:
                 )
             ):
                 raise ValueError("原生跟踪检查点状态无效")
+        self.legacy = bool(state and state["model"] == LEGACY_MODEL_VERSION)
+        self.frames = state.get("frames") if state and not self.legacy else 0
+        if type(self.frames) is not int or self.frames < (
+            1 if state and not self.legacy else 0
+        ):
+            raise ValueError("原生跟踪检查点帧序号无效")
         self.observers = [
             _Observer(roi, name, state["observers"][name] if state else None)
             for name in names
@@ -499,7 +529,8 @@ class NativeTracker:
         if self.observers[0].xy is None:
             return None
         return {
-            "model": MODEL_VERSION,
+            "model": LEGACY_MODEL_VERSION if self.legacy else MODEL_VERSION,
+            **({} if self.legacy else {"frames": self.frames}),
             "misses": self.misses,
             "observers": {o.name: o.state() for o in self.observers},
             "view": _encode(self.view, "u1"),
@@ -507,6 +538,30 @@ class NativeTracker:
             "full_color": _encode(self.full_color, "<f4"),
             "divergence": self.divergence,
         }
+
+    def _miss(self):
+        self.misses += 1
+        if not self.legacy:
+            for obs in self.observers:
+                obs.miss()
+        return []
+
+    def _commit(self, frame, scene, candidates, box):
+        training = []
+        for obs, item in zip(self.observers, candidates, strict=True):
+            if item is None:
+                obs.miss()
+                continue
+            obs.accept(item, scene)
+            if item.training_crop is not None and (
+                self.legacy
+                or (self.frames % APPEARANCE_PERIOD == 0 and iou(item.box, box) >= 0.35)
+            ):
+                training.append(
+                    _WORKERS.submit(obs.learn, frame, item.training_crop, self.legacy)
+                )
+        for future in training:
+            future.result()
 
     def observe(self, frame):
         import cv2
@@ -516,53 +571,69 @@ class NativeTracker:
             cv2.resize(frame, (32, 24), interpolation=cv2.INTER_AREA),
             cv2.COLOR_BGR2GRAY,
         )
+        if self.view is None:
+            futures = [
+                _WORKERS.submit(obs._initialize, frame, scene) for obs in self.observers
+            ]
+            initial_boxes = [future.result() for future in futures]
+            box = initial_boxes[0]
+            self.view = _appearance(self.observers[0].anchor_crop)
+            self.background, self.full_color = background, scene
+            self.frames = 1
+            return [
+                {"label": "target", "box": box, "score": 1.0, "template_id": "T00001"}
+            ]
+
+        self.frames += 1
         futures = [
-            _WORKERS.submit(observer.observe, frame, scene)
-            for observer in self.observers
+            _WORKERS.submit(obs.propose, frame, scene, self.legacy)
+            for obs in self.observers
         ]
-        observations = [future.result() for future in futures]
-        results = [r for branch in observations for r in branch]
+        candidates = [future.result() for future in futures]
+        if self.legacy:
+            # An unfinished v1 session keeps its original per-observer update order.
+            self._commit(frame, scene, candidates, None)
+        results = [item for item in candidates if item is not None]
         if not results:
-            self.misses += 1
-            return []
+            return self._miss()
         overlap = np.array(
-            [[iou(left["box"], right["box"]) for right in results] for left in results]
+            [[iou(left.box, right.box) for right in results] for left in results]
         )
         closest = np.argmax(overlap.sum(axis=1))
         weights = np.maximum(0, overlap[closest] - 0.12) ** 2
-        boxes = np.asarray([r["box"] for r in results])
-        mean = np.average(boxes, weights=weights, axis=0)
-        box = clip_box(mean, frame.shape[1], frame.shape[0])
-        score = float(np.average([r["score"] for r in results], weights=weights))
+        boxes = np.asarray([item.box for item in results])
+        box = clip_box(
+            np.average(boxes, weights=weights, axis=0), frame.shape[1], frame.shape[0]
+        )
+        score = float(np.average([item.score for item in results], weights=weights))
         view = _appearance(
             _crop(frame, center(box), np.asarray(box[2:]) * (CONTEXT / 128), 128)
         )
-        if self.view is not None:
-            key = self.observers[0]
-            signature = _signature(view)
-            identity = max(
-                signature @ key.anchor_signature, signature @ _signature(self.view)
-            )
-            brightness_change = cv2.absdiff(background, self.background).mean()
-            structure = cv2.matchTemplate(
-                background, self.background, cv2.TM_CCOEFF_NORMED
-            ).item()
-            changed = scene @ self.full_color < 0.66 or (
-                brightness_change > 31 and structure < 0.33
-            )
-            same_view = max(
-                cv2.matchTemplate(view, prior, cv2.TM_CCOEFF_NORMED).item()
-                for prior in (self.view, _appearance(key.anchor_crop))
-            )
-            if (
-                _detail(view)
-                < max(0.75, 0.18 * min(key.anchor_detail, _detail(self.view)))
-                or (changed and (identity < 0.56 or same_view < 0.30))
-                or identity < 0.30
-                and same_view < 0.18
-            ):
-                self.misses += 1
-                return []
+        key = self.observers[0]
+        signature = _signature(view)
+        identity = max(
+            signature @ key.anchor_signature, signature @ _signature(self.view)
+        )
+        brightness_change = cv2.absdiff(background, self.background).mean()
+        structure = cv2.matchTemplate(
+            background, self.background, cv2.TM_CCOEFF_NORMED
+        ).item()
+        changed = scene @ self.full_color < 0.66 or (
+            brightness_change > 31 and structure < 0.33
+        )
+        same_view = max(
+            cv2.matchTemplate(view, prior, cv2.TM_CCOEFF_NORMED).item()
+            for prior in (self.view, _appearance(key.anchor_crop))
+        )
+        if (
+            _detail(view) < max(0.75, 0.18 * min(key.anchor_detail, _detail(self.view)))
+            or (changed and (identity < 0.56 or same_view < 0.30))
+            or identity < 0.30
+            and same_view < 0.18
+        ):
+            return self._miss()
+        if not self.legacy:
+            self._commit(frame, scene, candidates, box)
         self.misses = 0
         self.background = background
         self.view = view
@@ -570,9 +641,9 @@ class NativeTracker:
         if (overlap[closest] > 0.58).sum() >= 2:
             mid, extent = np.asarray(center(box)), np.asarray(box[2:], dtype=float)
             for index, (branch, observer) in enumerate(
-                zip(observations, self.observers)
+                zip(candidates, self.observers, strict=True)
             ):
-                far = not branch or iou(branch[0]["box"], box) < 0.15
+                far = branch is None or iou(branch.box, box) < 0.15
                 self.divergence[index] = self.divergence[index] + 1 if far else 0
                 if self.divergence[index] >= 4 and self.divergence[index] % 4 == 0:
                     confidence, position, measured, _peak, _contrast = observer._locate(

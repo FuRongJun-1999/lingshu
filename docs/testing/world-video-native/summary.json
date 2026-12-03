@@ -1,5 +1,6 @@
 {
-  "model": "hex-region-1-c17d0d94-e4d15ad1-0ce9486e",
+  "model": "hex-region-2-c17d0d94-e4d15ad1-0ce9486e",
+  "previous_revision": "cc3425b",
   "model_sha256": {
     "native-motion-search.onnx": "f2851b4ec7689695bd326492b200a446b2677a79ac48fa2d6caaedd05d8cad68",
     "native-motion-template.onnx": "06e89f3d6d78e2b9856674b6aef779ca42f674a1859b5ada8d81b56a7ba229a1",
@@ -13,24 +14,31 @@
       "clips": 60,
       "scored": 21296,
       "box_hits": {
-        "native": 9695,
+        "native": 10606,
         "vittrack": 11392,
-        "nanotrack-v3": 12105
+        "nanotrack-v3": 12105,
+        "native-v1": 9695
+      },
+      "polygon_hits": {
+        "native": 9356,
+        "vittrack": 9229,
+        "nanotrack-v3": 9579,
+        "native-v1": 8182
       },
       "paired": {
-        "count": 19312,
+        "count": 19261,
         "mean_error_px": {
-          "native": 111.43205915717873,
-          "vittrack": 67.27849783397332,
-          "nanotrack-v3": 75.59710730366467
+          "native": 77.55451819390537,
+          "vittrack": 65.67948297345454,
+          "nanotrack-v3": 75.17768209373884
         }
       },
       "paired_hit": {
-        "count": 6289,
+        "count": 6806,
         "mean_error_px": {
-          "native": 9.225875246264017,
-          "vittrack": 8.925250036013994,
-          "nanotrack-v3": 8.676695167674
+          "native": 9.182834391255152,
+          "vittrack": 8.75085958846244,
+          "nanotrack-v3": 8.584274328417354
         }
       }
     },
@@ -38,24 +46,31 @@
       "clips": 12,
       "scored": 1350,
       "box_hits": {
-        "native": 523,
+        "native": 597,
         "vittrack": 699,
-        "nanotrack-v3": 738
+        "nanotrack-v3": 738,
+        "native-v1": 523
+      },
+      "polygon_hits": {
+        "native": 489,
+        "vittrack": 549,
+        "nanotrack-v3": 588,
+        "native-v1": 445
       },
       "paired": {
-        "count": 1197,
+        "count": 1202,
         "mean_error_px": {
-          "native": 76.75332250360162,
-          "vittrack": 56.40418403838407,
-          "nanotrack-v3": 63.11685920798245
+          "native": 67.57157957483321,
+          "vittrack": 57.37281562422944,
+          "nanotrack-v3": 64.40182074198857
         }
       },
       "paired_hit": {
-        "count": 436,
+        "count": 442,
         "mean_error_px": {
-          "native": 10.85016939690422,
-          "vittrack": 11.483236478040006,
-          "nanotrack-v3": 10.547844011031557
+          "native": 11.269841984736082,
+          "vittrack": 11.803884908159855,
+          "nanotrack-v3": 10.769909497391767
         }
       }
     },
@@ -63,10 +78,24 @@
       "clips": 4,
       "scored": 523,
       "box_hits": {
-        "native": 111,
+        "native": 98,
         "vittrack": 172,
-        "nanotrack-v3": 201
-      }
+        "nanotrack-v3": 201,
+        "native-v1": 111
+      },
+      "mask_hits": {
+        "native": 13,
+        "vittrack": 10,
+        "nanotrack-v3": 52,
+        "native-v1": 26
+      },
+      "absent_false_positives": {
+        "native": 2,
+        "vittrack": 2,
+        "nanotrack-v3": 0,
+        "native-v1": 2
+      },
+      "absent": 2
     }
   },
   "disappearance_controls": {
@@ -134,130 +163,211 @@
       145,
       132
     ],
-    "paused_at": 13,
+    "paused_at": 12,
     "frames": 196,
     "prior_loaded": true
+  },
+  "legacy_resume": {
+    "sequence": "girl",
+    "legacy_prefix_frames": 127,
+    "identical_frame_records": 1500,
+    "identical_final_region": true
+  },
+  "implementation_sha256": "5c59cb35e9880c85410d2d1c70c67ffc989ba0d51610207bc62ada3ad3bd86cf",
+  "four_way_forecast": {
+    "2018": {
+      "all_present": {
+        "count": 19232,
+        "mean_error_px": {
+          "native": 77.30101205254738,
+          "native-v1": 111.1735381481692,
+          "vittrack": 65.75589995681305,
+          "nanotrack-v3": 75.26975364864998
+        }
+      },
+      "all_hits": {
+        "count": 5936,
+        "mean_error_px": {
+          "native": 8.793806764110503,
+          "native-v1": 8.753064940554902,
+          "vittrack": 8.697196408295406,
+          "nanotrack-v3": 8.44997686832455
+        }
+      }
+    },
+    "2019": {
+      "all_present": {
+        "count": 1197,
+        "mean_error_px": {
+          "native": 66.80090124815902,
+          "native-v1": 76.75332250360162,
+          "vittrack": 56.40418403838407,
+          "nanotrack-v3": 63.11685920798244
+        }
+      },
+      "all_hits": {
+        "count": 414,
+        "mean_error_px": {
+          "native": 10.848929680934955,
+          "native-v1": 10.682755178798429,
+          "vittrack": 11.328751117693885,
+          "nanotrack-v3": 10.52322757612152
+        }
+      }
+    }
   },
   "cpu_time_s": {
     "rounds": [
       {
-        "round": 0,
         "model": "native",
-        "seconds": 33.60388859995874,
-        "frames": 809
+        "seconds": 25.209139899990987,
+        "frames": 809,
+        "round": 0
       },
       {
-        "round": 0,
+        "model": "native-v1",
+        "seconds": 34.84248859999934,
+        "frames": 809,
+        "round": 0
+      },
+      {
         "model": "vittrack",
-        "seconds": 13.388640200020745,
-        "frames": 809
+        "seconds": 10.912687799951527,
+        "frames": 809,
+        "round": 0
       },
       {
-        "round": 0,
         "model": "nanotrack-v3",
-        "seconds": 11.212582500011194,
-        "frames": 809
+        "seconds": 10.00494150002487,
+        "frames": 809,
+        "round": 0
       },
       {
-        "round": 1,
+        "model": "native-v1",
+        "seconds": 35.535899400070775,
+        "frames": 809,
+        "round": 1
+      },
+      {
         "model": "vittrack",
-        "seconds": 12.537177999969572,
-        "frames": 809
+        "seconds": 13.708034800074529,
+        "frames": 809,
+        "round": 1
       },
       {
-        "round": 1,
         "model": "nanotrack-v3",
-        "seconds": 10.709470599947963,
-        "frames": 809
+        "seconds": 10.619744100025855,
+        "frames": 809,
+        "round": 1
       },
       {
-        "round": 1,
         "model": "native",
-        "seconds": 32.49862959998427,
-        "frames": 809
+        "seconds": 21.53316220000852,
+        "frames": 809,
+        "round": 1
       },
       {
-        "round": 2,
-        "model": "nanotrack-v3",
-        "seconds": 10.51733379997313,
-        "frames": 809
-      },
-      {
-        "round": 2,
-        "model": "native",
-        "seconds": 34.570049999980256,
-        "frames": 809
-      },
-      {
-        "round": 2,
         "model": "vittrack",
-        "seconds": 13.561641000036616,
-        "frames": 809
+        "seconds": 11.133948899980169,
+        "frames": 809,
+        "round": 2
       },
       {
-        "round": 3,
-        "model": "native",
-        "seconds": 34.264248300052714,
-        "frames": 809
-      },
-      {
-        "round": 3,
-        "model": "vittrack",
-        "seconds": 12.475132899999153,
-        "frames": 809
-      },
-      {
-        "round": 3,
         "model": "nanotrack-v3",
-        "seconds": 10.707945400034077,
-        "frames": 809
+        "seconds": 9.5339986999752,
+        "frames": 809,
+        "round": 2
       },
       {
-        "round": 4,
-        "model": "vittrack",
-        "seconds": 12.024012100009713,
-        "frames": 809
-      },
-      {
-        "round": 4,
-        "model": "nanotrack-v3",
-        "seconds": 10.520383599970955,
-        "frames": 809
-      },
-      {
-        "round": 4,
         "model": "native",
-        "seconds": 32.18951299996115,
-        "frames": 809
+        "seconds": 25.869404900004156,
+        "frames": 809,
+        "round": 2
       },
       {
-        "round": 5,
+        "model": "native-v1",
+        "seconds": 32.45838900003582,
+        "frames": 809,
+        "round": 2
+      },
+      {
         "model": "nanotrack-v3",
-        "seconds": 10.711771900008898,
-        "frames": 809
+        "seconds": 10.0768160999869,
+        "frames": 809,
+        "round": 3
       },
       {
-        "round": 5,
         "model": "native",
-        "seconds": 32.93562110007042,
-        "frames": 809
+        "seconds": 24.727643200021703,
+        "frames": 809,
+        "round": 3
       },
       {
-        "round": 5,
+        "model": "native-v1",
+        "seconds": 33.06156640005065,
+        "frames": 809,
+        "round": 3
+      },
+      {
         "model": "vittrack",
-        "seconds": 12.467114299943205,
-        "frames": 809
+        "seconds": 12.862154800037388,
+        "frames": 809,
+        "round": 3
+      },
+      {
+        "model": "native",
+        "seconds": 23.94125009997515,
+        "frames": 809,
+        "round": 4
+      },
+      {
+        "model": "native-v1",
+        "seconds": 32.16195509996032,
+        "frames": 809,
+        "round": 4
+      },
+      {
+        "model": "vittrack",
+        "seconds": 11.3299898999976,
+        "frames": 809,
+        "round": 4
+      },
+      {
+        "model": "nanotrack-v3",
+        "seconds": 9.381873700011056,
+        "frames": 809,
+        "round": 4
+      },
+      {
+        "model": "native-v1",
+        "seconds": 32.13619759998983,
+        "frames": 809,
+        "round": 5
+      },
+      {
+        "model": "vittrack",
+        "seconds": 11.233083300001454,
+        "frames": 809,
+        "round": 5
+      },
+      {
+        "model": "nanotrack-v3",
+        "seconds": 10.181277700001374,
+        "frames": 809,
+        "round": 5
+      },
+      {
+        "model": "native",
+        "seconds": 23.923400899977423,
+        "frames": 809,
+        "round": 5
       }
     ],
     "median": {
-      "native": 32.93562110007042,
-      "vittrack": 12.475132899999153,
-      "nanotrack-v3": 10.707945400034077
+      "native": 23.94125009997515,
+      "native-v1": 32.45838900003582,
+      "vittrack": 11.3299898999976,
+      "nanotrack-v3": 10.0768160999869
     }
-  },
-  "parallel_verification": {
-    "identical_frame_records": 23247,
-    "identical_sequences": 76,
-    "serial_native_median_s": 42.89769780007191
   }
 }
