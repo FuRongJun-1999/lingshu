@@ -15,6 +15,7 @@ from .engine import VideoWorld
 from .geometry import center
 
 SCHEMA = 1
+REGION_MODES = ("target", "native")
 
 
 def __getattr__(name):
@@ -302,9 +303,9 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
     from .perception import ObjectDetector, RegionTracker, shape_observations
 
     source, db = Path(source).resolve(), Path(db).resolve()
-    if mode not in ("objects", "target", "shapes") or source == db:
+    if mode not in ("objects", "shapes", *REGION_MODES) or source == db:
         raise ValueError("无效的分析模式或会话路径")
-    if mode == "target" and (
+    if mode in REGION_MODES and (
         roi is None or len(roi) != 4 or any(not math.isfinite(float(v)) for v in roi)
     ):
         raise ValueError("框选模式需要 x,y,宽,高")
@@ -351,6 +352,10 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
             return session_info(db)
         world = VideoWorld(w, h, data.get("world"))
         target = RegionTracker(roi, data.get("region")) if mode == "target" else None
+        if mode == "native":
+            from .native_tracker import NativeTracker
+
+            target = NativeTracker(roi, data.get("region"))
         detector = ObjectDetector() if mode == "objects" else None
         if last >= 0:
             epoch = last - last % world.EPOCH

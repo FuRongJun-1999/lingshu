@@ -16,9 +16,9 @@ except ModuleNotFoundError as exc:
     tk = None
 
 from .perception import ASSETS
-from .session import analyze, export, get_frames, review_tracks, session_info, simulate, summary, video_reader
+from .session import REGION_MODES, analyze, export, get_frames, review_tracks, session_info, simulate, summary, video_reader
 
-MODES = {"常见物体": "objects", "框选跟踪": "target", "几何图形": "shapes"}
+MODES = {"常见物体": "objects", "框选跟踪": "target", "原生框选": "native", "几何图形": "shapes"}
 POLICIES = {"hold": "保持位置", "velocity": "速度外推", "recent": "近期位移", "world": "世界图"}
 INK = "#212722"
 PAPER = "#f4f5ef"
@@ -97,7 +97,8 @@ class Studio:
             "比较关系推演": "git-compare-arrows",
         }.get(text)
         if glyph and glyph not in self.icons:
-            self.icons[glyph] = tk.PhotoImage(file=str(ASSETS / (glyph + ".png")))
+            with Image.open(ASSETS / (glyph + ".png")) as icon:
+                self.icons[glyph] = ImageTk.PhotoImage(icon, master=self.root)
         return tk.Button(
             parent,
             text=text,
@@ -153,7 +154,7 @@ class Studio:
         segment = tk.Frame(side, bg=PAPER)
         segment.pack(fill="x", pady=(3, 8))
         self.selectors = []
-        for name, title in zip(MODES, ("物体", "框选", "几何")):
+        for name, title in zip(MODES, ("物体", "ViT框选", "原生框选", "几何")):
             control = tk.Radiobutton(
                 segment,
                 text=title,
@@ -348,11 +349,12 @@ class Studio:
             control.configure(state="disabled" if self.busy else "normal")
         self.roi_button.configure(
             state="normal"
-            if self.mode.get() == "框选跟踪" and not self.busy
+            if MODES[self.mode.get()] in REGION_MODES and not self.busy
             else "disabled"
         )
         if "pause" not in self.icons:
-            self.icons["pause"] = tk.PhotoImage(file=str(ASSETS / "pause.png"))
+            with Image.open(ASSETS / "pause.png") as icon:
+                self.icons["pause"] = ImageTk.PhotoImage(icon, master=self.root)
         finished = self.complete
         self.stats_button.configure(state="normal" if self.db and not self.busy else "disabled")
         self.review_button.configure(state="normal" if self.db and not self.busy else "disabled")
@@ -374,7 +376,7 @@ class Studio:
         self.close_panel()
         self.seek(0)
         self.reset_controls()
-        if self.mode.get() == "框选跟踪":
+        if MODES[self.mode.get()] in REGION_MODES:
             self.status.set("请在第一帧拖框选中目标")
 
     def pick_roi(self):
@@ -392,7 +394,7 @@ class Studio:
         if (
             self.busy
             or self.playing
-            or self.mode.get() != "框选跟踪"
+            or MODES[self.mode.get()] not in REGION_MODES
             or self.number != 0
         ):
             return
@@ -441,7 +443,7 @@ class Studio:
         if not self.source:
             return
         mode = MODES[self.mode.get()]
-        if mode == "target" and not self.roi:
+        if mode in REGION_MODES and not self.roi:
             self.pick_roi()
             return
         if not self.db:
@@ -606,7 +608,7 @@ class Studio:
         image = Image.fromarray(self.cv.cvtColor(self.frame, self.cv.COLOR_BGR2RGB)).resize(
             (nw, nh), Image.Resampling.BILINEAR
         )
-        self.photo = ImageTk.PhotoImage(image)
+        self.photo = ImageTk.PhotoImage(image, master=self.root)
         c.delete("all")
         c.create_image(ox, oy, anchor="nw", image=self.photo)
         objects = (self.record or {}).get("objects", [])

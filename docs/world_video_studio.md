@@ -46,6 +46,12 @@ python -m lingshu.world_video approach --target right --target-motion patrol --s
 
 ## 命令行
 
+从源码安装 `pip install -e ".[video]"` 后，在模式列表选“原生框选”，于首帧拖框后点击“开始分析”。这个实验模式在本机 CPU 上运行随包提供的自训权重。每段视频只给一次目标框，后续位置由画面估计，缺少可靠观测的帧在复盘中显示为空缺。命令行可用 `--mode native` 分析，`--limit` 和 `resume` 支持保存进度及继续分析。[训练与模型来源](../tools/world_video/training/README.md)
+
+```sh
+python -m lingshu.world_video analyze input.mp4 native.sqlite --mode native --roi 100 80 60 50
+```
+
 在解压目录运行。输入支持 OpenCV 随包 FFmpeg 可解码的视频。验收覆盖 AVI、WebM、Matroska 和 MP4。
 
 ```powershell

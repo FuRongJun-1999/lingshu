@@ -55,7 +55,7 @@ def test_acceptance_scores_one_annotation_per_frame(tmp_path, video_backend, pol
     assert scored["observed_mean_center_error_px"] == 0
 
 
-@pytest.mark.parametrize("mode,roi", [("target", [43, 25, 17, 17]), ("shapes", None), ("objects", None)])
+@pytest.mark.parametrize("mode,roi", [("target", [43, 25, 17, 17]), ("native", [43, 25, 17, 17]), ("shapes", None), ("objects", None)])
 def test_paused_and_uninterrupted_are_identical(tmp_path, mode, roi, video_backend):
     path = ASSETS / "real-demo.avi" if mode == "objects" else make_demo(tmp_path / "示例.avi", 72, 8, True)
     whole = tmp_path / "whole.sqlite"
@@ -84,6 +84,66 @@ def test_crash_rolls_back_partial_batch(tmp_path, video_backend):
     assert session.analyze(path, db, "shapes")["last_frame"] == 27
     with sqlite3.connect(db) as con:
         assert con.execute("pragma integrity_check").fetchone() == ("ok",)
+
+
+def test_native_resume_in_observation_gap(tmp_path, video_backend):
+    import cv2
+    from lingshu.world_video.native_tracker import NativeTracker
+
+    path = tmp_path / "gap.avi"
+    roi = [15, 19, 18, 18]
+    texture = np.random.default_rng(729).integers(24, 252, (18, 18, 3), dtype=np.uint8)
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 12, (96, 72))
+    assert writer.isOpened()
+    try:
+        for n in range(22):
+            frame = np.zeros((72, 96, 3), dtype=np.uint8)
+            if n < 7 or n >= 16:
+                x = 15 + min(n, 6)
+                frame[19:37, x:x + 18] = texture
+            writer.write(frame)
+    finally:
+        writer.release()
+    full, partial = tmp_path / "full.sqlite", tmp_path / "partial.sqlite"
+    assert session.analyze(path, full, "native", roi)["complete"]
+    assert session.analyze(path, partial, "native", roi, limit=12)["last_frame"] == 11
+    assert session.get_frame(partial, 11)["objects"] == []
+    with closing(session.connect(partial, True)) as con:
+        checkpoint = json.loads(con.execute("SELECT checkpoint FROM session").fetchone()[0])["region"]
+    assert checkpoint["misses"] >= 1
+    with pytest.raises(ValueError, match="模型版本"):
+        NativeTracker(roi, dict(checkpoint, model="other"))
+    assert session.analyze(path, partial, "native", roi)["complete"]
+    assert rows(full) == rows(partial)
+    assert session.get_frame(partial, 21)["objects"][0]["id"] == "T00001"
+
+
+def test_native_real_video_restores_calibration_precision(video_backend):
+    from lingshu.world_video.native_tracker import NativeTracker
+
+    with session.video_reader(ASSETS / "real-demo.avi") as cap:
+        ok, frame = cap.read()
+        assert ok
+        h, w = frame.shape[:2]
+        roi = [w // 3, h // 3, w // 4, h // 4]
+        live = NativeTracker(roi)
+        live.observe(frame)
+        resumed = NativeTracker(roi, json.loads(json.dumps(live.state())))
+        for left, right in zip(live.observers, resumed.observers, strict=True):
+            assert left.size_bias.dtype == right.size_bias.dtype
+            assert left.center_bias.dtype == right.center_bias.dtype
+        for _ in range(40):
+            ok, frame = cap.read()
+            assert ok and live.observe(frame) == resumed.observe(frame)
+
+
+def test_mask_acceptance_preserves_official_empty_and_offset_regions():
+    path = Path(__file__).resolve().parents[1] / "tools/world_video/acceptance.py"
+    mask_region = runpy.run_path(str(path))["_mask_region"]
+    assert mask_region("m0,0,0,0,0", 10, 8)[3] is None
+    assert mask_region("m3,2,3,2,1,2,3", 10, 8)[3] == [4, 2, 2, 1]
+    with pytest.raises(ValueError, match="run lengths"):
+        mask_region("m3,2,3,2,1,2", 10, 8)
 
 
 def test_lock_settings_and_export(tmp_path, video_backend):

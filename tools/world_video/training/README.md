@@ -1,0 +1,28 @@
+# 原生框选的训练与导出
+
+`--mode native` 在首帧接收人工框。图像、视频时序和宽高比三路观察器各自估计后续位置，用空间重合程度融合候选框。三路由同一个从随机参数训练的七邻域错行卷积编码器发展而来。每路的模板图计算首帧局部特征，搜索图给出中心响应、位置偏移、尺寸及前景分数。应用通过 OpenCV DNN 在 CPU 推理，训练使用 PyTorch 2.12.1 和 CUDA，导出使用 ONNX 1.23.2、opset 17。ViTTrack 与 NanoTrack V3 仅参与独立评测。
+
+## 训练数据
+
+- COCO 2017 `val2017` 在此实验中作为开发语料。按标注筛出 4,911 张图中的 12,121 个实例，使用原图 ID 对 13 取余分开训练与内部验证。[COCO 数据](https://cocodataset.org/#download)
+- DAVIS 2017 官方训练列表共 60 段。与评测视频进行画面近重复筛查后保留 52 段，共 7,764 个裁剪。`overlap.json` 记录纳入及排除项。[DAVIS 数据](https://davischallenge.org/davis2017/code.html)
+- YouTube-VOS 2018 训练包包含 3,471 段。固定种子抽取 1,700 段，近重复筛查保留 1,573 段，其中 1,572 段产生合格裁剪。1,479 段的 32,872 个裁剪用于训练，93 段的 1,980 个裁剪用于内部验证。筛查用到评测画面的缩略图，阈值筛查可能漏掉重新剪辑的视频。评测视频和标注均不进入梯度更新。[数据说明](https://youtube-vos.org/dataset/vos/) · [使用的训练包镜像](https://huggingface.co/datasets/JiaHuang01/Youtubevos_train/tree/7855adf7e2e8e9386b578f58d490f25c1886368d)
+
+## 复现
+
+在独立训练环境中安装支持 CUDA 的 PyTorch，以及 NumPy、Pillow、opencv-python-headless、onnx。在本目录运行下列命令。`vot18`、`vot19`、`vot21` 分别指向 60、12、4 段评测 AVI 所在目录。YouTube-VOS ZIP 的根目录包含 `Annotations/` 和 `JPEGImages/`，本次使用的文件 SHA-256 为 `7c6c59425208e10e5cd3d81a23008e4be042f40db4d62c8b02f74d17a6d88f2d`。
+
+```sh
+python prepare_pairs.py val2017.zip annotations_trainval2017.zip coco
+python prepare_video_pairs.py DAVIS-2017-trainval-480p.zip davis vot18 vot19 vot21
+python prepare_youtube.py Youtube_vos_train.zip davis/eval.npz youtube --sequences 1700
+python train_hex.py coco static --steps 7200 --batch 48
+python export_observer.py static/native --weights static/step-7200.pth
+python train_hex.py coco motion --video-data davis --initial static/step-7200.pth --steps 4800 --batch 48
+python export_observer.py motion/native --weights motion/step-4800.pth
+python train_spatial.py coco spatial --video-data davis --initial static/step-7200.pth --steps 4500 --batch 32
+python train_trajectories.py youtube shape --initial spatial/step-4500.pth --steps 9500 --stop-after 3200 --batch 32
+python train_trajectories.py youtube shape --initial shape/step-3200.pth --offset 3200 --steps 6300 --batch 24 --lr 0.00065
+```
+
+宽高比观察器的第二阶段从第 3,200 步的有效检查点重建优化器。第一阶段训练使用 cuDNN 自动选核，不同 GPU 或库版本的再次训练可产生不同权重。`static`、`motion`、`shape` 的模板和搜索图分别对应随包的 `native-*`、`native-motion-*`、`native-shape-*`。发布实验所用检查点的 SHA-256 为 `c17d0d946b233ae436dd59aa9c57b914001ce2c9ce5099a2f2779c4d46d18ef2`（图像）、`e4d15ad13542a0146906207733782cab70dab4b5fdb9d99143c2b484dfcf6f40`（时序）、`0ce9486e3a03d3fecf6f01284f49ef43b0bd6db25560cc132b2f389a6de4e8a5`（宽高比）。

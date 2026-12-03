@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from lingshu.nn.hex_hier import make_scene_dataset, perceive_scene_hex
 from lingshu.world_video.geometry import center, iou
-from lingshu.world_video.session import analyze, file_hash
+from lingshu.world_video.session import REGION_MODES, analyze, file_hash, video_reader
 
 
 def shapes():
@@ -92,7 +92,7 @@ def tracking(video, labels, db, start, mode="target"):
     truth, polygons = _annotations(labels)
     # Ground truth is provided to the tracker once at initialization.
     out = analyze(
-        video, db, mode, truth[0].astype(int).tolist() if mode == "target" else None
+        video, db, mode, truth[0].astype(int).tolist() if mode in REGION_MODES else None
     )
     if not out["complete"] or out["last_frame"] + 1 != len(truth):
         raise ValueError("video and annotation frame counts must agree")
@@ -146,6 +146,107 @@ def tracking(video, labels, db, start, mode="target"):
     )
 
 
+def _mask_region(line, width, height):
+    """Decode one VOT RLE region, including its all-background representation."""
+    if not line.startswith("m"):
+        raise ValueError("expected a VOT mask region")
+    x, y, w, h, *runs = map(int, line[1:].split(","))
+    if w == h == 0 and runs == [0]:
+        return x, y, np.empty((0, 0), dtype=bool), None
+    if (
+        not 0 < w <= width
+        or not 0 < h <= height
+        or not runs
+        or min(runs) < 0
+        or sum(runs) != w * h
+    ):
+        raise ValueError("invalid VOT mask extent or run lengths")
+    pixels = (
+        np.repeat(np.arange(len(runs), dtype=np.int64) % 2, runs)
+        .astype(bool)
+        .reshape(h, w)
+    )
+    ys, xs = np.nonzero(pixels)
+    box = (
+        None
+        if not len(xs)
+        else [
+            int(x + xs.min()),
+            int(y + ys.min()),
+            int(np.ptp(xs)) + 1,
+            int(np.ptp(ys)) + 1,
+        ]
+    )
+    return x, y, pixels, box
+
+
+def tracking_masks(video, labels, db, mode="target"):
+    with video_reader(video) as cap:
+        ok, first = cap.read()
+        if not ok:
+            raise ValueError("could not decode first frame")
+    height, width = first.shape[:2]
+    lines = labels.read_text(encoding="utf8").splitlines()
+    if not lines:
+        raise ValueError("missing first-frame annotation")
+    roi = _mask_region(lines[0], width, height)[3]
+    if roi is None:
+        raise ValueError("the first frame needs a visible target")
+    info = analyze(video, db, mode, roi)
+    if not info["complete"] or len(lines) != info["last_frame"] + 1:
+        raise ValueError("video and annotation frame counts must agree")
+    result = dict(
+        visible=0,
+        absent=0,
+        observed=0,
+        false_positives=0,
+        box_hits=0,
+        mask_hits=0,
+        source_sha256=file_hash(video),
+        annotation_sha256=file_hash(labels),
+    )
+    with closing(sqlite3.connect(db)) as con:
+        rows = con.execute("SELECT n,record FROM frames WHERE n>0 ORDER BY n")
+        for index, (line, (number, record)) in enumerate(
+            zip(lines[1:], rows, strict=True), 1
+        ):
+            if number != index:
+                raise ValueError("session frame numbers must match annotation rows")
+            x, y, mask, truth = _mask_region(line, width, height)
+            box = next(
+                (
+                    o["box"]
+                    for o in json.loads(record)["objects"]
+                    if o["id"] == "T00001"
+                ),
+                None,
+            )
+            if truth is None:
+                result["absent"] += 1
+                result["false_positives"] += box is not None
+                continue
+            result["visible"] += 1
+            if box is None:
+                continue
+            result["observed"] += 1
+            result["box_hits"] += int(iou(box, truth) >= 0.5)
+            bx, by, bw, bh = box
+            left, top = max(0, bx - x), max(0, by - y)
+            right, bottom = (
+                min(mask.shape[1], bx + bw - x),
+                min(mask.shape[0], by + bh - y),
+            )
+            intersection = (
+                int(mask[top:bottom, left:right].sum())
+                if left < right and top < bottom
+                else 0
+            )
+            result["mask_hits"] += int(
+                intersection / (bw * bh + int(mask.sum()) - intersection) >= 0.5
+            )
+    return result
+
+
 def soak(video, db, roi, realtime=False):
     from lingshu.world_video.demo import make_demo
 
@@ -185,9 +286,10 @@ def soak(video, db, roi, realtime=False):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("case", choices=("shapes", "tracking", "soak"))
+    p.add_argument("case", choices=("shapes", "tracking", "tracking-masks", "soak"))
     p.add_argument("--video", type=Path)
     p.add_argument("--truth", type=Path)
+    p.add_argument("--mode", choices=REGION_MODES, default="target")
     p.add_argument("--db", type=Path)
     p.add_argument("--start", type=int, default=0)
     p.add_argument("--out", type=Path, required=True)
@@ -200,7 +302,9 @@ if __name__ == "__main__":
     if a.case == "shapes":
         result = shapes()
     elif a.case == "tracking":
-        result = tracking(a.video, a.truth, a.db, a.start)
+        result = tracking(a.video, a.truth, a.db, a.start, a.mode)
+    elif a.case == "tracking-masks":
+        result = tracking_masks(a.video, a.truth, a.db, a.mode)
     else:
         result = soak(a.video, a.db, [43, 26, 17, 17], a.realtime)
     a.out.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

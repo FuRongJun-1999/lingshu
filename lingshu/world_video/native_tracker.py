@@ -1,0 +1,606 @@
+"""First-frame region tracking with three locally trained hex-lattice observers."""
+
+import base64
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+
+from lingshu.nn.hex_cnn import hex_conv, kernel_center_surround
+
+from .geometry import center, clip_box, iou
+
+ASSETS = Path(__file__).parent / "assets"
+MODEL_VERSION = "hex-region-1-c17d0d94-e4d15ad1-0ce9486e"
+# The executor starts threads on demand. Share its budget across simultaneous sessions.
+_WORKERS = ThreadPoolExecutor(max_workers=3, thread_name_prefix="native-observer")
+TARGET_PIXELS = 30.24  # Apparent width and height of the nominal training box.
+GRID = 32
+CONTEXT = 2.8
+AXIS = (np.arange(GRID, dtype=np.float32) - 15.5) * 4
+POSITION = np.exp(-(AXIS[:, None] ** 2 + AXIS**2) / (2 * 23**2))
+WINDOW = np.outer(np.hanning(GRID), np.hanning(GRID)).astype(np.float32)
+FREQUENCY = np.fft.fftfreq(GRID) * GRID
+LABEL = np.fft.rfft2(
+    np.exp(-(FREQUENCY[:, None] ** 2 + FREQUENCY**2) / (2 * 1.45**2)).astype(np.float32)
+)
+CELL_XY = (np.arange(128) - 63.5) / (128 / CONTEXT)
+INSIDE = (abs(CELL_XY[:, None]) < 0.50) & (abs(CELL_XY) < 0.50)
+OUTSIDE = (abs(CELL_XY[:, None]) > 0.60) | (abs(CELL_XY) > 0.60)
+
+
+def _crop(frame, xy, units_per_pixel, side):
+    import cv2
+
+    sx, sy = units_per_pixel
+    mid = (side - 1) / 2
+    matrix = np.float32(
+        [[sx, 0, xy[0] - 0.5 - sx * mid], [0, sy, xy[1] - 0.5 - sy * mid]]
+    )
+    return cv2.warpAffine(
+        frame,
+        matrix,
+        (side, side),
+        flags=cv2.WARP_INVERSE_MAP | cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+
+
+def _cells(patch):
+    import cv2
+
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255
+    dx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=1)
+    dy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=1)
+    magnitude, angle = cv2.cartToPolar(dx, dy)
+    angle *= 6 / np.pi
+    lower = np.floor(angle)
+    bins, fraction = lower.astype(np.uint8) % 6, angle - lower
+    hist = []
+    for direction in range(6):
+        votes = (bins == direction) * (1 - fraction) + (
+            bins == (direction - 1) % 6
+        ) * fraction
+        hist.append(
+            cv2.resize(magnitude * votes, (GRID, GRID), interpolation=cv2.INTER_AREA)
+        )
+    hist = np.stack(hist, axis=2)
+    energy = cv2.blur(np.square(hist).sum(axis=2), (3, 3))
+    hist /= np.sqrt(energy[:, :, None] + 0.00015)
+    color = (
+        cv2.resize(patch, (GRID, GRID), interpolation=cv2.INTER_AREA).astype(np.float32)
+        / 255
+    )
+    lattice = color.copy()
+    lattice[1::2, :-1] = 0.5 * (color[1::2, :-1] + color[1::2, 1:])
+    surround = hex_conv(lattice, kernel_center_surround())
+    color -= color.mean(axis=(0, 1))
+    channels = np.concatenate(
+        (np.minimum(hist, 0.9), color * 1.8, surround * 2.5), axis=2
+    )
+    return np.ascontiguousarray((channels * WINDOW[:, :, None]).transpose(2, 0, 1))
+
+
+def _fit_filter(patch):
+    import cv2
+
+    rgb = (patch >> 4).astype(np.int32)
+    bins = rgb[:, :, 0] * 256 + rgb[:, :, 1] * 16 + rgb[:, :, 2]
+
+    def density(mask):
+        hist = (
+            np.bincount(bins[mask], minlength=4096)
+            .reshape(16, 16, 16)
+            .astype(np.float32)
+        )
+        for axis in range(3):
+            lo = np.take(hist, np.maximum(np.arange(16) - 1, 0), axis)
+            hi = np.take(hist, np.minimum(np.arange(16) + 1, 15), axis)
+            hist = 0.5 * hist + 0.25 * (lo + hi)
+        return hist.ravel() / hist.sum()
+
+    fg, bg = density(INSIDE), density(OUTSIDE)
+    probability = (fg / (fg + bg + 0.00006))[bins]
+    support = cv2.resize(
+        INSIDE.astype(np.float32) * (0.35 + 0.65 * probability),
+        (GRID, GRID),
+        interpolation=cv2.INTER_AREA,
+    )
+    # Convolution stores the spatial filter in reversed coordinates.
+    support = np.roll(support[::-1, ::-1], (1, 1), axis=(0, 1))
+    spectrum = np.fft.rfft2(_cells(patch))
+    energy = (spectrum.real**2 + spectrum.imag**2).sum(axis=0)
+    estimate = dual = 0.0
+    for penalty in (4.0, 12.0, 36.0):
+        prior = estimate - dual
+        residual = LABEL - (spectrum * prior).sum(axis=0)
+        unconstrained = prior + spectrum.conj() * (residual / (energy + penalty))
+        spatial = np.fft.irfft2(unconstrained + dual, s=(GRID, GRID), axes=(-2, -1))
+        estimate = np.fft.rfft2(spatial * support)
+        dual = (dual + unconstrained - estimate) / 3.0
+    return estimate.astype(np.complex64)
+
+
+def _signature(pixels):
+    bins = (pixels >> 5).astype(np.int32)
+    indices = bins[:, :, 0] * 64 + bins[:, :, 1] * 8 + bins[:, :, 2]
+    hist = np.bincount(indices.ravel(), minlength=512).astype(np.float32)
+    return np.sqrt(hist / hist.sum())
+
+
+def _appearance(crop):
+    import cv2
+
+    # The central 50 of 128 samples contain the selected object and its immediate edge.
+    return cv2.resize(crop[39:89, 39:89], (32, 32), interpolation=cv2.INTER_AREA)
+
+
+def _detail(patch):
+    import cv2
+
+    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    edges = gray - cv2.GaussianBlur(gray, (0, 0), 1.3)
+    return float(np.sqrt(np.square(edges).mean()))
+
+
+def _encode(array, dtype):
+    return base64.b64encode(np.ascontiguousarray(array, dtype=dtype)).decode("ascii")
+
+
+def _restore(value, dtype, shape):
+    size = int(np.prod(shape)) * np.dtype(dtype).itemsize
+    if not isinstance(value, str) or len(value) != 4 * ((size + 2) // 3):
+        raise ValueError("原生跟踪检查点尺寸错误")
+    result = (
+        np.frombuffer(base64.b64decode(value, validate=True), dtype=dtype)
+        .reshape(shape)
+        .copy()
+    )
+    if not np.isfinite(result).all():
+        raise ValueError("原生跟踪检查点包含非有限数")
+    return result
+
+
+class _Observer:
+    def __init__(self, roi, name, state=None):
+        import cv2
+
+        self.roi = roi
+        self.name = name
+        self.xy = None
+        self.misses = 0
+        self.velocity = np.zeros(2)
+        self.template_net, self.search_net = [
+            cv2.dnn.readNetFromONNX(
+                np.fromfile(ASSETS / f"{name}-{role}.onnx", np.uint8)
+            )
+            for role in ("template", "search")
+        ]
+        if state is None:
+            return
+        for field in ("xy", "size", "velocity", "size_bias", "center_bias"):
+            # Restore the precision of the live calibration arrays. A float64 log of
+            # a float32 bias changes rankings after a long occlusion or a close tie.
+            single = field == "center_bias" or (
+                field == "size_bias" and name != "native-shape"
+            )
+            value = np.asarray(state[field], dtype=np.float32 if single else np.float64)
+            if value.shape != (2,) or not np.isfinite(value).all():
+                raise ValueError("原生跟踪检查点中的几何量无效")
+            setattr(self, field, value)
+        self.ref_score, self.misses = state["ref_score"], state["misses"]
+        if (
+            np.min(self.size) <= 0
+            or np.min(self.size_bias) <= 0
+            or type(self.misses) is not int
+            or self.misses < 0
+            or not 0 <= self.ref_score <= 1
+        ):
+            raise ValueError("原生跟踪检查点参数无效")
+        self.first = _restore(state["first"], "<f4", (1, 16, 32))
+        self.recent = _restore(state["recent"], "<f4", (1, 16, 32))
+        self.anchor_crop = _restore(state["anchor_crop"], "u1", (128, 128, 3))
+        self.adaptive = _restore(state["adaptive"], "<c8", (12, GRID, GRID // 2 + 1))
+        self.previous_patch = _restore(state["previous_patch"], "u1", (32, 32, 3))
+        self.scene = _restore(state["scene"], "<f4", (512,))
+        self._prepare_anchor()
+
+    def _prepare_anchor(self):
+        self.fixed = _fit_filter(self.anchor_crop)
+        patch = _appearance(self.anchor_crop)
+        self.anchor_signature = _signature(patch)
+        self.anchor_detail = _detail(patch)
+
+    def state(self):
+        if self.xy is None:
+            return None
+        return {
+            "xy": self.xy.tolist(),
+            "size": self.size.tolist(),
+            "velocity": self.velocity.tolist(),
+            "size_bias": self.size_bias.tolist(),
+            "center_bias": self.center_bias.tolist(),
+            "ref_score": self.ref_score,
+            "misses": self.misses,
+            "first": _encode(self.first, "<f4"),
+            "recent": _encode(self.recent, "<f4"),
+            "anchor_crop": _encode(self.anchor_crop, "u1"),
+            "adaptive": _encode(self.adaptive, "<c8"),
+            "previous_patch": _encode(self.previous_patch, "u1"),
+            "scene": _encode(self.scene, "<f4"),
+        }
+
+    def _units(self, size):
+        if self.name != "native-shape":
+            return size
+        aspect = np.clip(size[0] / size[1], 0.16, 6.0) ** 0.34
+        return size / np.array([aspect, 1 / aspect])
+
+    def _describe(self, frame):
+        import cv2
+
+        pixels = _crop(frame, self.xy, self._units(self.size) / TARGET_PIXELS, 64)
+        self.template_net.setInput(
+            cv2.dnn.blobFromImage(pixels, 1 / 127.5, mean=(127.5,) * 3), "template"
+        )
+        return self.template_net.forward().reshape(1, 16, 32).copy()
+
+    def _response(self, frame, origin, extent):
+        import cv2
+
+        pixels = _crop(frame, origin, self._units(extent) / TARGET_PIXELS, 128)
+        keys = 0.38 * self.first + 0.62 * self.recent
+        keys /= np.maximum(np.linalg.norm(keys, axis=2, keepdims=True), 1e-5)
+        self.search_net.setInput(
+            cv2.dnn.blobFromImage(pixels, 1 / 127.5, mean=(127.5,) * 3), "search"
+        )
+        self.search_net.setInput(keys, "keys")
+        return self.search_net.forward()[0]
+
+    def _initialize(self, frame, scene):
+        h, w = frame.shape[:2]
+        box = clip_box(self.roi, w, h)
+        if min(box[2:]) < 8:
+            raise ValueError("目标框需要位于画面内，宽高至少 8 像素")
+        self.xy, self.size = np.array(center(box)), np.array(box[2:], dtype=float)
+        self.anchor_crop = _crop(frame, self.xy, self.size * (CONTEXT / 128), 128)
+        if self.anchor_crop.std(axis=(0, 1)).max() < 2:
+            raise ValueError("请选中有可见纹理或边缘的物体")
+        self.first = self._describe(frame)
+        self.recent = self.first.copy()
+        self._prepare_anchor()
+        self.adaptive = self.fixed.copy()
+        self.previous_patch = _appearance(self.anchor_crop)
+        self.scene = scene
+        raw = self._response(frame, self.xy, self.size)
+        confidence = 1 / (1 + np.exp(-np.clip(raw[0], -60, 60)))
+        if self.name == "native-shape":
+            log_size = (
+                np.clip(raw[3:5], -1.8, 1.8)
+                + np.log(self._units(self.size) / self.size)[:, None, None]
+            )
+        else:
+            log_size = np.clip(raw[3:5], -1.3, 1.3)
+        rank = (
+            confidence * np.exp(-0.22 * abs(log_size).sum(0)) * (0.78 + 0.22 * POSITION)
+        )
+        r, c = np.unravel_index(rank.argmax(), rank.shape)
+        self.size_bias = np.clip(np.exp(log_size[:, r, c]), 0.58, 1.62)
+        self.center_bias = np.clip(
+            (8 * raw[1:3, r, c] + [AXIS[c], AXIS[r]]) / TARGET_PIXELS, -0.24, 0.24
+        )
+        self.ref_score = float(confidence[r, c])
+        return box
+
+    def _locate(self, frame, origin, extent):
+        import cv2
+
+        raw = self._response(frame, origin, extent)
+        units = self._units(extent)
+        confidence = 1 / (1 + np.exp(-np.clip(raw[0], -60, 60)))
+        gx, gy = AXIS[None, :] + 8 * raw[1], AXIS[:, None] + 8 * raw[2]
+        patch = _crop(frame, origin, extent * (CONTEXT / 128), 128)
+        weights = 0.12 * self.fixed + 0.88 * self.adaptive
+        spectrum = (weights * np.fft.rfft2(_cells(patch))).sum(axis=0)
+        response = np.fft.fftshift(
+            np.fft.irfft2(spectrum, s=(GRID, GRID), axes=(-2, -1))
+        ).astype(np.float32)
+        to_grid = GRID / (TARGET_PIXELS * CONTEXT)
+        support = cv2.remap(
+            response,
+            GRID / 2 + gx * np.float32(to_grid * units[0] / extent[0]),
+            GRID / 2 + gy * np.float32(to_grid * units[1] / extent[1]),
+            cv2.INTER_LINEAR,
+        )
+        log_size = raw[3:5] - np.log(self.size_bias)[:, None, None]
+        penalty = np.exp(
+            -0.26 * np.abs(log_size + np.log(units / self.size)[:, None, None]).sum(0)
+        )
+        rank = (
+            (confidence + 0.65 * np.clip(support, 0, 0.7))
+            * penalty
+            * (0.72 + 0.28 * POSITION)
+        )
+        r, c = np.unravel_index(rank.argmax(), rank.shape)
+        score = float(confidence[r, c])
+        offset = (
+            np.array([gx[r, c], gy[r, c]]) / TARGET_PIXELS - 0.7 * self.center_bias
+        ) * (units / extent)
+        ir, ic = np.unravel_index(response.argmax(), response.shape)
+        peak = float(response[ir, ic])
+        contrast = (peak - float(response.mean())) / max(float(response.std()), 1e-6)
+        local = (np.array([ic, ir]) - GRID / 2) * (CONTEXT / GRID)
+        if np.linalg.norm(local - offset) < 0.44 and contrast > 5:
+            amount = min(0.68, 0.15 + 1.7 * peak)
+            offset += amount * (local - offset)
+        elif score < 0.45 and contrast > 7 and peak > 0.12:
+            offset = local
+        return (
+            score,
+            origin + offset * extent,
+            units * np.exp(np.clip(log_size[:, r, c], -1.8, 1.8)),
+            peak,
+            contrast,
+        )
+
+    def _recover(self, frame):
+        import cv2
+
+        # Compare in the object's coordinate system and bound the full-frame search cost.
+        height, width = frame.shape[:2]
+        source_size = np.array([width, height])
+        ratio = np.minimum(28 / self.size, 576 / source_size)
+        dims = np.maximum(1, np.rint(ratio * source_size)).astype(int)
+        ratio = dims / source_size
+        image = cv2.resize(frame, tuple(dims), interpolation=cv2.INTER_AREA)
+        views = (
+            (_appearance(self.anchor_crop), np.array(self.roi[2:])),
+            (self.previous_patch, self.size),
+        )
+        best = 0.70
+        proposal = None
+        for view, extent in views:
+            if _detail(view) < 1.0:
+                continue
+            for zoom in (0.82, 1.0, 1.22):
+                patch_size = np.rint(
+                    ratio * extent * (50 * CONTEXT / 128) * zoom
+                ).astype(int)
+                if min(patch_size) < 7 or (patch_size > dims).any():
+                    continue
+                template = cv2.resize(
+                    view, tuple(patch_size), interpolation=cv2.INTER_AREA
+                )
+                similarity = cv2.matchTemplate(image, template, cv2.TM_CCOEFF_NORMED)
+                _, score, _, point = cv2.minMaxLoc(similarity)
+                if score > best:
+                    best = score
+                    proposal = (
+                        (np.asarray(point) + patch_size / 2) / ratio,
+                        extent * zoom,
+                    )
+        if proposal is None:
+            return None
+        origin, extent = proposal
+        score, xy, size, peak, contrast = self._locate(frame, origin, extent)
+        if np.linalg.norm((xy - origin) / extent) > 0.42 or score < 0.48:
+            return None
+        mid = 0.5 * (xy + origin)
+        appearance = _appearance(_crop(frame, mid, extent * (CONTEXT / 128), 128))
+        signature = _signature(appearance)
+        identity = max(
+            signature @ self.anchor_signature,
+            signature @ _signature(self.previous_patch),
+        )
+        if identity < 0.60 or (best < 0.79 and peak < 0.11):
+            return None
+        return max(score, best), mid, np.sqrt(size * extent), max(peak, 0.14), contrast
+
+    def observe(self, frame, scene):
+        h, w = frame.shape[:2]
+        if self.xy is None:
+            box, score = self._initialize(frame, scene), 1.0
+        else:
+            origin = np.clip(self.xy + 0.64 * self.velocity, (0, 0), (w - 1, h - 1))
+            extent = self.size * min(1.55, 1 + 0.06 * self.misses)
+            score, xy, size, peak, contrast = self._locate(frame, origin, extent)
+            if (
+                self.name == "native-shape"
+                and self.misses >= 2
+                and (self.misses <= 4 or self.misses % 6 == 0)
+            ):
+                recovered = self._recover(frame)
+                if recovered is not None:
+                    score, xy, size, peak, contrast = recovered
+            xy = np.clip(xy, (0, 0), (w - 1, h - 1))
+            change = np.log(np.clip(size / self.size, 0.62, 1.58))
+            change = np.sign(change) * np.maximum(0, abs(change) - 0.025)
+            original = np.array(self.roi[2:])
+            size = np.clip(
+                self.size * np.exp(0.22 * change),
+                np.maximum(6, original * 0.25),
+                np.minimum((w, h), original * 4),
+            )
+            crop = _crop(frame, xy, size * (CONTEXT / 128), 128)
+            part = _appearance(crop)
+            weak = score < max(0.31, 0.43 * self.ref_score) and (
+                peak < 0.12 or contrast < 5.5
+            )
+            if not weak and self.name == "native-shape":
+                color = _signature(part)
+                identity = max(
+                    color @ self.anchor_signature,
+                    color @ _signature(self.previous_patch),
+                )
+                texture_floor = min(self.anchor_detail, _detail(self.previous_patch))
+                changed_scene = scene @ self.scene < 0.63 and (
+                    identity < 0.68 or peak < 0.085
+                )
+                weak = (
+                    changed_scene
+                    or _detail(part) < max(0.8, 0.17 * texture_floor)
+                    or (identity < 0.34 and peak < 0.14 and score < 0.83)
+                )
+            if weak:
+                self.misses += 1
+                self.velocity *= 0.55
+                return []
+            self.velocity = 0.5 * self.velocity + 0.5 * (xy - self.xy) / (
+                1 + self.misses
+            )
+            self.xy, self.size, self.scene, self.previous_patch = xy, size, scene, part
+            self.misses = 0
+            box = clip_box((*(xy - size / 2), *size), w, h)
+            if score > 0.50 and (peak > 0.07 or score > 0.76):
+                self.recent += 0.10 * (self._describe(frame) - self.recent)
+                self.adaptive += 0.075 * (_fit_filter(crop) - self.adaptive)
+        return [
+            {"label": "target", "box": box, "score": score, "template_id": "T00001"}
+        ]
+
+
+class NativeTracker:
+    """Follow a single ROI using appearance, video-pair and aspect-preserving observers."""
+
+    def __init__(self, roi, state=None):
+        names = ("native", "native-motion", "native-shape")
+        if state is not None:
+            if not isinstance(state, dict) or state.get("model") != MODEL_VERSION:
+                raise ValueError("原生跟踪检查点的模型版本不符")
+            branches = state.get("observers")
+            counters = state.get("divergence")
+            if (
+                not isinstance(branches, dict)
+                or set(branches) != set(names)
+                or not all(isinstance(branch, dict) for branch in branches.values())
+                or not isinstance(counters, list)
+                or len(counters) != len(names)
+                or any(
+                    type(n) is not int or n < 0
+                    for n in [state.get("misses"), *counters]
+                )
+            ):
+                raise ValueError("原生跟踪检查点状态无效")
+        self.observers = [
+            _Observer(roi, name, state["observers"][name] if state else None)
+            for name in names
+        ]
+        self.misses = state["misses"] if state else 0
+        self.view = _restore(state["view"], "u1", (32, 32, 3)) if state else None
+        self.background = (
+            _restore(state["background"], "u1", (24, 32)) if state else None
+        )
+        self.full_color = (
+            _restore(state["full_color"], "<f4", (512,)) if state else None
+        )
+        self.divergence = list(state["divergence"]) if state else [0, 0, 0]
+
+    def state(self):
+        if self.observers[0].xy is None:
+            return None
+        return {
+            "model": MODEL_VERSION,
+            "misses": self.misses,
+            "observers": {o.name: o.state() for o in self.observers},
+            "view": _encode(self.view, "u1"),
+            "background": _encode(self.background, "u1"),
+            "full_color": _encode(self.full_color, "<f4"),
+            "divergence": self.divergence,
+        }
+
+    def observe(self, frame):
+        import cv2
+
+        scene = _signature(cv2.resize(frame, (56, 40), interpolation=cv2.INTER_AREA))
+        background = cv2.cvtColor(
+            cv2.resize(frame, (32, 24), interpolation=cv2.INTER_AREA),
+            cv2.COLOR_BGR2GRAY,
+        )
+        futures = [
+            _WORKERS.submit(observer.observe, frame, scene)
+            for observer in self.observers
+        ]
+        observations = [future.result() for future in futures]
+        results = [r for branch in observations for r in branch]
+        if not results:
+            self.misses += 1
+            return []
+        overlap = np.array(
+            [[iou(left["box"], right["box"]) for right in results] for left in results]
+        )
+        closest = np.argmax(overlap.sum(axis=1))
+        weights = np.maximum(0, overlap[closest] - 0.12) ** 2
+        boxes = np.asarray([r["box"] for r in results])
+        mean = np.average(boxes, weights=weights, axis=0)
+        box = clip_box(mean, frame.shape[1], frame.shape[0])
+        score = float(np.average([r["score"] for r in results], weights=weights))
+        view = _appearance(
+            _crop(frame, center(box), np.asarray(box[2:]) * (CONTEXT / 128), 128)
+        )
+        if self.view is not None:
+            key = self.observers[0]
+            signature = _signature(view)
+            identity = max(
+                signature @ key.anchor_signature, signature @ _signature(self.view)
+            )
+            brightness_change = cv2.absdiff(background, self.background).mean()
+            structure = cv2.matchTemplate(
+                background, self.background, cv2.TM_CCOEFF_NORMED
+            ).item()
+            changed = scene @ self.full_color < 0.66 or (
+                brightness_change > 31 and structure < 0.33
+            )
+            same_view = max(
+                cv2.matchTemplate(view, prior, cv2.TM_CCOEFF_NORMED).item()
+                for prior in (self.view, _appearance(key.anchor_crop))
+            )
+            if (
+                _detail(view)
+                < max(0.75, 0.18 * min(key.anchor_detail, _detail(self.view)))
+                or (changed and (identity < 0.56 or same_view < 0.30))
+                or identity < 0.30
+                and same_view < 0.18
+            ):
+                self.misses += 1
+                return []
+        self.misses = 0
+        self.background = background
+        self.view = view
+        self.full_color = scene
+        if (overlap[closest] > 0.58).sum() >= 2:
+            mid, extent = np.asarray(center(box)), np.asarray(box[2:], dtype=float)
+            for index, (branch, observer) in enumerate(
+                zip(observations, self.observers)
+            ):
+                far = not branch or iou(branch[0]["box"], box) < 0.15
+                self.divergence[index] = self.divergence[index] + 1 if far else 0
+                if self.divergence[index] >= 4 and self.divergence[index] % 4 == 0:
+                    confidence, position, measured, _peak, _contrast = observer._locate(
+                        frame, mid, extent
+                    )
+                    if (
+                        confidence > 0.60
+                        and np.linalg.norm((position - mid) / extent) < 0.46
+                    ):
+                        observer.xy = 0.65 * mid + 0.35 * position
+                        observer.size = np.sqrt(
+                            extent * np.clip(measured, 0.58 * extent, 1.7 * extent)
+                        )
+                        observer.velocity *= 0.0
+                        observer.misses = 0
+                        observer.scene = scene
+                        observer.previous_patch = view.copy()
+                        observer.recent = (
+                            0.5 * observer.first + 0.5 * observer._describe(frame)
+                        )
+                        observer.adaptive = 0.55 * observer.fixed + 0.45 * _fit_filter(
+                            _crop(
+                                frame, observer.xy, observer.size * (CONTEXT / 128), 128
+                            )
+                        )
+                        self.divergence[index] = 0
+        else:
+            self.divergence = [0, 0, 0]
+        return [
+            {"label": "target", "box": box, "score": score, "template_id": "T00001"}
+        ]

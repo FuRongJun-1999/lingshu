@@ -15,7 +15,8 @@ def main(argv=None):
     run.add_argument("source", type=Path)
     run.add_argument("session", type=Path)
     run.add_argument(
-        "--mode", choices=("objects", "target", "shapes"), default="objects"
+        "--mode", choices=("objects", "target", "native", "shapes"), default="objects",
+        help="native 使用首帧框学习目标外观，无需下载跟踪权重",
     )
     run.add_argument("--roi", nargs=4, type=int, metavar=("X", "Y", "WIDTH", "HEIGHT"))
     run.add_argument("--limit", type=int, help="处理指定帧数后暂停")
