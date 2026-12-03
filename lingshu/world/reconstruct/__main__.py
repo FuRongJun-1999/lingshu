@@ -27,7 +27,7 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--sfm-features", choices=("full", "native"), default="full",
                         help="full SIFT or faster native resolution with possible track loss")
     result.add_argument("--sfm-matching", choices=("auto", "sequential", "batched", "exhaustive"), default="auto",
-                        help="ordered pairs by default; exhaustive explicitly matches all pairs in unordered sets")
+                        help="auto checks all pairs in medium sets up to 2048 pairs; sequential and batched use capture order")
     result.add_argument("--no-photometric-refinement", action="store_true",
                         help="keep native GLOMAP poses for small photo sets")
     result.add_argument("--depth-conv", choices=("auto", "direct", "winograd", "im2col"),

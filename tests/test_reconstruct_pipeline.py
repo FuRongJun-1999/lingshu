@@ -12,6 +12,7 @@ from lingshu.world.reconstruct.pipeline import (
     ReconstructionPipeline,
     estimate_depth_truncation,
     scene_diagonal,
+    select_matching_mode,
 )
 
 
@@ -86,3 +87,13 @@ def test_nonempty_output_is_preserved_before_native_work(tmp_path):
         normalize.assert_not_called()
     assert sentinel.read_bytes() == b"preserve existing run"
     assert list(pipeline.output_path.iterdir()) == [sentinel]
+
+
+@pytest.mark.parametrize(("size", "threads", "expected"), [
+    (5, 2, "sequential"), (10, 8, "sequential"), (11, 2, "exhaustive"),
+    (47, 2, "exhaustive"), (64, 8, "exhaustive"), (65, 2, "sequential"), (65, 4, "batched"),
+])
+def test_auto_matching_closes_medium_capture_loops_with_bounded_work(size, threads, expected):
+    assert select_matching_mode("auto", size, threads) == expected
+    for explicit in ("exhaustive", "batched", "sequential"):
+        assert select_matching_mode(explicit, size, threads) == explicit

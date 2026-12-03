@@ -33,7 +33,7 @@ models/depth-anything-base-q8_0.gguf
 生产顺序：
 
 1. 规范图像尺寸、记录原图到标准帧名的清单；保留输入 alpha 声明的有效像素域。
-2. CPU 完整 SIFT、有序候选匹配、GLOMAP 全局位姿与三角化/BA。
+2. CPU 完整 SIFT、候选图像对匹配、GLOMAP 全局位姿与三角化/BA。
    所有规模均用 `global_mapper`；没有增量建图后端或自动回退。
 3. 去畸变，导出原始 SfM 坐标中的相机与稀疏轨迹。
 4. DA3 Base q8_0 常驻 CPU 推理，估计深度和置信度。
@@ -56,8 +56,9 @@ COLMAP 4.2.1 的 CPU 工具仍用于 SIFT、匹配、去畸变及其集成的 GL
 验证相机、图像 ID 及原特征身份后，事务回填弱图特征。失败保留原数据并报错；
 已有数据库不执行恢复。初次/恢复特征数、触发图像和耗时见 `logs/sift_support.json`
 与 `stages.sfm.feature_support`。
-乱序小图库可显式选择 `--sfm-matching exhaustive`，逐对匹配成本按图像数平方增长；
-`auto` 不会把大图库静默切成穷举匹配。
+默认 `auto` 对 10 张以内沿用顺序匹配；超出这个窗口，且总配对数不超过 2,048 时，
+自动全配对以连接文件名不相邻的拍摄段。更大图库沿用顺序或批处理。显式选择
+`sequential`、`batched` 或 `exhaustive` 时直接采用指定方式。
 默认 `--confidence-percentile 0` 保留有效域，不强行删除固定比例深度；
 提高该分位数是显式有损筛选，需要同时检查精度、表面覆盖和轮廓。
 已推理并生成对齐深度的视角必须成功融合；缺图、坏图、无有效点或无 TSDF 块时，
@@ -185,15 +186,20 @@ python bench/reconstruction_pose.py --run RUN --calibration CAMERA_par.txt --out
 `--no-photometric-refinement` 关闭此步骤。
 
 原 20 场 W3 使用同一评测器、单一相机中心 Sim3、448×336 输入和每场五个视角。
-同一 Linux CPU 环境中的原版复跑为 13/20。集成版在 OpenCV 4.11 和 4.14 上各为 20/20，
-两次都注册并稠密重建全部 100 个视角。最大旋转误差分别为 0.207° 和 0.211°，
-原门槛为 0.5°。两次的场景平均深度绝对相对误差均低于 3.33%，每场轮廓 IoU 均高于 0.937。
-逐场门槛、观测表面的精确率与覆盖率、耗时及源指纹均可核对。[逐场回执](testing/cpu-reconstruction-20261119/w3-photometric.json) · [第三轮历史报告](testing/cpu-reconstruction-round3-20261119.md) · [第二轮历史报告](testing/cpu-reconstruction-round2-20261119.md)
+同一 Linux CPU 环境中的原版复跑为 13/20。最终安装的 wheel 在 OpenCV 4.11 和 4.14 上各为
+20/20，两次都注册并稠密重建全部 100 个视角。最差旋转误差分别为 0.207° 和
+0.211°，原门槛为 0.5°。两次的场景平均深度绝对相对误差至多 3.324%，
+轮廓 IoU 最低为 0.9351。短基线 scene-19 在 4.14 下另作四次独立重建，四次通过。
+逐场门槛、已观测表面的精确率与覆盖率、耗时、原始回执摘要及 wheel 指纹均已记录。
+[逐场回执](testing/cpu-reconstruction-20261119/w3-photometric.json) · [第三轮历史报告](testing/cpu-reconstruction-round3-20261119.md)
 
-实拍对照取 TempleRing 编号前五张，使用官方相机仅作事后评价。最大旋转误差由原生解
-3.210° 降至开发候选版的 0.411°。DinoRing 编号前五张和前八张均在 GLOMAP 建立稀疏模型时失败。
-稀疏建图失败会终止该次重建。实拍的稠密深度与表面精度、无锚点的绝对尺度，以及未相连分量的
-共同坐标仍缺少验收证据。[实拍数据与官方标定](https://vision.middlebury.edu/mview/data/)
+实拍对照中，TempleRing 前五帧的最大旋转误差由原生解 3.210° 降至
+0.384°。完整 47 帧按顺序匹配时的最大误差为
+77.36°，最终默认模式为
+1.039°。DinoRing 完整 48 帧全部注册并产出深度，
+前五帧及前八帧单独建图均失败。原始 DinoRing 标定矩阵未通过严格正交性检查；
+另行投影到最近的旋转矩阵所得角度只作诊断。实拍深度和表面精度、无锚点绝对尺度、
+无桥接视角的分量配准仍缺少验收证据。[官方数据与标定](https://vision.middlebury.edu/mview/data/)
 
 静态附件的 `render(..., max_pixels=...)` 默认最多渲染 16,777,216 像素。
 `validate_artifacts(max_depth_bytes=...)` 默认允许每个深度归档最多 256 MiB 的未压缩内容。

@@ -101,6 +101,17 @@ def _save_depth(output_dir: Path, name: str, result: dict) -> None:
     )
 
 
+def select_matching_mode(mode, num_images, threads):
+    """Recover nonlocal overlap in modest sets without quadratic work on long runs."""
+    if mode != "auto":
+        return mode
+    # Once outside the ten-view sequential window, bounded exhaustive matching
+    # can reconnect disjoint capture arcs regardless of their filename order.
+    if num_images > 10 and num_images * (num_images - 1) // 2 <= 2048:
+        return "exhaustive"
+    return "batched" if num_images >= 16 and threads >= 4 else "sequential"
+
+
 class ReconstructionPipeline:
     def __init__(self, *, input_path: Path, output_path: Path, colmap: Path, model: Path,
                  depth_library: Path, runtime_bin: Path, threads: int | None = None, max_image_size: int = 1600,
@@ -193,9 +204,7 @@ class ReconstructionPipeline:
             monitor.stage = "sfm"
             self._progress("[1/6] CPU SIFT extraction, matching, and GLOMAP global mapping")
             tick = time.perf_counter()
-            matching_mode = self.matching_mode
-            if matching_mode == "auto":
-                matching_mode = "batched" if len(manifest) >= 16 and self.threads >= 4 else "sequential"
+            matching_mode = select_matching_mode(self.matching_mode, len(manifest), self.threads)
             match_times = prepare_matches(self.colmap, database, image_dir, logs_dir, self.threads,
                                           self.max_image_size, self.camera_model,
                                           sift_first_octave={"full": -1, "native": 0}[self.sfm_features],
