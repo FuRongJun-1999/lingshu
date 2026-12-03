@@ -40,7 +40,8 @@ jobs:
         shell: bash
         run: |
           python tools/world_video/prepare_assets.py
-          python -m pytest -q tests/test_world_video_delivery.py
+          # Windows Tcl 8.6 caches process handles across Tk roots (python/cpython#161620).
+          python -m pytest -q --capture=sys tests/test_world_video_delivery.py
 
   contracts:
     name: historical physics and sparse backend
