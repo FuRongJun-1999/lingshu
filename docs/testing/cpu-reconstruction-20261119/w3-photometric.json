@@ -1,0 +1,2195 @@
+{
+  "original_pr_head": "09373bcc2e8b0eed31f9152178a9b62555ee01e4",
+  "integration_base": "62e62697018da536baf73a551f4a14f73519487b",
+  "baseline_parent": "41f7d41d29319396e457bcbfd886093eca889006",
+  "producer_lf_sha256": "0a1fdbfa51e4b725337f63359db87bc8f4d2663b07d615e912c1b44712286b42",
+  "protocol": {
+    "suite": "Blender 4.5.10 LTS independent ground truth",
+    "views_per_scene": 5,
+    "input": [
+      448,
+      336,
+      "RGBA"
+    ],
+    "sfm_threads": 2,
+    "depth_threads": 4,
+    "colmap": "4.2.1 CPU",
+    "pycolmap": "4.2.1",
+    "depth_weights": "DA3 Base q8_0",
+    "alignment": "single evaluation-only Sim3 fit to camera centers",
+    "timing": "two final configurations executed concurrently"
+  },
+  "baseline": {
+    "summary": {
+      "measured": 20,
+      "failed": 0,
+      "pending": 0,
+      "w3_sim3_aligned_pass": 13,
+      "fixed_denominator": 20
+    },
+    "benchmark_sha256": "1d31e3da71e6f0f6c15c17ae226db6a136e973dcbd852ad41da9a9f2b1fb81c6",
+    "producer_source_sha256": "31a798fd360ad16da9b7dbf8903356eda2ff0dce071f28264b3b5c0bfa9fef17",
+    "truth_generator_sha256": "ed334c46e115f909477b63ab0ede370b31d6520c2103e711f57c4533eea6c521",
+    "full_report_sha256": "b677bb7a005aa3087da87894312ad5aaf1d0c9476f48b4005242032fdfddc1a7",
+    "scenes": [
+      {
+        "scene": "scene-00",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": false,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": true,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 0.8726149519439829,
+        "translation_max_m": 0.002893766242953068,
+        "sparse_mean_relative": 0.016480585537206664,
+        "dense_mean_abs_relative": 0.009688112346019696,
+        "reprojection_rmse_px": 0.4314246592169911,
+        "silhouette_iou_mean": 0.9509068902651767,
+        "observed_surface_coverage": 0.9990833333333333,
+        "observed_surface_precision": 0.9816666666666667,
+        "pipeline_seconds": 11.079,
+        "peak_rss_mib": 759.6
+      },
+      {
+        "scene": "scene-01",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": true,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": true,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 0.4236511657596058,
+        "translation_max_m": 0.003048287215178701,
+        "sparse_mean_relative": 0.00845227438595095,
+        "dense_mean_abs_relative": 0.021729891256990982,
+        "reprojection_rmse_px": 0.5064108440736929,
+        "silhouette_iou_mean": 0.9509943219353568,
+        "observed_surface_coverage": 0.9722916666666667,
+        "observed_surface_precision": 0.9399166666666666,
+        "pipeline_seconds": 13.078,
+        "peak_rss_mib": 755.5
+      },
+      {
+        "scene": "scene-02",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": false,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": true,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 0.6598214314979791,
+        "translation_max_m": 0.005082407955785238,
+        "sparse_mean_relative": 0.013495005014264599,
+        "dense_mean_abs_relative": 0.01984175676105191,
+        "reprojection_rmse_px": 0.4503636900623691,
+        "silhouette_iou_mean": 0.9491275712708334,
+        "observed_surface_coverage": 0.985875,
+        "observed_surface_precision": 0.948,
+        "pipeline_seconds": 13.507,
+        "peak_rss_mib": 756.7
+      },
+      {
+        "scene": "scene-03",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": true,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": true,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 0.12285265121518049,
+        "translation_max_m": 0.0034460628291066954,
+        "sparse_mean_relative": 0.004248269702401954,
+        "dense_mean_abs_relative": 0.010961197228830488,
+        "reprojection_rmse_px": 0.5074578962544809,
+        "silhouette_iou_mean": 0.9598717839520002,
+        "observed_surface_coverage": 0.9931666666666666,
+        "observed_surface_precision": 0.9823333333333333,
+        "pipeline_seconds": 14.469,
+        "peak_rss_mib": 757.4
+      },
+      {
+        "scene": "scene-04",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": true,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": true,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 0.21050088550394877,
+        "translation_max_m": 0.002589853754849838,
+        "sparse_mean_relative": 0.0060180253339909735,
+        "dense_mean_abs_relative": 0.016027536318436217,
+        "reprojection_rmse_px": 0.4501678615080531,
+        "silhouette_iou_mean": 0.9511791297771313,
+        "observed_surface_coverage": 0.9943589253274692,
+        "observed_surface_precision": 0.99375,
+        "pipeline_seconds": 13.423,
+        "peak_rss_mib": 756.3
+      },
+      {
+        "scene": "scene-05",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": true,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": true,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 0.4621055250365562,
+        "translation_max_m": 0.005818652343710978,
+        "sparse_mean_relative": 0.009760428481306255,
+        "dense_mean_abs_relative": 0.019719464136884426,
+        "reprojection_rmse_px": 0.5022216795319602,
+        "silhouette_iou_mean": 0.9468079655156411,
+        "observed_surface_coverage": 0.9895833333333334,
+        "observed_surface_precision": 0.9705833333333334,
+        "pipeline_seconds": 14.248,
+        "peak_rss_mib": 756.0
+      },
+      {
+        "scene": "scene-06",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": true,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": true,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 0.36756209928460537,
+        "translation_max_m": 0.006175816226881378,
+        "sparse_mean_relative": 0.007215444359944136,
+        "dense_mean_abs_relative": 0.014822812699466538,
+        "reprojection_rmse_px": 0.5017200509619388,
+        "silhouette_iou_mean": 0.9587097511378524,
+        "observed_surface_coverage": 0.993375,
+        "observed_surface_precision": 0.9476666666666667,
+        "pipeline_seconds": 13.792,
+        "peak_rss_mib": 757.6
+      },
+      {
+        "scene": "scene-07",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": false,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": false,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 1.1534332596095314,
+        "translation_max_m": 0.015913936927110416,
+        "sparse_mean_relative": 0.021849365243873105,
+        "dense_mean_abs_relative": 0.024501708476503736,
+        "reprojection_rmse_px": 0.43268598040701445,
+        "silhouette_iou_mean": 0.8922916949109178,
+        "observed_surface_coverage": 0.9742083333333333,
+        "observed_surface_precision": 0.9245833333333333,
+        "pipeline_seconds": 14.533,
+        "peak_rss_mib": 757.0
+      },
+      {
+        "scene": "scene-08",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": true,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": true,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 0.24206052966868705,
+        "translation_max_m": 0.0030896877160252636,
+        "sparse_mean_relative": 0.008062182837672044,
+        "dense_mean_abs_relative": 0.016876608552447683,
+        "reprojection_rmse_px": 0.41322924414875944,
+        "silhouette_iou_mean": 0.9669565530218683,
+        "observed_surface_coverage": 0.9899096960189935,
+        "observed_surface_precision": 0.96125,
+        "pipeline_seconds": 14.087,
+        "peak_rss_mib": 754.4
+      },
+      {
+        "scene": "scene-09",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": true,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": true,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 0.1863804816397833,
+        "translation_max_m": 0.002365924592329822,
+        "sparse_mean_relative": 0.006463240860896996,
+        "dense_mean_abs_relative": 0.018257829941850448,
+        "reprojection_rmse_px": 0.3762895681371717,
+        "silhouette_iou_mean": 0.9525262020200188,
+        "observed_surface_coverage": 0.9785772901999741,
+        "observed_surface_precision": 0.9916666666666667,
+        "pipeline_seconds": 12.703,
+        "peak_rss_mib": 757.3
+      },
+      {
+        "scene": "scene-10",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": true,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": true,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 0.38955873047534884,
+        "translation_max_m": 0.004177340622834684,
+        "sparse_mean_relative": 0.006208716807081433,
+        "dense_mean_abs_relative": 0.03392375468280716,
+        "reprojection_rmse_px": 0.3452235182884529,
+        "silhouette_iou_mean": 0.9406556838127468,
+        "observed_surface_coverage": 0.9127916666666667,
+        "observed_surface_precision": 0.9115,
+        "pipeline_seconds": 12.51,
+        "peak_rss_mib": 755.9
+      },
+      {
+        "scene": "scene-11",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": false,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": true,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 0.6183964059578445,
+        "translation_max_m": 0.0026533169582814704,
+        "sparse_mean_relative": 0.01051714415077195,
+        "dense_mean_abs_relative": 0.023920624391327704,
+        "reprojection_rmse_px": 0.36127144877373785,
+        "silhouette_iou_mean": 0.9333361743944831,
+        "observed_surface_coverage": 0.96275,
+        "observed_surface_precision": 0.9339166666666666,
+        "pipeline_seconds": 13.235,
+        "peak_rss_mib": 759.8
+      },
+      {
+        "scene": "scene-12",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": false,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": false,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 1.5052449408254664,
+        "translation_max_m": 0.007292991313708177,
+        "sparse_mean_relative": 0.038143152835178454,
+        "dense_mean_abs_relative": 0.02247172905847631,
+        "reprojection_rmse_px": 0.4549704743229932,
+        "silhouette_iou_mean": 0.8783463742875679,
+        "observed_surface_coverage": 0.4990772136143182,
+        "observed_surface_precision": 0.35541666666666666,
+        "pipeline_seconds": 12.594,
+        "peak_rss_mib": 753.7
+      },
+      {
+        "scene": "scene-13",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": true,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": true,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 0.24182883460392493,
+        "translation_max_m": 0.0035072438996262166,
+        "sparse_mean_relative": 0.0072628805045654955,
+        "dense_mean_abs_relative": 0.0217037242167581,
+        "reprojection_rmse_px": 0.39400537192116464,
+        "silhouette_iou_mean": 0.958830513393717,
+        "observed_surface_coverage": 0.969625,
+        "observed_surface_precision": 0.9658333333333333,
+        "pipeline_seconds": 12.818,
+        "peak_rss_mib": 756.7
+      },
+      {
+        "scene": "scene-14",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": true,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": true,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 0.24984487504516825,
+        "translation_max_m": 0.005057712674813246,
+        "sparse_mean_relative": 0.005446394621835377,
+        "dense_mean_abs_relative": 0.02091643164489443,
+        "reprojection_rmse_px": 0.4843000336699313,
+        "silhouette_iou_mean": 0.9555425080236203,
+        "observed_surface_coverage": 0.97875,
+        "observed_surface_precision": 0.97725,
+        "pipeline_seconds": 12.215,
+        "peak_rss_mib": 758.5
+      },
+      {
+        "scene": "scene-15",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": false,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": true,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 0.9717644466068064,
+        "translation_max_m": 0.005173942038062617,
+        "sparse_mean_relative": 0.01627093117456224,
+        "dense_mean_abs_relative": 0.021637403735916032,
+        "reprojection_rmse_px": 0.6030239655294015,
+        "silhouette_iou_mean": 0.9346612016725461,
+        "observed_surface_coverage": 0.9889583333333334,
+        "observed_surface_precision": 0.9660833333333333,
+        "pipeline_seconds": 13.49,
+        "peak_rss_mib": 756.1
+      },
+      {
+        "scene": "scene-16",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": true,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": true,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 0.3165068462923003,
+        "translation_max_m": 0.0040003183427699245,
+        "sparse_mean_relative": 0.015048672203696677,
+        "dense_mean_abs_relative": 0.015808056718556052,
+        "reprojection_rmse_px": 0.3885244851390273,
+        "silhouette_iou_mean": 0.9680513546317648,
+        "observed_surface_coverage": 0.9751666666666666,
+        "observed_surface_precision": 0.9504166666666667,
+        "pipeline_seconds": 12.629,
+        "peak_rss_mib": 756.1
+      },
+      {
+        "scene": "scene-17",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": true,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": true,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 0.2953381887902171,
+        "translation_max_m": 0.00397798476190226,
+        "sparse_mean_relative": 0.011505784527121699,
+        "dense_mean_abs_relative": 0.019187876180030927,
+        "reprojection_rmse_px": 0.44278945109731366,
+        "silhouette_iou_mean": 0.9429971513221004,
+        "observed_surface_coverage": 0.9767916666666666,
+        "observed_surface_precision": 0.9814166666666667,
+        "pipeline_seconds": 10.361,
+        "peak_rss_mib": 757.8
+      },
+      {
+        "scene": "scene-18",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": false,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": true,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 0.5294723180664553,
+        "translation_max_m": 0.010965788912971402,
+        "sparse_mean_relative": 0.008605549826528329,
+        "dense_mean_abs_relative": 0.019485790802127537,
+        "reprojection_rmse_px": 0.6492404683997332,
+        "silhouette_iou_mean": 0.9563083687540624,
+        "observed_surface_coverage": 0.983,
+        "observed_surface_precision": 0.9784166666666667,
+        "pipeline_seconds": 13.235,
+        "peak_rss_mib": 755.8
+      },
+      {
+        "scene": "scene-19",
+        "registered": 5,
+        "dense": 5,
+        "checks": {
+          "at_least_three_registered_views": true,
+          "at_least_three_dense_views": true,
+          "rotation_max_le_0_5_deg": true,
+          "aligned_translation_max_le_5_cm": true,
+          "reprojection_rmse_le_2_px": true,
+          "sparse_mean_relative_error_le_2_percent": true,
+          "dense_mean_abs_rel_le_5_percent": true
+        },
+        "rotation_max_deg": 0.4706784660854638,
+        "translation_max_m": 0.00388360246529927,
+        "sparse_mean_relative": 0.015238474791498313,
+        "dense_mean_abs_relative": 0.013889632961607858,
+        "reprojection_rmse_px": 0.4636115316940162,
+        "silhouette_iou_mean": 0.9240413634192957,
+        "observed_surface_coverage": 0.9765416666666666,
+        "observed_surface_precision": 0.992,
+        "pipeline_seconds": 13.271,
+        "peak_rss_mib": 755.9
+      }
+    ]
+  },
+  "by_opencv_version": {
+    "4.11.0.86": {
+      "summary": {
+        "measured": 20,
+        "failed": 0,
+        "pending": 0,
+        "w3_sim3_aligned_pass": 20,
+        "fixed_denominator": 20
+      },
+      "benchmark_sha256": "1d31e3da71e6f0f6c15c17ae226db6a136e973dcbd852ad41da9a9f2b1fb81c6",
+      "producer_source_sha256": "6153b4b86c6e0c64a1049f9ff91121eb809a40e06f7edde5f74e210337a2c900",
+      "truth_generator_sha256": "ed334c46e115f909477b63ab0ede370b31d6520c2103e711f57c4533eea6c521",
+      "full_report_sha256": "f0224dc6ab9459e5d398fb760f1914ac51b0d07ccd52d83ecca1a39aa848e9f2",
+      "scenes": [
+        {
+          "scene": "scene-00",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.027323971100967282,
+          "translation_max_m": 0.000280264521883424,
+          "sparse_mean_relative": 0.004393020363459241,
+          "dense_mean_abs_relative": 0.007197257650065684,
+          "reprojection_rmse_px": 0.4442157616347045,
+          "silhouette_iou_mean": 0.9688544620766818,
+          "observed_surface_coverage": 0.9988333333333334,
+          "observed_surface_precision": 0.9951666666666666,
+          "pipeline_seconds": 16.284,
+          "peak_rss_mib": 698.1,
+          "refinement": {
+            "auxiliary_tracks": 3626,
+            "observations_per_view": [
+              3218,
+              3446,
+              3582,
+              3448,
+              3189
+            ],
+            "native_landmarks": 412,
+            "native_error_before_px": 0.2773261689694372,
+            "solver": "Ceres Solver Report: Iterations: 19, Initial cost: 1.199866e+02, Final cost: 9.260864e+01, Termination: CONVERGENCE",
+            "native_error_after_px": 0.27116413172431425,
+            "status": "refined"
+          },
+          "refinement_seconds": 1.806
+        },
+        {
+          "scene": "scene-01",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.050373452345321056,
+          "translation_max_m": 0.00045118133531780487,
+          "sparse_mean_relative": 0.004270112146436082,
+          "dense_mean_abs_relative": 0.021939585237967952,
+          "reprojection_rmse_px": 0.5189112962982326,
+          "silhouette_iou_mean": 0.9584666897946296,
+          "observed_surface_coverage": 0.9708333333333333,
+          "observed_surface_precision": 0.94225,
+          "pipeline_seconds": 17.213,
+          "peak_rss_mib": 698.7,
+          "refinement": {
+            "auxiliary_tracks": 3461,
+            "observations_per_view": [
+              3005,
+              3257,
+              3424,
+              3237,
+              2984
+            ],
+            "native_landmarks": 469,
+            "native_error_before_px": 0.31312097887182855,
+            "solver": "Ceres Solver Report: Iterations: 22, Initial cost: 1.393367e+02, Final cost: 1.217296e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.3036941826144712,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.109
+        },
+        {
+          "scene": "scene-02",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.03956334847069584,
+          "translation_max_m": 0.0003937831035509663,
+          "sparse_mean_relative": 0.0033211136479506143,
+          "dense_mean_abs_relative": 0.01951196677746825,
+          "reprojection_rmse_px": 0.4646881108430294,
+          "silhouette_iou_mean": 0.9610991724289827,
+          "observed_surface_coverage": 0.9899166666666667,
+          "observed_surface_precision": 0.95075,
+          "pipeline_seconds": 16.775,
+          "peak_rss_mib": 698.1,
+          "refinement": {
+            "auxiliary_tracks": 3289,
+            "observations_per_view": [
+              2863,
+              3073,
+              3240,
+              3117,
+              2920
+            ],
+            "native_landmarks": 442,
+            "native_error_before_px": 0.29531923645171326,
+            "solver": "Ceres Solver Report: Iterations: 61, Initial cost: 1.433743e+02, Final cost: 1.076621e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.2855947226130293,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.242
+        },
+        {
+          "scene": "scene-03",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.01446002576075858,
+          "translation_max_m": 0.0005270150792662684,
+          "sparse_mean_relative": 0.002655139183086629,
+          "dense_mean_abs_relative": 0.010305099813822766,
+          "reprojection_rmse_px": 0.518922237991344,
+          "silhouette_iou_mean": 0.9504564617459508,
+          "observed_surface_coverage": 0.9914166666666666,
+          "observed_surface_precision": 0.9825,
+          "pipeline_seconds": 16.952,
+          "peak_rss_mib": 698.7,
+          "refinement": {
+            "auxiliary_tracks": 3170,
+            "observations_per_view": [
+              2081,
+              2721,
+              3106,
+              2714,
+              2511
+            ],
+            "native_landmarks": 374,
+            "native_error_before_px": 0.3256859371352926,
+            "solver": "Ceres Solver Report: Iterations: 27, Initial cost: 1.263437e+02, Final cost: 1.083490e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.3175531418601759,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.241
+        },
+        {
+          "scene": "scene-04",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.07581440627806824,
+          "translation_max_m": 0.0003206636500666869,
+          "sparse_mean_relative": 0.005393469952853442,
+          "dense_mean_abs_relative": 0.014201427751153512,
+          "reprojection_rmse_px": 0.4551865374659282,
+          "silhouette_iou_mean": 0.9538864406436149,
+          "observed_surface_coverage": 0.9967492112056602,
+          "observed_surface_precision": 0.9986666666666667,
+          "pipeline_seconds": 15.643,
+          "peak_rss_mib": 697.7,
+          "refinement": {
+            "auxiliary_tracks": 3248,
+            "observations_per_view": [
+              3096,
+              3183,
+              3220,
+              3165,
+              3072
+            ],
+            "native_landmarks": 486,
+            "native_error_before_px": 0.2770838662051952,
+            "solver": "Ceres Solver Report: Iterations: 24, Initial cost: 1.098638e+02, Final cost: 9.668683e+01, Termination: CONVERGENCE",
+            "native_error_after_px": 0.26507653243312584,
+            "status": "refined"
+          },
+          "refinement_seconds": 1.503
+        },
+        {
+          "scene": "scene-05",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.10338926237562213,
+          "translation_max_m": 0.00027518554250092895,
+          "sparse_mean_relative": 0.004763822652909289,
+          "dense_mean_abs_relative": 0.01844770513727002,
+          "reprojection_rmse_px": 0.5126033665583561,
+          "silhouette_iou_mean": 0.9634063441588296,
+          "observed_surface_coverage": 0.9920833333333333,
+          "observed_surface_precision": 0.95675,
+          "pipeline_seconds": 17.466,
+          "peak_rss_mib": 701.7,
+          "refinement": {
+            "auxiliary_tracks": 3588,
+            "observations_per_view": [
+              3028,
+              3338,
+              3543,
+              3363,
+              3140
+            ],
+            "native_landmarks": 464,
+            "native_error_before_px": 0.3261768848982658,
+            "solver": "Ceres Solver Report: Iterations: 21, Initial cost: 1.616890e+02, Final cost: 1.355786e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.3170258172147003,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.282
+        },
+        {
+          "scene": "scene-06",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.07025202777068879,
+          "translation_max_m": 0.0005958102845804418,
+          "sparse_mean_relative": 0.004217189751521403,
+          "dense_mean_abs_relative": 0.017061130825437483,
+          "reprojection_rmse_px": 0.5177982524288577,
+          "silhouette_iou_mean": 0.9509882273116972,
+          "observed_surface_coverage": 0.9895833333333334,
+          "observed_surface_precision": 0.9366666666666666,
+          "pipeline_seconds": 17.244,
+          "peak_rss_mib": 698.7,
+          "refinement": {
+            "auxiliary_tracks": 3126,
+            "observations_per_view": [
+              2687,
+              2932,
+              3078,
+              2874,
+              2330
+            ],
+            "native_landmarks": 322,
+            "native_error_before_px": 0.3133013783598096,
+            "solver": "Ceres Solver Report: Iterations: 23, Initial cost: 1.320450e+02, Final cost: 1.067264e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.30359695134037207,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.184
+        },
+        {
+          "scene": "scene-07",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.05412391132131089,
+          "translation_max_m": 0.001573580327491115,
+          "sparse_mean_relative": 0.002357654924046398,
+          "dense_mean_abs_relative": 0.019545184337179198,
+          "reprojection_rmse_px": 0.4441303148372718,
+          "silhouette_iou_mean": 0.9429489417407346,
+          "observed_surface_coverage": 0.95775,
+          "observed_surface_precision": 0.9221666666666667,
+          "pipeline_seconds": 16.735,
+          "peak_rss_mib": 698.5,
+          "refinement": {
+            "auxiliary_tracks": 1857,
+            "observations_per_view": [
+              1392,
+              1663,
+              1839,
+              1644,
+              1417
+            ],
+            "native_landmarks": 469,
+            "native_error_before_px": 0.26747303155068997,
+            "solver": "Ceres Solver Report: Iterations: 26, Initial cost: 1.334443e+02, Final cost: 1.228084e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.25925156388616233,
+            "status": "refined"
+          },
+          "refinement_seconds": 1.911
+        },
+        {
+          "scene": "scene-08",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.042095008917805335,
+          "translation_max_m": 0.00029672180548748076,
+          "sparse_mean_relative": 0.005078726274796727,
+          "dense_mean_abs_relative": 0.01797016626447759,
+          "reprojection_rmse_px": 0.4261341768162645,
+          "silhouette_iou_mean": 0.9567929799571495,
+          "observed_surface_coverage": 0.9944036969517107,
+          "observed_surface_precision": 0.9695833333333334,
+          "pipeline_seconds": 16.587,
+          "peak_rss_mib": 698.5,
+          "refinement": {
+            "auxiliary_tracks": 3366,
+            "observations_per_view": [
+              3027,
+              3233,
+              3343,
+              3207,
+              2974
+            ],
+            "native_landmarks": 514,
+            "native_error_before_px": 0.2779014876129976,
+            "solver": "Ceres Solver Report: Iterations: 18, Initial cost: 1.271364e+02, Final cost: 1.115068e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.26911058735655013,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.041
+        },
+        {
+          "scene": "scene-09",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.02413245005687633,
+          "translation_max_m": 0.00021670431195729245,
+          "sparse_mean_relative": 0.0037757302596074117,
+          "dense_mean_abs_relative": 0.018076350114973362,
+          "reprojection_rmse_px": 0.3864506063213429,
+          "silhouette_iou_mean": 0.9540732384441108,
+          "observed_surface_coverage": 0.9873450524770008,
+          "observed_surface_precision": 0.9925833333333334,
+          "pipeline_seconds": 15.674,
+          "peak_rss_mib": 700.7,
+          "refinement": {
+            "auxiliary_tracks": 3454,
+            "observations_per_view": [
+              3142,
+              3337,
+              3429,
+              3262,
+              3009
+            ],
+            "native_landmarks": 540,
+            "native_error_before_px": 0.24616460637117962,
+            "solver": "Ceres Solver Report: Iterations: 23, Initial cost: 1.210635e+02, Final cost: 9.491871e+01, Termination: CONVERGENCE",
+            "native_error_after_px": 0.23630469625117817,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.222
+        },
+        {
+          "scene": "scene-10",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.09607784356763079,
+          "translation_max_m": 0.0005834439683294186,
+          "sparse_mean_relative": 0.003084243697169319,
+          "dense_mean_abs_relative": 0.03324222578065916,
+          "reprojection_rmse_px": 0.35483318721723334,
+          "silhouette_iou_mean": 0.9516096189672896,
+          "observed_surface_coverage": 0.91675,
+          "observed_surface_precision": 0.91375,
+          "pipeline_seconds": 16.447,
+          "peak_rss_mib": 698.8,
+          "refinement": {
+            "auxiliary_tracks": 2554,
+            "observations_per_view": [
+              1830,
+              2055,
+              2448,
+              2303,
+              1959
+            ],
+            "native_landmarks": 505,
+            "native_error_before_px": 0.22743682191738313,
+            "solver": "Ceres Solver Report: Iterations: 23, Initial cost: 1.233895e+02, Final cost: 1.084588e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.2200283488941779,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.453
+        },
+        {
+          "scene": "scene-11",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.0660567262818717,
+          "translation_max_m": 0.0005962298308751085,
+          "sparse_mean_relative": 0.002612704115199286,
+          "dense_mean_abs_relative": 0.024723317255182082,
+          "reprojection_rmse_px": 0.3748215533415722,
+          "silhouette_iou_mean": 0.9478814125614473,
+          "observed_surface_coverage": 0.988875,
+          "observed_surface_precision": 0.9693333333333334,
+          "pipeline_seconds": 17.007,
+          "peak_rss_mib": 700.1,
+          "refinement": {
+            "auxiliary_tracks": 2407,
+            "observations_per_view": [
+              1431,
+              1993,
+              2369,
+              2184,
+              1703
+            ],
+            "native_landmarks": 626,
+            "native_error_before_px": 0.24333863380640175,
+            "solver": "Ceres Solver Report: Iterations: 30, Initial cost: 1.413525e+02, Final cost: 1.316900e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.2352180589977579,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.495
+        },
+        {
+          "scene": "scene-12",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.13891377201752422,
+          "translation_max_m": 0.000406376541484812,
+          "sparse_mean_relative": 0.006908897790218943,
+          "dense_mean_abs_relative": 0.013062012874384854,
+          "reprojection_rmse_px": 0.48204020438799944,
+          "silhouette_iou_mean": 0.9667226804135416,
+          "observed_surface_coverage": 0.9938623975277909,
+          "observed_surface_precision": 0.9911666666666666,
+          "pipeline_seconds": 16.584,
+          "peak_rss_mib": 700.4,
+          "refinement": {
+            "auxiliary_tracks": 3534,
+            "observations_per_view": [
+              3247,
+              3392,
+              3501,
+              3372,
+              3260
+            ],
+            "native_landmarks": 461,
+            "native_error_before_px": 0.2874316643167713,
+            "solver": "Ceres Solver Report: Iterations: 75, Initial cost: 1.424112e+02, Final cost: 1.031284e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.278613756625049,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.485
+        },
+        {
+          "scene": "scene-13",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.05092311768852375,
+          "translation_max_m": 0.0003245270500605693,
+          "sparse_mean_relative": 0.004163493734244127,
+          "dense_mean_abs_relative": 0.020478120819386828,
+          "reprojection_rmse_px": 0.4052884940205423,
+          "silhouette_iou_mean": 0.9606804766400379,
+          "observed_surface_coverage": 0.9703333333333334,
+          "observed_surface_precision": 0.96125,
+          "pipeline_seconds": 16.273,
+          "peak_rss_mib": 699.6,
+          "refinement": {
+            "auxiliary_tracks": 3343,
+            "observations_per_view": [
+              2901,
+              3154,
+              3280,
+              3138,
+              2887
+            ],
+            "native_landmarks": 478,
+            "native_error_before_px": 0.2503532164921426,
+            "solver": "Ceres Solver Report: Iterations: 26, Initial cost: 1.204111e+02, Final cost: 9.212587e+01, Termination: CONVERGENCE",
+            "native_error_after_px": 0.24373730665129184,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.23
+        },
+        {
+          "scene": "scene-14",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.03528115482820819,
+          "translation_max_m": 0.00029294381593367765,
+          "sparse_mean_relative": 0.003248403905897503,
+          "dense_mean_abs_relative": 0.020286776460284203,
+          "reprojection_rmse_px": 0.4997412890153721,
+          "silhouette_iou_mean": 0.9625202742788772,
+          "observed_surface_coverage": 0.9809583333333334,
+          "observed_surface_precision": 0.9626666666666667,
+          "pipeline_seconds": 16.276,
+          "peak_rss_mib": 700.6,
+          "refinement": {
+            "auxiliary_tracks": 3276,
+            "observations_per_view": [
+              2803,
+              3121,
+              3240,
+              3045,
+              2447
+            ],
+            "native_landmarks": 454,
+            "native_error_before_px": 0.2996401764328751,
+            "solver": "Ceres Solver Report: Iterations: 30, Initial cost: 1.569322e+02, Final cost: 1.209417e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.2908325538283529,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.416
+        },
+        {
+          "scene": "scene-15",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.1617059141008942,
+          "translation_max_m": 0.0013116009114319607,
+          "sparse_mean_relative": 0.004477001178358656,
+          "dense_mean_abs_relative": 0.020360677621757188,
+          "reprojection_rmse_px": 0.628530351665668,
+          "silhouette_iou_mean": 0.9587811756712643,
+          "observed_surface_coverage": 0.989875,
+          "observed_surface_precision": 0.9825,
+          "pipeline_seconds": 16.786,
+          "peak_rss_mib": 699.2,
+          "refinement": {
+            "auxiliary_tracks": 1104,
+            "observations_per_view": [
+              501,
+              751,
+              1067,
+              926,
+              663
+            ],
+            "native_landmarks": 230,
+            "native_error_before_px": 0.4234118904399121,
+            "solver": "Ceres Solver Report: Iterations: 31, Initial cost: 1.087628e+02, Final cost: 9.717839e+01, Termination: CONVERGENCE",
+            "native_error_after_px": 0.40739158435933814,
+            "status": "refined"
+          },
+          "refinement_seconds": 1.316
+        },
+        {
+          "scene": "scene-16",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.08394650060935915,
+          "translation_max_m": 0.000494304042414899,
+          "sparse_mean_relative": 0.005247817480856702,
+          "dense_mean_abs_relative": 0.016410858723112577,
+          "reprojection_rmse_px": 0.39572072384222723,
+          "silhouette_iou_mean": 0.9672515259842174,
+          "observed_surface_coverage": 0.9851666666666666,
+          "observed_surface_precision": 0.9675,
+          "pipeline_seconds": 16.373,
+          "peak_rss_mib": 699.0,
+          "refinement": {
+            "auxiliary_tracks": 3496,
+            "observations_per_view": [
+              3133,
+              3324,
+              3456,
+              3325,
+              3132
+            ],
+            "native_landmarks": 531,
+            "native_error_before_px": 0.25154150322133073,
+            "solver": "Ceres Solver Report: Iterations: 38, Initial cost: 1.153189e+02, Final cost: 1.028597e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.2454466972578185,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.187
+        },
+        {
+          "scene": "scene-17",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.07327518967571699,
+          "translation_max_m": 0.0003969794716427298,
+          "sparse_mean_relative": 0.008060837697365628,
+          "dense_mean_abs_relative": 0.018622271778238175,
+          "reprojection_rmse_px": 0.4565843395607536,
+          "silhouette_iou_mean": 0.938785920935385,
+          "observed_surface_coverage": 0.9768333333333333,
+          "observed_surface_precision": 0.9804166666666667,
+          "pipeline_seconds": 14.189,
+          "peak_rss_mib": 697.4,
+          "refinement": {
+            "auxiliary_tracks": 3562,
+            "observations_per_view": [
+              3147,
+              3358,
+              3505,
+              3325,
+              3079
+            ],
+            "native_landmarks": 496,
+            "native_error_before_px": 0.27809453998137385,
+            "solver": "Ceres Solver Report: Iterations: 91, Initial cost: 1.402910e+02, Final cost: 1.072549e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.26756947523934577,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.532
+        },
+        {
+          "scene": "scene-18",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.1858596606115054,
+          "translation_max_m": 0.0011327834682158214,
+          "sparse_mean_relative": 0.007581852942636973,
+          "dense_mean_abs_relative": 0.019493771693952052,
+          "reprojection_rmse_px": 0.676754890467432,
+          "silhouette_iou_mean": 0.9497712955381997,
+          "observed_surface_coverage": 0.9824583333333333,
+          "observed_surface_precision": 0.97525,
+          "pipeline_seconds": 15.825,
+          "peak_rss_mib": 700.9,
+          "refinement": {
+            "auxiliary_tracks": 2370,
+            "observations_per_view": [
+              1823,
+              1999,
+              2344,
+              2102,
+              1555
+            ],
+            "native_landmarks": 283,
+            "native_error_before_px": 0.45338646584195463,
+            "solver": "Ceres Solver Report: Iterations: 35, Initial cost: 1.652685e+02, Final cost: 1.282331e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.4370899329948798,
+            "status": "refined"
+          },
+          "refinement_seconds": 1.616
+        },
+        {
+          "scene": "scene-19",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.20687260849493322,
+          "translation_max_m": 0.00035774232981438276,
+          "sparse_mean_relative": 0.0075679316700689074,
+          "dense_mean_abs_relative": 0.010321367205895514,
+          "reprojection_rmse_px": 0.4747673589660327,
+          "silhouette_iou_mean": 0.9517916858299076,
+          "observed_surface_coverage": 0.985125,
+          "observed_surface_precision": 0.9820833333333333,
+          "pipeline_seconds": 17.359,
+          "peak_rss_mib": 700.1,
+          "refinement": {
+            "auxiliary_tracks": 3462,
+            "observations_per_view": [
+              3190,
+              3345,
+              3431,
+              3304,
+              3183
+            ],
+            "native_landmarks": 741,
+            "native_error_before_px": 0.2955672294698559,
+            "solver": "Ceres Solver Report: Iterations: 19, Initial cost: 2.350248e+02, Final cost: 2.176996e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.2860042548203368,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.288
+        }
+      ]
+    },
+    "4.14.0.94": {
+      "summary": {
+        "measured": 20,
+        "failed": 0,
+        "pending": 0,
+        "w3_sim3_aligned_pass": 20,
+        "fixed_denominator": 20
+      },
+      "benchmark_sha256": "1d31e3da71e6f0f6c15c17ae226db6a136e973dcbd852ad41da9a9f2b1fb81c6",
+      "producer_source_sha256": "6153b4b86c6e0c64a1049f9ff91121eb809a40e06f7edde5f74e210337a2c900",
+      "truth_generator_sha256": "ed334c46e115f909477b63ab0ede370b31d6520c2103e711f57c4533eea6c521",
+      "full_report_sha256": "428869b8b100949bfbb65e03905cb158a7c8b45d8251573580eaa94818117713",
+      "scenes": [
+        {
+          "scene": "scene-00",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.026960396073459004,
+          "translation_max_m": 0.00026561036226857375,
+          "sparse_mean_relative": 0.004395305441092553,
+          "dense_mean_abs_relative": 0.00895932138312599,
+          "reprojection_rmse_px": 0.44417835157812835,
+          "silhouette_iou_mean": 0.9678891295800549,
+          "observed_surface_coverage": 0.998375,
+          "observed_surface_precision": 0.9933333333333333,
+          "pipeline_seconds": 15.899,
+          "peak_rss_mib": 716.2,
+          "refinement": {
+            "auxiliary_tracks": 3626,
+            "observations_per_view": [
+              3218,
+              3433,
+              3576,
+              3438,
+              3196
+            ],
+            "native_landmarks": 412,
+            "native_error_before_px": 0.2773261424588402,
+            "solver": "Ceres Solver Report: Iterations: 19, Initial cost: 1.197608e+02, Final cost: 9.249703e+01, Termination: CONVERGENCE",
+            "native_error_after_px": 0.2711480310011789,
+            "status": "refined"
+          },
+          "refinement_seconds": 1.569
+        },
+        {
+          "scene": "scene-01",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.047694713081188535,
+          "translation_max_m": 0.0005142046004067372,
+          "sparse_mean_relative": 0.004228309412926554,
+          "dense_mean_abs_relative": 0.02196708692314282,
+          "reprojection_rmse_px": 0.51889810073321,
+          "silhouette_iou_mean": 0.9581034781132717,
+          "observed_surface_coverage": 0.970625,
+          "observed_surface_precision": 0.94475,
+          "pipeline_seconds": 17.245,
+          "peak_rss_mib": 714.8,
+          "refinement": {
+            "auxiliary_tracks": 3439,
+            "observations_per_view": [
+              2978,
+              3249,
+              3397,
+              3233,
+              2929
+            ],
+            "native_landmarks": 469,
+            "native_error_before_px": 0.31312184237642304,
+            "solver": "Ceres Solver Report: Iterations: 22, Initial cost: 1.362477e+02, Final cost: 1.188618e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.30368966125250335,
+            "status": "refined"
+          },
+          "refinement_seconds": 1.897
+        },
+        {
+          "scene": "scene-02",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.02527486426331786,
+          "translation_max_m": 0.0004355499160900234,
+          "sparse_mean_relative": 0.0031501551002474657,
+          "dense_mean_abs_relative": 0.019635366874135127,
+          "reprojection_rmse_px": 0.4646842883991921,
+          "silhouette_iou_mean": 0.9611707371796678,
+          "observed_surface_coverage": 0.9884166666666667,
+          "observed_surface_precision": 0.949,
+          "pipeline_seconds": 16.463,
+          "peak_rss_mib": 716.5,
+          "refinement": {
+            "auxiliary_tracks": 3277,
+            "observations_per_view": [
+              2836,
+              3076,
+              3225,
+              3116,
+              2899
+            ],
+            "native_landmarks": 442,
+            "native_error_before_px": 0.2953192364517135,
+            "solver": "Ceres Solver Report: Iterations: 61, Initial cost: 1.436928e+02, Final cost: 1.076848e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.28563215105052603,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.02
+        },
+        {
+          "scene": "scene-03",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.008979903147737578,
+          "translation_max_m": 0.0006017657830186323,
+          "sparse_mean_relative": 0.0026320287005736354,
+          "dense_mean_abs_relative": 0.010342969840956824,
+          "reprojection_rmse_px": 0.5189142534763271,
+          "silhouette_iou_mean": 0.9511742358668067,
+          "observed_surface_coverage": 0.9907916666666666,
+          "observed_surface_precision": 0.9845833333333334,
+          "pipeline_seconds": 17.061,
+          "peak_rss_mib": 717.7,
+          "refinement": {
+            "auxiliary_tracks": 3226,
+            "observations_per_view": [
+              2242,
+              3005,
+              3137,
+              2916,
+              2280
+            ],
+            "native_landmarks": 374,
+            "native_error_before_px": 0.32568536062699227,
+            "solver": "Ceres Solver Report: Iterations: 27, Initial cost: 1.308801e+02, Final cost: 1.115240e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.31759534104953796,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.225
+        },
+        {
+          "scene": "scene-04",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.04909617576926842,
+          "translation_max_m": 0.0002823703077471883,
+          "sparse_mean_relative": 0.005106347577445668,
+          "dense_mean_abs_relative": 0.014163477926090844,
+          "reprojection_rmse_px": 0.4553154832187673,
+          "silhouette_iou_mean": 0.9541205339581209,
+          "observed_surface_coverage": 0.9968926283583517,
+          "observed_surface_precision": 0.9983333333333333,
+          "pipeline_seconds": 15.411,
+          "peak_rss_mib": 716.4,
+          "refinement": {
+            "auxiliary_tracks": 3241,
+            "observations_per_view": [
+              3096,
+              3164,
+              3209,
+              3150,
+              3080
+            ],
+            "native_landmarks": 486,
+            "native_error_before_px": 0.27708386620521025,
+            "solver": "Ceres Solver Report: Iterations: 24, Initial cost: 1.095183e+02, Final cost: 9.553123e+01, Termination: CONVERGENCE",
+            "native_error_after_px": 0.26511186055955216,
+            "status": "refined"
+          },
+          "refinement_seconds": 1.454
+        },
+        {
+          "scene": "scene-05",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.0772022007952921,
+          "translation_max_m": 0.00027564099552099654,
+          "sparse_mean_relative": 0.004489679591544281,
+          "dense_mean_abs_relative": 0.018666023014435356,
+          "reprojection_rmse_px": 0.5125924590898415,
+          "silhouette_iou_mean": 0.9640980330344565,
+          "observed_surface_coverage": 0.9925416666666667,
+          "observed_surface_precision": 0.95225,
+          "pipeline_seconds": 17.446,
+          "peak_rss_mib": 722.7,
+          "refinement": {
+            "auxiliary_tracks": 3586,
+            "observations_per_view": [
+              3045,
+              3337,
+              3530,
+              3369,
+              3132
+            ],
+            "native_landmarks": 464,
+            "native_error_before_px": 0.32617688489823393,
+            "solver": "Ceres Solver Report: Iterations: 24, Initial cost: 1.602241e+02, Final cost: 1.348803e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.317038615121533,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.21
+        },
+        {
+          "scene": "scene-06",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.052874577790574695,
+          "translation_max_m": 0.0007122374270463498,
+          "sparse_mean_relative": 0.004131533165164357,
+          "dense_mean_abs_relative": 0.016903247943156462,
+          "reprojection_rmse_px": 0.5178005484692987,
+          "silhouette_iou_mean": 0.9514730661162364,
+          "observed_surface_coverage": 0.9881666666666666,
+          "observed_surface_precision": 0.9345833333333333,
+          "pipeline_seconds": 16.942,
+          "peak_rss_mib": 717.4,
+          "refinement": {
+            "auxiliary_tracks": 3116,
+            "observations_per_view": [
+              2575,
+              2928,
+              3078,
+              2837,
+              2324
+            ],
+            "native_landmarks": 322,
+            "native_error_before_px": 0.31330137807686814,
+            "solver": "Ceres Solver Report: Iterations: 23, Initial cost: 1.322754e+02, Final cost: 1.070508e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.30358278672916683,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.165
+        },
+        {
+          "scene": "scene-07",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.07085963378643176,
+          "translation_max_m": 0.0018434335869656605,
+          "sparse_mean_relative": 0.0024705122884642557,
+          "dense_mean_abs_relative": 0.020350723884528795,
+          "reprojection_rmse_px": 0.44412598396720654,
+          "silhouette_iou_mean": 0.9428324140982873,
+          "observed_surface_coverage": 0.9607083333333334,
+          "observed_surface_precision": 0.926,
+          "pipeline_seconds": 16.788,
+          "peak_rss_mib": 722.7,
+          "refinement": {
+            "auxiliary_tracks": 1813,
+            "observations_per_view": [
+              1346,
+              1645,
+              1785,
+              1627,
+              1410
+            ],
+            "native_landmarks": 469,
+            "native_error_before_px": 0.26747303155068847,
+            "solver": "Ceres Solver Report: Iterations: 26, Initial cost: 1.284481e+02, Final cost: 1.185018e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.25926674331336774,
+            "status": "refined"
+          },
+          "refinement_seconds": 1.84
+        },
+        {
+          "scene": "scene-08",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.037326515696406416,
+          "translation_max_m": 0.00021271191910745052,
+          "sparse_mean_relative": 0.005081076285555984,
+          "dense_mean_abs_relative": 0.018306570042439355,
+          "reprojection_rmse_px": 0.4261714925498673,
+          "silhouette_iou_mean": 0.9600138266847317,
+          "observed_surface_coverage": 0.9947428668334252,
+          "observed_surface_precision": 0.969,
+          "pipeline_seconds": 16.675,
+          "peak_rss_mib": 717.3,
+          "refinement": {
+            "auxiliary_tracks": 3358,
+            "observations_per_view": [
+              3029,
+              3247,
+              3331,
+              3212,
+              2979
+            ],
+            "native_landmarks": 514,
+            "native_error_before_px": 0.27789829109354797,
+            "solver": "Ceres Solver Report: Iterations: 19, Initial cost: 1.291031e+02, Final cost: 1.134741e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.26914344420017006,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.091
+        },
+        {
+          "scene": "scene-09",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.04865315869250013,
+          "translation_max_m": 0.0001787399899557124,
+          "sparse_mean_relative": 0.003934209076877161,
+          "dense_mean_abs_relative": 0.015534551921890087,
+          "reprojection_rmse_px": 0.3881396732029113,
+          "silhouette_iou_mean": 0.9561231708801227,
+          "observed_surface_coverage": 0.9850991232237722,
+          "observed_surface_precision": 0.9925,
+          "pipeline_seconds": 15.698,
+          "peak_rss_mib": 717.8,
+          "refinement": {
+            "auxiliary_tracks": 3448,
+            "observations_per_view": [
+              3188,
+              3332,
+              3416,
+              3305,
+              3092
+            ],
+            "native_landmarks": 542,
+            "native_error_before_px": 0.24536530088408096,
+            "solver": "Ceres Solver Report: Iterations: 23, Initial cost: 1.206252e+02, Final cost: 9.369997e+01, Termination: CONVERGENCE",
+            "native_error_after_px": 0.23627365035389591,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.267
+        },
+        {
+          "scene": "scene-10",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.05884936787434889,
+          "translation_max_m": 0.0007424679254390766,
+          "sparse_mean_relative": 0.0026191750277403843,
+          "dense_mean_abs_relative": 0.03313876815022213,
+          "reprojection_rmse_px": 0.35486001638278875,
+          "silhouette_iou_mean": 0.9519116761374932,
+          "observed_surface_coverage": 0.9245833333333333,
+          "observed_surface_precision": 0.9158333333333334,
+          "pipeline_seconds": 16.55,
+          "peak_rss_mib": 716.7,
+          "refinement": {
+            "auxiliary_tracks": 2862,
+            "observations_per_view": [
+              1801,
+              2315,
+              2795,
+              2538,
+              1972
+            ],
+            "native_landmarks": 505,
+            "native_error_before_px": 0.22743682191738235,
+            "solver": "Ceres Solver Report: Iterations: 23, Initial cost: 1.203735e+02, Final cost: 1.053553e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.22003224172551042,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.606
+        },
+        {
+          "scene": "scene-11",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.04734780193789179,
+          "translation_max_m": 0.0008243034752350781,
+          "sparse_mean_relative": 0.002328668588794215,
+          "dense_mean_abs_relative": 0.02468872636363606,
+          "reprojection_rmse_px": 0.3747957304054688,
+          "silhouette_iou_mean": 0.9496817444646375,
+          "observed_surface_coverage": 0.9884583333333333,
+          "observed_surface_precision": 0.9738333333333333,
+          "pipeline_seconds": 17.087,
+          "peak_rss_mib": 721.1,
+          "refinement": {
+            "auxiliary_tracks": 2298,
+            "observations_per_view": [
+              1478,
+              1855,
+              2273,
+              1981,
+              1546
+            ],
+            "native_landmarks": 626,
+            "native_error_before_px": 0.2433386357189863,
+            "solver": "Ceres Solver Report: Iterations: 30, Initial cost: 1.400835e+02, Final cost: 1.321269e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.2352236985457671,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.558
+        },
+        {
+          "scene": "scene-12",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.10477266329187532,
+          "translation_max_m": 0.00038461760865925133,
+          "sparse_mean_relative": 0.005811292164938084,
+          "dense_mean_abs_relative": 0.0128495165283313,
+          "reprojection_rmse_px": 0.4647130801151559,
+          "silhouette_iou_mean": 0.9675081726510086,
+          "observed_surface_coverage": 0.993776556933774,
+          "observed_surface_precision": 0.992,
+          "pipeline_seconds": 16.197,
+          "peak_rss_mib": 719.6,
+          "refinement": {
+            "auxiliary_tracks": 3525,
+            "observations_per_view": [
+              3230,
+              3381,
+              3489,
+              3356,
+              3259
+            ],
+            "native_landmarks": 460,
+            "native_error_before_px": 0.2811991402409121,
+            "solver": "Ceres Solver Report: Iterations: 39, Initial cost: 1.414081e+02, Final cost: 1.012875e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.27239666157201464,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.138
+        },
+        {
+          "scene": "scene-13",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.03679458490013008,
+          "translation_max_m": 0.000236741763307662,
+          "sparse_mean_relative": 0.0040541887426499505,
+          "dense_mean_abs_relative": 0.020525449612730857,
+          "reprojection_rmse_px": 0.40525863936604534,
+          "silhouette_iou_mean": 0.9613228435597646,
+          "observed_surface_coverage": 0.9711666666666666,
+          "observed_surface_precision": 0.96475,
+          "pipeline_seconds": 16.485,
+          "peak_rss_mib": 718.3,
+          "refinement": {
+            "auxiliary_tracks": 3362,
+            "observations_per_view": [
+              2921,
+              3185,
+              3294,
+              3160,
+              2894
+            ],
+            "native_landmarks": 478,
+            "native_error_before_px": 0.250353216492142,
+            "solver": "Ceres Solver Report: Iterations: 26, Initial cost: 1.197498e+02, Final cost: 9.161650e+01, Termination: CONVERGENCE",
+            "native_error_after_px": 0.24371852003762348,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.215
+        },
+        {
+          "scene": "scene-14",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.08327631303298083,
+          "translation_max_m": 0.0004986763746216868,
+          "sparse_mean_relative": 0.003655799801666973,
+          "dense_mean_abs_relative": 0.020421995869023005,
+          "reprojection_rmse_px": 0.49932852447681475,
+          "silhouette_iou_mean": 0.9651447310628616,
+          "observed_surface_coverage": 0.9810833333333333,
+          "observed_surface_precision": 0.96775,
+          "pipeline_seconds": 16.468,
+          "peak_rss_mib": 718.7,
+          "refinement": {
+            "auxiliary_tracks": 3280,
+            "observations_per_view": [
+              2878,
+              3100,
+              3227,
+              3024,
+              2769
+            ],
+            "native_landmarks": 455,
+            "native_error_before_px": 0.29948512790784193,
+            "solver": "Ceres Solver Report: Iterations: 30, Initial cost: 1.575121e+02, Final cost: 1.190161e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.2904349861775371,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.493
+        },
+        {
+          "scene": "scene-15",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.21107800283459308,
+          "translation_max_m": 0.001168922418492564,
+          "sparse_mean_relative": 0.005040055958737936,
+          "dense_mean_abs_relative": 0.018373393335677522,
+          "reprojection_rmse_px": 0.6288249168714343,
+          "silhouette_iou_mean": 0.9607179072982189,
+          "observed_surface_coverage": 0.9925416666666667,
+          "observed_surface_precision": 0.9846666666666667,
+          "pipeline_seconds": 16.959,
+          "peak_rss_mib": 719.5,
+          "refinement": {
+            "auxiliary_tracks": 1073,
+            "observations_per_view": [
+              539,
+              749,
+              1031,
+              914,
+              548
+            ],
+            "native_landmarks": 230,
+            "native_error_before_px": 0.4234118904399099,
+            "solver": "Ceres Solver Report: Iterations: 31, Initial cost: 1.078037e+02, Final cost: 9.543555e+01, Termination: CONVERGENCE",
+            "native_error_after_px": 0.40734247930179157,
+            "status": "refined"
+          },
+          "refinement_seconds": 1.424
+        },
+        {
+          "scene": "scene-16",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.08989474310492525,
+          "translation_max_m": 0.000517825843818673,
+          "sparse_mean_relative": 0.005292561664276118,
+          "dense_mean_abs_relative": 0.01627971911344613,
+          "reprojection_rmse_px": 0.3957495151894319,
+          "silhouette_iou_mean": 0.9665632484276321,
+          "observed_surface_coverage": 0.986625,
+          "observed_surface_precision": 0.96675,
+          "pipeline_seconds": 16.155,
+          "peak_rss_mib": 721.0,
+          "refinement": {
+            "auxiliary_tracks": 3490,
+            "observations_per_view": [
+              3129,
+              3317,
+              3457,
+              3307,
+              3125
+            ],
+            "native_landmarks": 531,
+            "native_error_before_px": 0.25154150322132995,
+            "solver": "Ceres Solver Report: Iterations: 38, Initial cost: 1.173803e+02, Final cost: 1.046259e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.24547570604612937,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.132
+        },
+        {
+          "scene": "scene-17",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.03904488318602128,
+          "translation_max_m": 0.00024154925505963856,
+          "sparse_mean_relative": 0.007759128006901399,
+          "dense_mean_abs_relative": 0.018262898811185674,
+          "reprojection_rmse_px": 0.4566401448918627,
+          "silhouette_iou_mean": 0.9371292563697349,
+          "observed_surface_coverage": 0.9787083333333333,
+          "observed_surface_precision": 0.9795833333333334,
+          "pipeline_seconds": 14.004,
+          "peak_rss_mib": 716.9,
+          "refinement": {
+            "auxiliary_tracks": 3546,
+            "observations_per_view": [
+              3133,
+              3337,
+              3489,
+              3320,
+              3077
+            ],
+            "native_landmarks": 496,
+            "native_error_before_px": 0.27809453998137224,
+            "solver": "Ceres Solver Report: Iterations: 91, Initial cost: 1.384607e+02, Final cost: 1.057800e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.2675833059126133,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.477
+        },
+        {
+          "scene": "scene-18",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.19422072008336888,
+          "translation_max_m": 0.001117727020012747,
+          "sparse_mean_relative": 0.0076625288884249205,
+          "dense_mean_abs_relative": 0.019069548540529883,
+          "reprojection_rmse_px": 0.6770717691618202,
+          "silhouette_iou_mean": 0.9486245437930897,
+          "observed_surface_coverage": 0.9832916666666667,
+          "observed_surface_precision": 0.9728333333333333,
+          "pipeline_seconds": 15.834,
+          "peak_rss_mib": 717.6,
+          "refinement": {
+            "auxiliary_tracks": 2319,
+            "observations_per_view": [
+              1778,
+              2171,
+              2282,
+              2142,
+              1577
+            ],
+            "native_landmarks": 283,
+            "native_error_before_px": 0.4533864668383504,
+            "solver": "Ceres Solver Report: Iterations: 35, Initial cost: 1.676048e+02, Final cost: 1.281595e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.4372194365429221,
+            "status": "refined"
+          },
+          "refinement_seconds": 1.569
+        },
+        {
+          "scene": "scene-19",
+          "registered": 5,
+          "dense": 5,
+          "checks": {
+            "at_least_three_registered_views": true,
+            "at_least_three_dense_views": true,
+            "rotation_max_le_0_5_deg": true,
+            "aligned_translation_max_le_5_cm": true,
+            "reprojection_rmse_le_2_px": true,
+            "sparse_mean_relative_error_le_2_percent": true,
+            "dense_mean_abs_rel_le_5_percent": true
+          },
+          "rotation_max_deg": 0.15898120342164568,
+          "translation_max_m": 0.00041259759336644296,
+          "sparse_mean_relative": 0.007355594250853444,
+          "dense_mean_abs_relative": 0.010637900798979234,
+          "reprojection_rmse_px": 0.4748040868548128,
+          "silhouette_iou_mean": 0.9511119558763232,
+          "observed_surface_coverage": 0.9855416666666666,
+          "observed_surface_precision": 0.98525,
+          "pipeline_seconds": 17.625,
+          "peak_rss_mib": 719.9,
+          "refinement": {
+            "auxiliary_tracks": 3460,
+            "observations_per_view": [
+              3179,
+              3347,
+              3429,
+              3315,
+              3190
+            ],
+            "native_landmarks": 741,
+            "native_error_before_px": 0.2955672294698577,
+            "solver": "Ceres Solver Report: Iterations: 19, Initial cost: 2.334429e+02, Final cost: 2.161919e+02, Termination: CONVERGENCE",
+            "native_error_after_px": 0.2860252671388295,
+            "status": "refined"
+          },
+          "refinement_seconds": 2.402
+        }
+      ]
+    }
+  },
+  "real_captures": {
+    "source": "https://vision.middlebury.edu/mview/data/",
+    "templeRing": {
+      "selection": "first five numbered photos at native 640x480",
+      "archive_sha256": "5f871fe96d25f510eac026c66c3a4c38229326260986e9926cba8a64e88c8359",
+      "native": {
+        "coverage": 5,
+        "center_sim3_rotation_degrees": {
+          "samples": 5,
+          "mean": 3.1216273039216977,
+          "median": 3.0771840703508606,
+          "p95": 3.2079629701047687,
+          "max": 3.2097037254451464
+        },
+        "pairwise_relative_rotation_degrees": {
+          "samples": 10,
+          "mean": 0.21591403267153014,
+          "median": 0.21361559315063483,
+          "p95": 0.34137514157254595,
+          "max": 0.3610907133216045
+        }
+      },
+      "photometric": {
+        "coverage": 5,
+        "center_sim3_rotation_degrees": {
+          "samples": 5,
+          "mean": 0.3396519075581238,
+          "median": 0.3328374411552292,
+          "p95": 0.3972330199710631,
+          "max": 0.41104676217388575
+        },
+        "pairwise_relative_rotation_degrees": {
+          "samples": 10,
+          "mean": 0.20041226391291495,
+          "median": 0.20037786374247785,
+          "p95": 0.3496463652078913,
+          "max": 0.39143507521529386
+        }
+      },
+      "producer": "development candidate, OpenCV 4.11.0.86; calibration used only after reconstruction"
+    },
+    "dinoRing": {
+      "selection": "first five and first eight numbered photos",
+      "result": "GLOMAP did not produce a sparse model before photometric refinement. Replaying the first five with native view-graph calibration and five independent focal seeds also failed."
+    }
+  }
+}

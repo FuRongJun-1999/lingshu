@@ -192,10 +192,10 @@ def test_scanner_is_alive():
         % (absent, sorted(seen)))
 
     pil_mods = {p.split("/")[-1].split(":")[0] for p in seen["PIL"]}
-    # `anim.py` 是**惰性 PIL 面**（函数内 import，见其模块 docstring），
+    # `anim.py` / `reconstruction_render.py` 是**惰性 PIL 面**（可选图像转换），
     # **不是** render 件 ⇒ 只能进这个并集，**不许**进上面的 WORLD_PIL_MODULES
     # ——紧随其后的循环会对该集合逐个断言 `"def render(" in src`。
-    assert pil_mods == set(WORLD_PIL_MODULES) | {"anim.py", "hex_gen.py", "hex_train.py",
+    assert pil_mods == set(WORLD_PIL_MODULES) | {"anim.py", "reconstruction_render.py", "hex_gen.py", "hex_train.py",
                                                  "hexgen_c1_real.py", "hexgen_multi_seed.py",
                                                  "noisy_shapes.py", "gui.py", "approach.py"}, (
         "引用 PIL 的模块集合与预期不符（扫描器或代码面已变）：%s" % sorted(pil_mods))
