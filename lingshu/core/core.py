@@ -14033,7 +14033,7 @@ class SpacetimeMemoryEngine:
     # 显示成 `txt.exe`，属视觉欺骗/钓鱼向量（CWE-176）。`json.dump` 只转义
     # ASCII 控制符（< U+0020），非 ASCII 的 U+202E 原样落盘 ⇒ 导出 JSON 在
     # 下游渲染面存在反转文本（spoofing 面）。
-    # 修法（最小 · 仅导出序列化面）：`export_all` / `export_trajectory`
+    # 修法（最小 · 仅导出序列化面）：默认的 `export_all` / `export_trajectory`
     # **写出前**对整棵导出树（表行的所有字符串值与键）剥除上述控制符。判据
     # 来源：公开 issue #802 修复建议 1/2（「剥离或转义 BiDi 控制字符」「剥离或
     # 标记零宽字符」）——两可之中取**剥除**：与 #803/PR #807 的 world 侧
@@ -14080,8 +14080,12 @@ class SpacetimeMemoryEngine:
             return [cls._sanitize_export_obj(v) for v in obj]
         return obj
 
-    def export_all(self, output_path: str) -> Dict:
+    def export_all(self, output_path: str, *, preserve_unicode: bool = False) -> Dict:
         """M13：全库导出（JSON · 6.5 摘要交换/灾备基础）
+
+        迁移或恢复原文时传入 `preserve_unicode=True`。文件用 ASCII JSON 转义保存
+        所有 Unicode 码点，`import_all` 读取后可还原连接符、组合文字和方向标记。
+        默认展示导出继续剥除格式控制符。两种格式共用表清单和恢复入口。
 
         降级口径（issue #16）：只导出**实际存在**的表；缺失的表跳过并在
         `meta.skipped_tables` 与返回值 `skipped_tables` 中显式标注。
@@ -14127,6 +14131,8 @@ class SpacetimeMemoryEngine:
         if not isinstance(output_path, (str, os.PathLike)):
             raise TypeError("export_all 的 output_path 必须是字符串或 PathLike，"
                             "收到 %s" % type(output_path).__name__)
+        if not isinstance(preserve_unicode, bool):
+            raise TypeError("preserve_unicode 必须是 bool")
         output_path = self._confine_export_out_path(output_path)
         target_path = os.path.realpath(output_path)
         self._guard_export_source_path(target_path)
@@ -14176,7 +14182,10 @@ class SpacetimeMemoryEngine:
         # #802：写出前对整棵导出树剥除 BiDi 控制/零宽字符（见
         # `_strip_export_controls` 处注释）——落盘 JSON 渲染无反转。计数键
         # （`exported_nodes` / `tables`）只数行数与表数，剥除不动行列数。
-        data = self._sanitize_export_obj(data)
+        if preserve_unicode:
+            data["meta"]["text_encoding"] = "unicode-escaped"
+        else:
+            data = self._sanitize_export_obj(data)
         # #498（#330 修复的副作用）：`os.replace` 把目标换成**新 inode** ⇒
         # ①新档权限取 `0o666 & ~umask`，**不继承**旧档权限——运维刻意对备份设的
         #   `0600` 被静默放宽成 `0644`（全库导出含 `sensitivity=private` 条目、
@@ -14202,7 +14211,7 @@ class SpacetimeMemoryEngine:
         overwrote_existing = os.path.exists(output_path)
         try:
             with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
+                json.dump(data, f, ensure_ascii=preserve_unicode, indent=2)
             # #498：继承旧档权限（`os.stat` 跟随符号链接 ⇒ 取真实目标的 mode）。
             # 目标不存在（新建备份）⇒ `FileNotFoundError` ⇒ 跳过，用 umask 默认。
             try:

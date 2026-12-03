@@ -65,6 +65,8 @@ pip install -e ".[full]"     # 含 numpy / Pillow（world / nn / gen 的常规�
 
 `engine.list_local_visual_frames(entity_id=None, limit=50)` 可只读查询当前实例最多200条视觉引用元数据；不读取引用文件、不执行SQL、不共享原始视觉，关闭后拒绝。详见[实例内视觉缓冲查询](docs/core_local_visual_buffer.md)。
 
+迁移记忆库时可用 `engine.export_all(path, preserve_unicode=True)` 保留原始文字，包括组合 emoji 和波斯语连接符。备份文件将这些码点写成 JSON 转义，沿用 `engine.import_all(path)` 恢复。供人查看的默认导出继续清理格式控制符。
+
 本地视频帧分析通过可选 FFmpeg 读取有限帧，并统计固定采样网格中的灰度变化。详见[身体视频帧变化分析](docs/world_video_frame_analysis.md)。
 
 结构事件与版本历史的写入接口、授权及同步边界见
