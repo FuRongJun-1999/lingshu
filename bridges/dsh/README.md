@@ -32,3 +32,9 @@ python -m pip install -e ".[world]" "mcp>=1.30,<2"
 问“这次预测比沿用目标上次位置准多少”可以查看 `forecast_quality`。`overall` 汇总已经发出的单步目标预测，`by_group` 按 `cold_start` 和 `model_ready` 给出样本数与配对误差。`frames_without_action_forecast` 记录行动端等待新观测、没有发出预测的帧。只要核验帧看见目标，就可以核对目标位置；核验身体到目标的距离还需要同帧看见身体。[误差口径与录像评估](../../docs/visual_forecast_evaluation.md)
 
 在 24 帧预算的巡逻示例中，第 22 帧到达。15 次目标预测有后续目标读数，平均误差为 0.209 个场景单位，原地基线为 0.500；另有 7 帧没有行动预测。静止目标的第 6 帧遮挡示例有 5 次核验、1 次目标缺测和 1 帧没有行动预测，原地基线误差为零时相对分数为 `null`。
+
+## 全程动作对照
+
+调用 `approach_target` 时传入 `compare_current=true`、`target_motion="patrol"` 和 `max_steps=24`，可以从同一初始画面分别执行两条策略。`trials.predictive` 按下一帧预测选动作，`trials.current_position` 每次追向自己相机刚看见的位置。两条轨迹各自运行到相机确认到达或耗尽帧数。`actions` 和 `observed_distances` 按帧对应，距离缺测记为 `null`。
+
+运行 `python bench/compare_visual_actions.py --full` 可复算左右两侧的静止和巡逻场景。在这四次模拟中，两种策略都到达目标。静止目标各用 6 帧，巡逻目标各用 22 帧。两个巡逻场景都是第 5 帧首次出现分歧，预测策略当步的实测距离较短。

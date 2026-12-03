@@ -5,6 +5,26 @@ import sys
 import pytest
 
 
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_full_policy_comparison_scores_each_run_from_its_own_camera(side):
+    from lingshu.world_video.approach import compare_approach_goals
+
+    patrol = compare_approach_goals(side, target_motion="patrol")["trials"]
+    predicted, current = patrol["predictive"], patrol["current_position"]
+    assert predicted["actions"][:4] == current["actions"][:4]
+    assert predicted["actions"][4] != current["actions"][4]
+    assert predicted["observed_distances"][4] < current["observed_distances"][4]
+    for result in patrol.values():
+        assert result["frames"] == len(result["actions"]) == len(result["observed_distances"]) == 22
+        assert result["status"] == "reached" and result["observed_distances"][-1] == 0
+
+    partial = compare_approach_goals(side, 3, [1, 2])["trials"]
+    for result in partial.values():
+        assert result["status"] == "step_limit" and result["movement_steps"] == 1
+        assert result["actions"][1:] == [None, None]
+        assert result["observed_distances"][:2] == [None, None]
+
+
 @pytest.mark.parametrize(("side", "action"), [("left", "west"), ("right", "east")])
 def test_selected_track_guides_actuator_from_first_step_to_arrival(side, action):
     from lingshu.world_video.approach import VisualApproach
