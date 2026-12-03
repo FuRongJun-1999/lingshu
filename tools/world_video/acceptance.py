@@ -6,6 +6,7 @@ import math
 import sqlite3
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -13,7 +14,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from lingshu.nn.hex_hier import make_scene_dataset, perceive_scene_hex
-from lingshu.world_video.perception import center, iou
+from lingshu.world_video.geometry import center, iou
 from lingshu.world_video.session import analyze, file_hash
 
 
@@ -57,30 +58,64 @@ def shapes():
     return counts
 
 
+def _annotations(labels):
+    rows = np.loadtxt(labels, delimiter=",", ndmin=2)
+    if not len(rows) or rows.shape[1] not in (4, 8) or not np.isfinite(rows).all():
+        raise ValueError("expected one finite rectangle or quadrilateral per frame")
+    polygons = None
+    boxes = rows
+    if rows.shape[1] == 8:
+        import cv2
+
+        corners = rows.reshape(-1, 4, 2)
+        low = corners.min(axis=1)
+        boxes = np.column_stack((low, corners.max(axis=1) - low))
+        polygons = corners.astype(np.float32)
+        if not all(cv2.isContourConvex(poly) for poly in polygons):
+            raise ValueError("expected four ordered corners of a convex quadrilateral")
+    if (boxes[:, 2:] <= 0).any():
+        raise ValueError("annotation width and height must be positive")
+    return boxes, polygons
+
+
+def _polygon_iou(box, polygon):
+    import cv2
+
+    x, y, w, h = box
+    rect = np.array([(x, y), (x+w, y), (x+w, y+h), (x, y+h)], dtype=np.float32)
+    intersection, _ = cv2.intersectConvexConvex(rect, polygon, handleNested=True)
+    union = w*h + cv2.contourArea(polygon) - intersection
+    return max(0.0, min(1.0, intersection / union))
+
+
 def tracking(video, labels, db, start, mode="target"):
-    truth = np.loadtxt(labels, delimiter=",").reshape(-1, 4)
+    truth, polygons = _annotations(labels)
     # Ground truth is provided to the tracker once at initialization.
     out = analyze(
         video, db, mode, truth[0].astype(int).tolist() if mode == "target" else None
     )
+    if not out["complete"] or out["last_frame"] + 1 != len(truth):
+        raise ValueError("video and annotation frame counts must agree")
     overlap = []
+    region_overlap = []
     distances = []
     predictions = []
     holds = []
     found = 0
     prev = None
-    with sqlite3.connect(db) as con:
-        for index, (line,) in enumerate(
-            con.execute("SELECT record FROM frames ORDER BY n")
-        ):
-            if index >= len(truth):
-                break
+    with closing(sqlite3.connect(db)) as con:
+        records = con.execute("SELECT n, record FROM frames ORDER BY n")
+        for index, ((n, line), annotation) in enumerate(zip(records, truth, strict=True)):
+            if index != n:
+                raise ValueError("session frame numbers must match annotation rows")
             row = json.loads(line)
-            gt = truth[index].tolist()
+            gt = annotation.tolist()
             objects = row["objects"]
             obj = next((v for v in objects if v["id"] == "T00001"), None)
             if index:
                 overlap.append(iou(obj["box"], gt) if obj else 0.0)
+                if polygons is not None:
+                    region_overlap.append(_polygon_iou(obj["box"], polygons[index]) if obj else 0.0)
                 if obj:
                     found += 1
                     distances.append(math.dist(center(obj["box"]), center(gt)))
@@ -88,7 +123,10 @@ def tracking(video, labels, db, start, mode="target"):
                     predictions.append(math.dist(prev["next_xy"], center(gt)))
                     holds.append(math.dist(center(prev["box"]), center(gt)))
             prev = obj
-    assert out["complete"] and out["last_frame"] + 1 == len(truth), (out, len(truth))
+    if polygons is None:
+        region_overlap = overlap
+    box_hits = sum(value >= 0.5 for value in overlap)
+    polygon_hits = sum(value >= 0.5 for value in region_overlap)
     return dict(
         frames=len(truth),
         first_original_index=start,
@@ -96,12 +134,15 @@ def tracking(video, labels, db, start, mode="target"):
         annotation_sha256=file_hash(labels),
         scored=len(overlap),
         observed=found,
-        mean_iou=float(np.mean(overlap)),
-        iou_at_50=float(np.mean(np.array(overlap) >= 0.5)),
-        observed_mean_center_error_px=float(np.mean(distances)),
+        mean_iou=float(np.mean(overlap)) if overlap else None,
+        iou_at_50=box_hits / len(overlap) if overlap else None,
+        box_hits=box_hits,
+        polygon_hits=polygon_hits,
+        mean_polygon_iou=float(np.mean(region_overlap)) if region_overlap else None,
+        observed_mean_center_error_px=float(np.mean(distances)) if distances else None,
         forecasts_scored=len(predictions),
-        forecast_error_px=float(np.mean(predictions)),
-        hold_error_px=float(np.mean(holds)),
+        forecast_error_px=float(np.mean(predictions)) if predictions else None,
+        hold_error_px=float(np.mean(holds)) if holds else None,
     )
 
 

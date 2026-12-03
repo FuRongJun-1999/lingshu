@@ -31,6 +31,30 @@ def rows(db):
         return list(con.execute("select n,record from frames order by n"))
 
 
+@pytest.mark.parametrize("polygon", [False, True])
+def test_acceptance_scores_one_annotation_per_frame(tmp_path, video_backend, polygon):
+    video = make_demo(tmp_path / "clip.avi", 2, 8, True)
+    db = tmp_path / "clip.sqlite"
+    roi = [43, 25, 17, 17]
+    session.analyze(video, db, "target", roi)
+    observed = session.get_frame(db, 1)["objects"][0]["box"]
+    labels = []
+    for x, y, w, h in (roi, observed):
+        # The diamond occupies exactly half its enclosing rectangle.
+        labels.append([x+w/2, y, x+w, y+h/2, x+w/2, y+h, x, y+h/2] if polygon else [x, y, w, h])
+    truth = tmp_path / "groundtruth.txt"
+    np.savetxt(truth, labels, delimiter=",")
+    tool = Path(__file__).resolve().parents[1] / "tools/world_video/acceptance.py"
+    output = tmp_path / "result.json"
+    subprocess.run([sys.executable, str(tool), "tracking", "--truth", str(truth), "--video", str(video),
+                    "--db", str(db), "--out", str(output)], check=True)
+    scored = json.loads(output.read_bytes())
+    assert (scored["frames"], scored["scored"], scored["forecasts_scored"]) == (2, 1, 1)
+    assert scored["box_hits"] == scored["polygon_hits"] == 1
+    assert scored["mean_iou"] == 1 and scored["mean_polygon_iou"] == pytest.approx(0.5 if polygon else 1)
+    assert scored["observed_mean_center_error_px"] == 0
+
+
 @pytest.mark.parametrize("mode,roi", [("target", [43, 25, 17, 17]), ("shapes", None), ("objects", None)])
 def test_paused_and_uninterrupted_are_identical(tmp_path, mode, roi, video_backend):
     path = ASSETS / "real-demo.avi" if mode == "objects" else make_demo(tmp_path / "示例.avi", 72, 8, True)

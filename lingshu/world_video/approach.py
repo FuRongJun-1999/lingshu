@@ -6,12 +6,13 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from lingshu.vision.mask_geometry import analyze_binary_components
+from lingshu.world.forecast_evaluation import ForecastComparison
 from lingshu.world.scene_simulator import SceneSimulator
 from lingshu.world.seven_layer_loop import SevenLayerLoop
 from lingshu.world.world3d import Camera3D
 
-from .engine import ForecastComparison, VideoWorld
-from .perception import center
+from .engine import VideoWorld
+from .geometry import center
 
 
 WIDTH, HEIGHT = 192, 144
