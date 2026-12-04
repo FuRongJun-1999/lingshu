@@ -11,6 +11,7 @@ TSDF 网格和来源记录，再把产物加载为 `scene_model.WorldModel` 的�
 `core`、普通 `world` 和 `full` 不因此引入 Open3D、COLMAP 或 torch。
 导入读取层、导入重建包和 `--help` 只需要标准库。
 原生执行文件、GGUF 和图像不进入 Python wheel，也不在运行时自动下载。
+Ubuntu 无桌面环境还需安装 `libegl1`、`libgl1` 和 `libusb-1.0-0`，供 Open3D 的 CPU 模块加载。
 
 ```sh
 python -m lingshu.world.reconstruct ./photos --output ./runs/scene \
