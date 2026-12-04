@@ -48,8 +48,11 @@ python -m lingshu.world_video approach --target right --target-motion patrol --s
 
 从源码安装 `pip install -e ".[video]"` 后，在模式列表选“原生框选”，于首帧拖框后点击“开始分析”。这个实验模式在本机 CPU 上运行随包提供的六张自训模型图。每段视频只给一次目标框，后续位置由画面估计。目标长时间消失或重新入画时仍可能跟错。命令行可用 `--mode native` 分析，`--limit` 和 `resume` 支持保存进度及继续分析。v3 在新会话中优先使用 ONNX Runtime CPU，恢复时沿用创建会话的推理引擎。v1 和 v2 会话保留各自原来的定位规则。[训练与模型来源](../tools/world_video/training/README.md) · [实拍跟踪与消失测试](testing/world-video-native/README.md)
 
+“长时框选”使用相同的六张自训图。画面明显变化后，它会用首帧目标和最近接受的外观重新寻找位置。两段新增长视频中，它在 `carchase` 多命中 1,013 帧，在 `dog` 少命中 55 帧，合计增加 54 个缺失误报。命令行使用 `--mode native-longterm`，首次分析用新的会话文件，`resume` 读取会话保存的模式。[长时模式实测](testing/world-video-native/README.md#长时框选-v4)
+
 ```sh
 python -m lingshu.world_video analyze input.mp4 native.sqlite --mode native --roi 100 80 60 50
+python -m lingshu.world_video analyze input.mp4 longterm.sqlite --mode native-longterm --roi 100 80 60 50
 ```
 
 在解压目录运行。输入支持 OpenCV 随包 FFmpeg 可解码的视频。验收覆盖 AVI、WebM、Matroska 和 MP4。

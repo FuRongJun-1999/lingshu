@@ -55,7 +55,7 @@ def test_acceptance_scores_one_annotation_per_frame(tmp_path, video_backend, pol
     assert scored["observed_mean_center_error_px"] == 0
 
 
-@pytest.mark.parametrize("mode,roi", [("target", [43, 25, 17, 17]), ("native", [43, 25, 17, 17]), ("shapes", None), ("objects", None)])
+@pytest.mark.parametrize("mode,roi", [("target", [43, 25, 17, 17]), ("native", [43, 25, 17, 17]), ("native-longterm", [43, 25, 17, 17]), ("shapes", None), ("objects", None)])
 def test_paused_and_uninterrupted_are_identical(tmp_path, mode, roi, video_backend):
     path = ASSETS / "real-demo.avi" if mode == "objects" else make_demo(tmp_path / "示例.avi", 72, 8, True)
     whole = tmp_path / "whole.sqlite"
@@ -141,6 +141,32 @@ def test_native_rejected_frame_preserves_target_state(video_backend, monkeypatch
             assert branch[field] == before["observers"][name][field]
     with pytest.raises(ValueError, match="帧序号"):
         NativeTracker(roi, dict(after, frames=False))
+
+
+def test_native_recovers_relocated_target_after_an_empty_shot(video_backend):
+    import cv2
+    from lingshu.world_video.geometry import iou
+    from lingshu.world_video.native_tracker import NativeTracker
+
+    rng = np.random.default_rng(4821)
+    background = cv2.resize(rng.integers(12, 160, (9, 12, 3), dtype=np.uint8),
+                            (192, 144), interpolation=cv2.INTER_LINEAR)
+    empty = np.full_like(background, (190, 203, 215))
+    texture = cv2.resize(rng.integers(20, 255, (8, 6, 3), dtype=np.uint8),
+                         (24, 32), interpolation=cv2.INTER_NEAREST)
+    first, returned = background.copy(), empty.copy()
+    first[22:54, 21:45] = texture
+    returned[85:117, 142:166] = texture
+    tracker = NativeTracker([21, 22, 24, 32], longterm=True)
+    assert tracker.observe(first)
+    assert tracker.observe(empty) == []
+    saved = json.loads(json.dumps(tracker.state()))
+    resumed = NativeTracker([21, 22, 24, 32], saved)
+    for frame in (empty, returned):
+        result = tracker.observe(frame)
+        assert resumed.observe(frame) == result
+    assert result and iou(result[0]["box"], [142, 85, 24, 32]) >= 0.7
+    assert resumed.state() == tracker.state()
 
 
 @pytest.mark.parametrize("legacy", [False, True])
@@ -229,9 +255,27 @@ def test_longterm_acceptance_scores_missing_and_reappearing_frames(tmp_path, vid
     result = score(video, labels, db, "native")
     assert result["scored"] == 3 and result["absent"] == result["false_positives"] == 2
     assert result["visible"] == result["reappearances"] == result["hits_on_first_reappearing_frame"] == 1
+    assert result["gaps"] == [{"first_absent": 1, "last_absent": 2, "false_positives": 2,
+                               "reappeared": 3, "first_hit": 3}]
     np.savetxt(labels, [roi, [0, np.nan, 3, 4]], delimiter=",")
     with pytest.raises(ValueError, match="valid VOT-LT"):
         score(video, labels, db, "native")
+
+
+def test_longterm_recovery_stops_at_the_next_gap(tmp_path, video_backend):
+    tool = Path(__file__).resolve().parents[1] / "tools/world_video/acceptance.py"
+    score = runpy.run_path(str(tool))["tracking_longterm"]
+    source = make_demo(tmp_path / "returns.avi", 9, 8, True)
+    db, truth = tmp_path / "returns.sqlite", tmp_path / "truth.txt"
+    roi = [43, 25, 17, 17]
+    assert session.analyze(source, db, "native-longterm", roi)["complete"]
+    hit = session.get_frame(db, 6)["objects"][0]["box"]
+    missing, elsewhere = [np.nan] * 4, [0, 0, 1, 1]
+    np.savetxt(truth, [roi, missing, elsewhere, elsewhere, missing, elsewhere, hit, missing, missing], delimiter=",")
+    gaps = score(source, truth, db, "native-longterm")["gaps"]
+    assert [(g["first_absent"], g["last_absent"], g["reappeared"], g["first_hit"]) for g in gaps] == [
+        (1, 1, 2, None), (4, 4, 5, 6), (7, 8, None, None),
+    ]
 
 
 def test_lock_settings_and_export(tmp_path, video_backend):

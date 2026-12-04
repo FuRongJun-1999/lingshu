@@ -15,7 +15,7 @@ from .engine import VideoWorld
 from .geometry import center
 
 SCHEMA = 1
-REGION_MODES = ("target", "native")
+REGION_MODES = ("target", "native", "native-longterm")
 
 
 def __getattr__(name):
@@ -352,10 +352,10 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
             return session_info(db)
         world = VideoWorld(w, h, data.get("world"))
         target = RegionTracker(roi, data.get("region")) if mode == "target" else None
-        if mode == "native":
+        if mode in ("native", "native-longterm"):
             from .native_tracker import NativeTracker
 
-            target = NativeTracker(roi, data.get("region"))
+            target = NativeTracker(roi, data.get("region"), longterm=mode == "native-longterm")
         detector = ObjectDetector() if mode == "objects" else None
         if last >= 0:
             epoch = last - last % world.EPOCH

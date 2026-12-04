@@ -16,6 +16,7 @@ ASSETS = Path(__file__).parent / "assets"
 LEGACY_MODEL_VERSION = "hex-region-1-c17d0d94-e4d15ad1-0ce9486e"
 V2_MODEL_VERSION = "hex-region-2-c17d0d94-e4d15ad1-0ce9486e"
 MODEL_VERSION = "hex-region-3-c17d0d94-e4d15ad1-0ce9486e"
+LONGTERM_MODEL_VERSION = "hex-region-4-c17d0d94-e4d15ad1-0ce9486e"
 APPEARANCE_PERIOD = 4
 # The executor starts threads on demand. Share its budget across simultaneous sessions.
 _WORKERS = ThreadPoolExecutor(max_workers=3, thread_name_prefix="native-observer")
@@ -271,7 +272,7 @@ class _Observer:
 
     def _prepare_anchor(self):
         self.fixed = _fit_filter(self.anchor_crop)
-        patch = _appearance(self.anchor_crop)
+        patch = self.anchor_view = _appearance(self.anchor_crop)
         self.anchor_signature = _signature(patch)
         self.anchor_detail = _detail(patch)
 
@@ -307,11 +308,11 @@ class _Observer:
         blob = cv2.dnn.blobFromImage(pixels, 1 / 127.5, mean=(127.5,) * 3)
         return self.template_net({"template": blob}).reshape(1, 16, 32).copy()
 
-    def _response(self, frame, origin, extent):
+    def _response(self, frame, origin, extent, *, anchor=False):
         import cv2
 
         pixels = _crop(frame, origin, self._units(extent) / TARGET_PIXELS, 128)
-        keys = 0.38 * self.first + 0.62 * self.recent
+        keys = self.first.copy() if anchor else 0.38 * self.first + 0.62 * self.recent
         keys /= np.maximum(np.linalg.norm(keys, axis=2, keepdims=True), 1e-5)
         blob = cv2.dnn.blobFromImage(pixels, 1 / 127.5, mean=(127.5,) * 3)
         return self.search_net({"search": blob, "keys": keys})[0]
@@ -350,15 +351,15 @@ class _Observer:
         self.ref_score = float(confidence[r, c])
         return box
 
-    def _locate(self, frame, origin, extent):
+    def _locate(self, frame, origin, extent, *, anchor=False):
         import cv2
 
-        raw = self._response(frame, origin, extent)
+        raw = self._response(frame, origin, extent, anchor=anchor)
         units = self._units(extent)
         confidence = 1 / (1 + np.exp(-np.clip(raw[0], -60, 60)))
         gx, gy = AXIS[None, :] + 8 * raw[1], AXIS[:, None] + 8 * raw[2]
         patch = _crop(frame, origin, extent * (CONTEXT / 128), 128)
-        weights = 0.12 * self.fixed + 0.88 * self.adaptive
+        weights = self.fixed if anchor else 0.12 * self.fixed + 0.88 * self.adaptive
         spectrum = (weights * np.fft.rfft2(_cells(patch))).sum(axis=0)
         response = np.fft.fftshift(
             np.fft.irfft2(spectrum, s=(GRID, GRID), axes=(-2, -1))
@@ -372,7 +373,11 @@ class _Observer:
         )
         log_size = raw[3:5] - np.log(self.size_bias)[:, None, None]
         penalty = np.exp(
-            -0.26 * np.abs(log_size + np.log(units / self.size)[:, None, None]).sum(0)
+            -0.26
+            * np.abs(
+                log_size
+                + np.log(units / (extent if anchor else self.size))[:, None, None]
+            ).sum(0)
         )
         rank = (
             (confidence + 0.65 * np.clip(support, 0, 0.7))
@@ -527,13 +532,14 @@ class _Observer:
 class NativeTracker:
     """Follow a single ROI using appearance, video-pair and aspect-preserving observers."""
 
-    def __init__(self, roi, state=None):
+    def __init__(self, roi, state=None, *, longterm=False):
         names = ("native", "native-motion", "native-shape")
         if state is not None:
             if not isinstance(state, dict) or state.get("model") not in (
                 LEGACY_MODEL_VERSION,
                 V2_MODEL_VERSION,
                 MODEL_VERSION,
+                LONGTERM_MODEL_VERSION,
             ):
                 raise ValueError("原生跟踪检查点的模型版本不符")
             branches = state.get("observers")
@@ -550,10 +556,12 @@ class NativeTracker:
                 )
             ):
                 raise ValueError("原生跟踪检查点状态无效")
-        self.model = state["model"] if state is not None else MODEL_VERSION
+        initial_model = LONGTERM_MODEL_VERSION if longterm else MODEL_VERSION
+        self.model = state["model"] if state is not None else initial_model
         self.legacy = self.model == LEGACY_MODEL_VERSION
         self.backend = "opencv"
-        if self.model == MODEL_VERSION:
+        pool_votes = self.model in (MODEL_VERSION, LONGTERM_MODEL_VERSION)
+        if pool_votes:
             if state is None:
                 if find_spec("onnxruntime") is not None:
                     self.backend = "onnxruntime"
@@ -575,7 +583,7 @@ class NativeTracker:
                 roi,
                 name,
                 state["observers"][name] if state else None,
-                pool_votes=self.model == MODEL_VERSION,
+                pool_votes=pool_votes,
                 backend=self.backend,
             )
             for name in names
@@ -595,7 +603,11 @@ class NativeTracker:
             return None
         return {
             "model": self.model,
-            **({"backend": self.backend} if self.model == MODEL_VERSION else {}),
+            **(
+                {"backend": self.backend}
+                if self.model in (MODEL_VERSION, LONGTERM_MODEL_VERSION)
+                else {}
+            ),
             **({} if self.legacy else {"frames": self.frames}),
             "misses": self.misses,
             "observers": {o.name: o.state() for o in self.observers},
@@ -611,6 +623,115 @@ class NativeTracker:
             for obs in self.observers:
                 obs.miss()
         return []
+
+    def _find_after_cut(self, frame):
+        """Locate a saved appearance without using the preceding shot's coordinates."""
+        import cv2
+
+        key = self.observers[0]
+        dims = np.array([frame.shape[1], frame.shape[0]])
+        first_box = clip_box(key.roi, *dims)
+        first_size = np.array(first_box[2:])
+        ratio = np.minimum(24 / first_size, 320 / dims)
+        small = np.maximum(1, np.rint(dims * ratio)).astype(int)
+        ratio = small / dims
+        image = cv2.resize(frame, tuple(small), interpolation=cv2.INTER_AREA)
+        if cv2.meanStdDev(image)[1].max() < 1.0:
+            return None
+        # A returning shot may put the object near its original location. Only
+        # the immutable first-frame keys and filter may corroborate this guess.
+        origin = np.asarray(center(first_box))
+        confidence, position, measured, peak, contrast = key._locate(
+            frame, origin, first_size, anchor=True
+        )
+        extent = np.sqrt(
+            first_size * np.clip(measured, 0.55 * first_size, 1.8 * first_size)
+        )
+        crop = _crop(frame, position, extent * (CONTEXT / 128), 128)
+        view = _appearance(crop)
+        color = float(_signature(view) @ key.anchor_signature)
+        pattern = cv2.matchTemplate(view, key.anchor_view, cv2.TM_CCOEFF_NORMED).item()
+        if (
+            confidence > 0.55
+            and contrast > 5
+            and peak > 0.085
+            and color > 0.61
+            and (pattern > 0.30 or color > 0.76 and peak > 0.15)
+            and (position >= 0).all()
+            and (position < dims).all()
+        ):
+            return position, extent, crop, view, confidence
+        references = ((key.anchor_view, first_size), (self.view, key.size))
+        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        best = None
+        best_score = 0.69
+        for view, extent in references:
+            if _detail(view) < 1.0:
+                continue
+            reference_color = _signature(view)
+            for zoom in (0.72, 1.0, 1.42, 2.0):
+                size = extent * zoom
+                if (size < np.maximum(6, first_size * 0.25)).any() or (
+                    size > np.minimum(dims, first_size * 4)
+                ).any():
+                    continue
+                pixels = np.rint(size * ratio * (50 * CONTEXT / 128)).astype(int)
+                if min(pixels) < 6 or (pixels > small).any():
+                    continue
+                template = cv2.resize(view, tuple(pixels), interpolation=cv2.INTER_AREA)
+                gray_template = cv2.cvtColor(template, cv2.COLOR_BGR2GRAY)
+                if cv2.meanStdDev(gray_template)[1].item() < 1.0:
+                    continue
+                similarity = cv2.matchTemplate(
+                    gray,
+                    gray_template,
+                    cv2.TM_CCOEFF_NORMED,
+                )
+                _, correlation, _, point = cv2.minMaxLoc(similarity)
+                if correlation < 0.45:
+                    continue
+                xy = (np.asarray(point) + pixels / 2) / ratio
+                crop = _crop(frame, xy, size * (CONTEXT / 128), 128)
+                appearance = _appearance(crop)
+                color = float(_signature(appearance) @ reference_color)
+                if correlation < 0.60:
+                    # The outer samples include a sliver of the old background.
+                    interior = cv2.matchTemplate(
+                        appearance[2:-2, 2:-2], view[2:-2, 2:-2], cv2.TM_CCOEFF_NORMED
+                    ).item()
+                    if (
+                        interior < 0.80
+                        or color < 0.68
+                        or _detail(view[2:-2, 2:-2]) < 1.0
+                    ):
+                        continue
+                    correlation = interior
+                score = 0.65 * correlation + 0.35 * color
+                if color >= 0.59 and score > best_score:
+                    best_score = score
+                    best = xy, size, crop, appearance, score
+        return best
+
+    def _reacquire(self, frame, scene, background):
+        found = self._find_after_cut(frame)
+        if found is None:
+            return self._miss()
+        xy, size, crop, view, score = found
+        box = clip_box((*(xy - size / 2), *size), frame.shape[1], frame.shape[0])
+        adaptive = _fit_filter(crop)
+        for observer in self.observers:
+            observer.xy, observer.size = xy.copy(), size.copy()
+            observer.velocity.fill(0)
+            observer.misses = 0
+            observer.previous_patch, observer.scene = view, scene
+            observer.recent = 0.5 * observer.first + 0.5 * observer._describe(frame)
+            observer.adaptive = 0.55 * observer.fixed + 0.45 * adaptive
+        self.misses = 0
+        self.divergence = [0, 0, 0]
+        self.view, self.background, self.full_color = view, background, scene
+        return [
+            {"label": "target", "box": box, "score": score, "template_id": "T00001"}
+        ]
 
     def _commit(self, frame, scene, candidates, box):
         training = []
@@ -651,6 +772,15 @@ class NativeTracker:
             ]
 
         self.frames += 1
+        brightness_change = cv2.absdiff(background, self.background).mean()
+        structure = cv2.matchTemplate(
+            background, self.background, cv2.TM_CCOEFF_NORMED
+        ).item()
+        if self.model == LONGTERM_MODEL_VERSION and (
+            (brightness_change > 20 and structure < 0.55)
+            or (self.misses >= 2 and structure < 0.70)
+        ):
+            return self._reacquire(frame, scene, background)
         futures = [
             _WORKERS.submit(obs.propose, frame, scene, self.legacy)
             for obs in self.observers
@@ -680,16 +810,12 @@ class NativeTracker:
         identity = max(
             signature @ key.anchor_signature, signature @ _signature(self.view)
         )
-        brightness_change = cv2.absdiff(background, self.background).mean()
-        structure = cv2.matchTemplate(
-            background, self.background, cv2.TM_CCOEFF_NORMED
-        ).item()
         changed = scene @ self.full_color < 0.66 or (
             brightness_change > 31 and structure < 0.33
         )
         same_view = max(
             cv2.matchTemplate(view, prior, cv2.TM_CCOEFF_NORMED).item()
-            for prior in (self.view, _appearance(key.anchor_crop))
+            for prior in (self.view, key.anchor_view)
         )
         if (
             _detail(view) < max(0.75, 0.18 * min(key.anchor_detail, _detail(self.view)))

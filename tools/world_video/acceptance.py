@@ -201,6 +201,7 @@ def tracking_longterm(video, labels, db, mode="target"):
         "box_hits": 0,
         "reappearances": 0,
         "hits_on_first_reappearing_frame": 0,
+        "gaps": [],
         "source_sha256": file_hash(video),
         "annotation_sha256": file_hash(labels),
     }
@@ -212,6 +213,12 @@ def tracking_longterm(video, labels, db, mode="target"):
             box = next((o["box"] for o in json.loads(record)["objects"] if o["id"] == "T00001"), None)
             if absent[n]:
                 result["false_positives"] += box is not None
+                if not absent[n - 1]:
+                    result["gaps"].append({"first_absent": n, "last_absent": n,
+                                           "false_positives": 0, "reappeared": None, "first_hit": None})
+                gap = result["gaps"][-1]
+                gap["last_absent"] = n
+                gap["false_positives"] += int(box is not None)
                 continue
             hit = int(box is not None and iou(box, ref) >= 0.5)
             result["observed_visible"] += box is not None
@@ -219,6 +226,9 @@ def tracking_longterm(video, labels, db, mode="target"):
             if absent[n - 1]:
                 result["reappearances"] += 1
                 result["hits_on_first_reappearing_frame"] += hit
+                result["gaps"][-1]["reappeared"] = n
+            if hit and result["gaps"] and result["gaps"][-1]["first_hit"] is None:
+                result["gaps"][-1]["first_hit"] = n
     return result
 
 
