@@ -58,7 +58,8 @@ def _rotation_explains_rays(pts1: Array, pts2: Array, K: Array) -> bool:
     if not (np.isfinite(a).all() and np.isfinite(b).all()):
         return False  # Leave individual unusable matches to the robust estimator.
     u, _, vt = np.linalg.svd(a.T @ b)
-    u[:, -1] *= np.linalg.det(u @ vt)
+    if np.linalg.det(u @ vt) < 0:
+        u[:, -1] = -u[:, -1]
     return bool(np.allclose(a @ (u @ vt), b, rtol=0, atol=128 * np.finfo(float).eps))
 
 
