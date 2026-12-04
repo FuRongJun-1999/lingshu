@@ -38,6 +38,7 @@ import random
 from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass, field, asdict
+from functools import wraps
 from typing import Dict, List, Optional, Tuple
 
 from .motion import ObservationWindow, recent_direction
@@ -103,6 +104,7 @@ class UnifiedWorldModel:
         self.tick = 0
         self._conditions: Dict[str, Dict] = {} # 观测溯源条件空间（eid → 条件）
         self._last_prediction: Dict[str, Dict] = {}   # 生成先验（上一 generate）
+        self._forecasts_due: Dict[int, Dict[int, Dict]] = {}  # target tick -> source tick -> predictions
         self._compare: Dict = {}               # 最近一次预测-观测对比
         self._obs_snapshot: Optional[Dict[str, List[float]]] = None
         #                                      # 最近一次 perceive 的真实观测快照
@@ -284,6 +286,12 @@ class UnifiedWorldModel:
                 self._conditions[eid]["timestamp"] = timestamp
         # 留存本轮真实观测快照与时刻（verify 只以它为 actual 来源）
         self._obs_snapshot = snap
+        if self._obs_tick is not None and self.tick == self._obs_tick + 1:
+            self._forecasts_due.pop(self._obs_tick, None)
+        else:
+            for target in tuple(self._forecasts_due):
+                if target < self.tick:
+                    del self._forecasts_due[target]
         self._obs_tick = self.tick
         # 4D 演化历史（观测序列记忆）——只记本轮真实观测（snap）。
         # 不从 self.nodes 重建：被遮蔽/假设节点本轮未被观测，其位置是模型
@@ -705,8 +713,6 @@ class UnifiedWorldModel:
                              "bound": round(bound, 3),
                              "confidence": round(n.confidence, 3),
                              "observation_age": age, "target_tick": self.tick + h}
-        self._last_prediction = pred
-        self._pred_tick = self.tick          # 记录预测时刻（verify 的时效判据）
         return {"tick": self.tick, "horizon": h, "predictions": pred}
 
     def _recent_move(self, eid: str, window: int = 8) -> Optional[Tuple[float, float, float]]:
@@ -736,6 +742,26 @@ class UnifiedWorldModel:
         判据来源：verify 端口语义（world_model.py 模块 docstring：验证端口
         「外部观察者逐 tick 对比」）+ 条件空间四维度的「时间窗口」维度。
         """
+        predictions, source = self._last_prediction, self._pred_tick
+        due = self._forecasts_due.get(self._obs_tick)
+        # A generation at this observation still has the original stale-snapshot semantics.
+        if due and source is not None and source < self._obs_tick:
+            target = next(iter(predictions.values()), {}).get("target_tick")
+            if target != self._obs_tick:
+                source = max(due)
+                predictions = due[source]
+        self._compare = self._score_forecast(predictions, source)
+        return self._compare
+
+    def verify_due(self) -> Dict:
+        """逐笔核验当前观测时刻到期的预测，同一实体可按不同发出时刻分别查看。"""
+        target = self._obs_tick
+        due = self._forecasts_due.get(target, {})
+        return {"tick": target, "forecasts": [
+            {"source_tick": source, "target_tick": target, "horizon": target - source,
+             **self._score_forecast(due[source], source)} for source in sorted(due)]}
+
+    def _score_forecast(self, predictions: Dict, source: Optional[int]) -> Dict:
         def finite_point(value):
             try:
                 return (isinstance(value, (list, tuple)) and len(value) == 3
@@ -758,12 +784,12 @@ class UnifiedWorldModel:
 
         snap = self._obs_snapshot
         fresh = (snap is not None and self._obs_tick is not None
-                 and self._pred_tick is not None and self._obs_tick > self._pred_tick)
-        stale = snap is not None and not fresh and self._pred_tick is not None
+                 and source is not None and self._obs_tick > source)
+        stale = snap is not None and not fresh and source is not None
         hits, total, pending, point_hits = 0, 0, 0, 0
         distances, bounds = [], []
         details = []
-        for eid, p in self._last_prediction.items():
+        for eid, p in predictions.items():
             actual = snap.get(eid) if fresh else None
             predicted_ok = finite_point(p["predicted"])
             bound_ok = finite_bound(p["bound"])
@@ -783,7 +809,7 @@ class UnifiedWorldModel:
             if not eligible or reason is not None:
                 pending += 1
                 d = {"entity": eid, "mode": p["mode"],
-                     "predicted": p["predicted"] if predicted_ok else None, "actual": None,
+                     "predicted": list(p["predicted"]) if predicted_ok else None, "actual": None,
                      "bound": p["bound"] if bound_ok else None, "distance": None,
                      "hit": None, "status": "pending"}
                 if reason is not None:
@@ -800,7 +826,7 @@ class UnifiedWorldModel:
                 hits += 1
             total += 1
             details.append({"entity": eid, "mode": p["mode"],
-                            "predicted": p["predicted"], "actual": actual,
+                            "predicted": list(p["predicted"]), "actual": list(actual),
                             "bound": p["bound"], "distance": round(dist, 4),
                             "hit": hit, "status": "verified"})
         # #2167：与 seven_layer_loop._verify 同站点同修——hit_rate 与
@@ -810,7 +836,7 @@ class UnifiedWorldModel:
         coverage = round(hits / total, 4) if total else None
         # #2542：同上——`hits` 是边界口径、`hit_rate` 是点口径，补 `point_hits`
         # 让「分子」与「rate」可判读（实测 hits=1/total=1 而 hit_rate=0.0）。
-        self._compare = {"tick": self.tick, "hits": hits, "total": total,
+        report = {"tick": self.tick, "hits": hits, "total": total,
                          "point_hits": point_hits,
                          "hit_rate": rate, "pending": pending,
                          "bound_coverage": coverage,
@@ -819,12 +845,12 @@ class UnifiedWorldModel:
                          "mean_bound": round(finite_mean(bounds), 4) if total else None,
                          "details": details}
         if snap is None:
-            self._compare["no_observation"] = True
+            report["no_observation"] = True
         if stale:
-            self._compare["stale_observation"] = True
-            self._compare["obs_tick"] = self._obs_tick
-            self._compare["pred_tick"] = self._pred_tick
-        return self._compare
+            report["stale_observation"] = True
+            report["obs_tick"] = self._obs_tick
+            report["pred_tick"] = source
+        return report
 
     def verify_run(self, n: int = 10) -> Dict:
         """持续运行（观察者闭环）：generate → 物理世界演化 → perceive → verify。
@@ -2524,6 +2550,25 @@ def assert_wrapper_pair():
     return a
 
 
+def _record_issued_forecasts(generate):
+    """Publish only after every prediction layer succeeds, including optional physics."""
+    @wraps(generate)
+    def recorded(self, horizon=1, use_patterns=True):
+        out = generate(self, horizon, use_patterns)
+        source, predictions = out["tick"], out["predictions"]
+        target = source + out["horizon"]
+        # The live prediction is public and mutable. Retain only the scoring inputs.
+        snapshot = {eid: {"predicted": tuple(p["predicted"]), "bound": p["bound"],
+                          "mode": p["mode"]} for eid, p in predictions.items()}
+        self._forecasts_due.setdefault(target, {})[source] = snapshot
+        self._last_prediction = predictions
+        self._pred_tick = source
+        return out
+
+    recorded._unrecorded_generate = generate
+    return recorded
+
+
 def install_prediction_wrappers(*, verify=True):
     """**唯一**的绑定入口（幂等）。import 时调用一次；一切"回装"都应走这里。
 
@@ -2549,6 +2594,8 @@ def install_prediction_wrappers(*, verify=True):
     if _os.environ.get("LINGSHU_PHYSICS_LAYER") == "1":
         from .physics_predict import compose as _compose_physics_layer
         _compose_physics_layer(_WM_FACTORY)
+    if not hasattr(_WM_FACTORY["generate"], "_unrecorded_generate"):
+        _WM_FACTORY["generate"] = _record_issued_forecasts(_WM_FACTORY["generate"])
     UnifiedWorldModel.perceive = _WM_FACTORY["perceive"]
     UnifiedWorldModel.generate = _WM_FACTORY["generate"]
     globals()["_wm_guard_trip"] = _WM_FACTORY["guard_trip"]

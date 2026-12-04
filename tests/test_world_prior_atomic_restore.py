@@ -168,6 +168,8 @@ def test_valid_restore_preserves_the_held_model_object_and_observation_boundary(
     state = _source()
     target = _target()
     held = target.wm
+    held.generate(horizon=5)
+    assert held._forecasts_due
     result = target.load_priors(brain=ReceiptStore(tmp_path / "receipt.md", state), memory_id="receipt")
     assert target.wm is held, "restoration replaced the held model object"
     assert result["seeded"] == 2 and not result["truncated"]
@@ -176,6 +178,7 @@ def test_valid_restore_preserves_the_held_model_object_and_observation_boundary(
     assert set(target.wm.nodes) == set(state["nodes"])
     assert sum(map(len, target.wm._traj_buf.values())) == 6
     assert target.wm.verify()["total"] == 0
+    assert not held._forecasts_due
     assert set(target.wm.generate()["predictions"]) == set(state["nodes"])
 
 

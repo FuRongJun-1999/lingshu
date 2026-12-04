@@ -337,7 +337,8 @@ def compose(factory):
     cur = factory["generate"]
     if getattr(cur, "__name__", "") == "generate_with_physmodel":
         return False
-    factory["generate"] = wrap_generate(cur)
+    # The factory reinstalls the issuance hook outside the completed physics layer.
+    factory["generate"] = wrap_generate(getattr(cur, "_unrecorded_generate", cur))
     return True
 
 

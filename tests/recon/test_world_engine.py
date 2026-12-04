@@ -141,3 +141,20 @@ def test_failed_ingest_preserves_artifacts_from_last_success(known_sfm_geometry)
         )
 
     assert all(getattr(engine, name) is before[name] for name in names)
+
+
+def test_navigation_volume_includes_registered_cameras_and_reuses_metric_bounds(known_sfm_geometry):
+    _, images, intrinsics, poses = known_sfm_geometry
+    engine = WorldReconEngine()
+    options = dict(voxel_resolution=6, baseline_prior=("cam_0", "cam_1", 2.5))
+    engine.ingest_sequence(images, intrinsics, **options)
+    assert engine.last_voxels["bounds"][0][2] > 0
+    engine.ingest_sequence(images, intrinsics, include_camera_centers=True, **options)
+    bounds = np.array(engine.last_voxels["bounds"])
+    for rotation, translation in poses.values():
+        center = -rotation.T @ translation * 2.5
+        assert np.all((bounds[0] < center) & (center < bounds[1]))
+    engine.ingest_sequence(images, intrinsics, voxel_bounds=bounds, **options)
+    np.testing.assert_allclose(engine.last_voxels["bounds"], bounds)
+    with pytest.raises(WorldReconEngineError):
+        engine.ingest_sequence(images, intrinsics, voxel_bounds=bounds[::-1], **options)
