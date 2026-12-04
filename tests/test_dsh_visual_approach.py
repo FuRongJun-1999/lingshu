@@ -44,6 +44,13 @@ def test_stdio_tool_returns_fresh_goals_and_rejects_invalid_arguments():
                 assert quality["frames_without_action_forecast"] == 7
                 assert quality["overall"]["mean_error"] < quality["overall"]["mean_hold_error"]
 
+                comparison = await client.call_tool("approach_target", {
+                    "target": "right", "target_motion": "patrol", "max_steps": 24, "compare_current": True})
+                assert not comparison.isError
+                trials = comparison.structuredContent["trials"]
+                assert trials["predictive"]["frames"] == trials["current_position"]["frames"] == 22
+                assert trials["predictive"]["actions"][4] != trials["current_position"]["actions"][4]
+
                 invalid_motion = await client.call_tool("approach_target", {"target": "right", "target_motion": "random"})
                 assert invalid_motion.isError
                 invalid = await client.call_tool("approach_target", {"target": "right", "max_steps": True})
