@@ -1,5 +1,26 @@
 # World-model benchmark
 
+## Real multiview camera localization
+
+`bench_middlebury_views.py` replays the three TempleRing windows 1–4, 17–20 and 33–36. Run it from the repository root against the official unmodified archive. Each line of output records the image order, calibration-relative pose error, route outcome and any map-boundary or visibility diagnostics. The published camera centers supply the start position, requested viewpoint and scoring reference. SfM receives only image pixels and camera intrinsics. [Middlebury multiview data](https://vision.middlebury.edu/mview/data/)
+
+```sh
+python bench/bench_middlebury_views.py /path/to/templeRing.zip
+python bench/bench_middlebury_views.py /path/to/templeRing.zip --interior
+```
+
+Local CPU results on 2026-12-04 with archive SHA-256 `5f871fe96d25f510eac026c66c3a4c38229326260986e9926cba8a64e88c8359`. The default holds out the fourth image. `--interior` uses the first, third and fourth images as the initial map and holds out the second. Position error uses the distance between the first two input cameras in each ordering as one unit.
+
+| Image window | Fourth image position error | Fourth image rotation error | Interior position error | Interior rotation error |
+|---|---:|---:|---:|---:|
+| 1–4 | 0.0301 | 0.331° | 0.0068 | 0.099° |
+| 17–20 | 0.0120 | 0.149° | 0.0057 | 0.191° |
+| 33–36 | 0.1099 | 0.910° | 0.0280 | 0.437° |
+
+Direct four-image reconstruction registered each held-out photo. Active replay declined all six route requests before requesting a photo. Each fourth camera was outside the initial volume. After widening the volume to include it, the goal voxel was still unknown. For the three interior requests, the start and goal were inside the volume but both voxels were unknown. These are offline measurements on 12 distinct photographs.
+
+## Prediction and inference
+
 `bench_world_inference.py` complements the prediction benchmark below with
 fixed dense/sparse observation histories and inference timings. Run it unchanged
 in a baseline checkout and the candidate checkout, then compare their JSON:
