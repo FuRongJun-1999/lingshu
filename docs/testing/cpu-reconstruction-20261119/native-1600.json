@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "pipeline": "GLOMAP CPU SfM + Depth Anything 3 Base relative depth + global affine alignment + Open3D CPU TSDF",
-  "input": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\mapper-scenes\\eth-door\\door\\images\\dslr_images",
-  "output": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\round2-windows-wheel-windows-clean-final",
+  "input": ".cache/mapper-scenes/eth-door/door/images/dslr_images",
+  "output": "test-output/round2-windows-wheel-windows-clean-final",
   "units": "COLMAP relative units",
   "absolute_metric_scale": false,
   "timings_seconds": {
@@ -23,7 +23,7 @@
       "input_domain_semantics": "optional input alpha>0; RGB/JPEG pixels are never classified by color"
     },
     "sfm": {
-      "model": "01_sfm\\sparse\\0",
+      "model": "01_sfm/sparse/0",
       "log_dir": "logs",
       "components_manifest": "01_sfm/sparse/components.json",
       "component_count": 1,
@@ -38,14 +38,14 @@
       "mapping_seconds": 3.42
     },
     "sparse": {
-      "model_path": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\round2-windows-wheel-windows-clean-final\\02_undistorted\\sparse",
+      "model_path": "test-output/round2-windows-wheel-windows-clean-final/02_undistorted/sparse",
       "registered_images": 7,
       "sparse_points": 2326,
       "observations": 10017,
       "unregistered_images": []
     },
     "depth": {
-      "checkpoint": "D:\\AsiaInfo\\workspace\\lingshu\\models\\depth-anything-base-q8_0.gguf",
+      "checkpoint": "models/depth-anything-base-q8_0.gguf",
       "engine": "depth-anything.cpp C API / ggml CPU",
       "quantization": "q8_0",
       "registered_views": 7,
@@ -172,11 +172,11 @@
       "units": "COLMAP relative units",
       "confidence_percentile": 0.0,
       "files": {
-        "mesh": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\round2-windows-wheel-windows-clean-final\\05_fused\\mesh.ply",
-        "cloud": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\round2-windows-wheel-windows-clean-final\\05_fused\\cloud.ply",
-        "provenance_jsonl": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\round2-windows-wheel-windows-clean-final\\05_fused\\provenance.jsonl",
-        "provenance_sqlite": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\round2-windows-wheel-windows-clean-final\\05_fused\\voxel_provenance.sqlite",
-        "mesh_provenance_jsonl": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\round2-windows-wheel-windows-clean-final\\05_fused\\mesh_provenance.jsonl"
+        "mesh": "test-output/round2-windows-wheel-windows-clean-final/05_fused/mesh.ply",
+        "cloud": "test-output/round2-windows-wheel-windows-clean-final/05_fused/cloud.ply",
+        "provenance_jsonl": "test-output/round2-windows-wheel-windows-clean-final/05_fused/provenance.jsonl",
+        "provenance_sqlite": "test-output/round2-windows-wheel-windows-clean-final/05_fused/voxel_provenance.sqlite",
+        "mesh_provenance_jsonl": "test-output/round2-windows-wheel-windows-clean-final/05_fused/mesh_provenance.jsonl"
       }
     }
   },

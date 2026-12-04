@@ -2,7 +2,7 @@
   "schema": "lingshu.geometry-common-causes/1",
   "phase": "final20",
   "created_utc": "2026-11-19T03:40:48.441247+00:00",
-  "source_report": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round2\\truth-final20.json",
+  "source_report": ".cache/pr-validation/round2/truth-final20.json",
   "source_report_sha256": "8af6af08d0793e6acf467d266275410a967b5a7a97e253868104c76a911bc529",
   "script_sha256": "3d1ac7dcd98fcf7743d5c549024cb7a3b474ea66c7f2e3c665965ade6dae6a75",
   "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
@@ -108,7 +108,7 @@
   "scenes": [
     {
       "id": "scene-00",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-00",
+      "run": "test-output/independent-truth-final20/scene-00",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": false,
       "original_W3_checks": {
@@ -182,7 +182,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-00\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-00/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -767,7 +767,7 @@
     },
     {
       "id": "scene-01",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-01",
+      "run": "test-output/independent-truth-final20/scene-01",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": true,
       "original_W3_checks": {
@@ -841,7 +841,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-01\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-01/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -1425,7 +1425,7 @@
     },
     {
       "id": "scene-02",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-02",
+      "run": "test-output/independent-truth-final20/scene-02",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": false,
       "original_W3_checks": {
@@ -1499,7 +1499,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-02\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-02/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -2083,7 +2083,7 @@
     },
     {
       "id": "scene-03",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-03",
+      "run": "test-output/independent-truth-final20/scene-03",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": true,
       "original_W3_checks": {
@@ -2157,7 +2157,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-03\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-03/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -2741,7 +2741,7 @@
     },
     {
       "id": "scene-04",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-04",
+      "run": "test-output/independent-truth-final20/scene-04",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": false,
       "original_W3_checks": {
@@ -2815,7 +2815,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-04\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-04/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -3399,7 +3399,7 @@
     },
     {
       "id": "scene-05",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-05",
+      "run": "test-output/independent-truth-final20/scene-05",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": true,
       "original_W3_checks": {
@@ -3473,7 +3473,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-05\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-05/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -4057,7 +4057,7 @@
     },
     {
       "id": "scene-06",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-06",
+      "run": "test-output/independent-truth-final20/scene-06",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": true,
       "original_W3_checks": {
@@ -4131,7 +4131,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-06\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-06/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -4715,7 +4715,7 @@
     },
     {
       "id": "scene-07",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-07",
+      "run": "test-output/independent-truth-final20/scene-07",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": false,
       "original_W3_checks": {
@@ -4789,7 +4789,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-07\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-07/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -5374,7 +5374,7 @@
     },
     {
       "id": "scene-08",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-08",
+      "run": "test-output/independent-truth-final20/scene-08",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": false,
       "original_W3_checks": {
@@ -5448,7 +5448,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-08\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-08/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -6032,7 +6032,7 @@
     },
     {
       "id": "scene-09",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-09",
+      "run": "test-output/independent-truth-final20/scene-09",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": true,
       "original_W3_checks": {
@@ -6106,7 +6106,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-09\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-09/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -6690,7 +6690,7 @@
     },
     {
       "id": "scene-10",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-10",
+      "run": "test-output/independent-truth-final20/scene-10",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": true,
       "original_W3_checks": {
@@ -6764,7 +6764,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-10\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-10/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -7348,7 +7348,7 @@
     },
     {
       "id": "scene-11",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-11",
+      "run": "test-output/independent-truth-final20/scene-11",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": true,
       "original_W3_checks": {
@@ -7422,7 +7422,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-11\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-11/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -8006,7 +8006,7 @@
     },
     {
       "id": "scene-12",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-12",
+      "run": "test-output/independent-truth-final20/scene-12",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": false,
       "original_W3_checks": {
@@ -8080,7 +8080,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-12\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-12/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -8665,7 +8665,7 @@
     },
     {
       "id": "scene-13",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-13",
+      "run": "test-output/independent-truth-final20/scene-13",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": true,
       "original_W3_checks": {
@@ -8739,7 +8739,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-13\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-13/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -9323,7 +9323,7 @@
     },
     {
       "id": "scene-14",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-14",
+      "run": "test-output/independent-truth-final20/scene-14",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": true,
       "original_W3_checks": {
@@ -9397,7 +9397,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-14\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-14/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -9979,7 +9979,7 @@
     },
     {
       "id": "scene-15",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-15",
+      "run": "test-output/independent-truth-final20/scene-15",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": false,
       "original_W3_checks": {
@@ -10053,7 +10053,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-15\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-15/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -10638,7 +10638,7 @@
     },
     {
       "id": "scene-16",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-16",
+      "run": "test-output/independent-truth-final20/scene-16",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": true,
       "original_W3_checks": {
@@ -10712,7 +10712,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-16\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-16/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -11296,7 +11296,7 @@
     },
     {
       "id": "scene-17",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-17",
+      "run": "test-output/independent-truth-final20/scene-17",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": true,
       "original_W3_checks": {
@@ -11370,7 +11370,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-17\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-17/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -11952,7 +11952,7 @@
     },
     {
       "id": "scene-18",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-18",
+      "run": "test-output/independent-truth-final20/scene-18",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": false,
       "original_W3_checks": {
@@ -12026,7 +12026,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-18\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-18/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",
@@ -12611,7 +12611,7 @@
     },
     {
       "id": "scene-19",
-      "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-19",
+      "run": "test-output/independent-truth-final20/scene-19",
       "producer_source_sha256": "886272ea85611c5c95f9814f5a4e38520304568e3227343e285152546a8937ab",
       "original_W3_pass": false,
       "original_W3_checks": {
@@ -12685,7 +12685,7 @@
         "scale_source": "ground truth used by evaluator only",
         "absolute_scale_observable": false
       },
-      "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-final20\\scene-19\\01_sfm\\sparse\\0",
+      "native_model": "test-output/independent-truth-final20/scene-19/01_sfm/sparse/0",
       "ordered_images": [
         "000000.jpg",
         "000001.jpg",

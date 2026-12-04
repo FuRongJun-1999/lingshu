@@ -205,6 +205,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[full,dev]"
 
+        - name: Install optional CPU reconstruction and video dependencies
+          run: python -m pip install -e ".[world-reconstruct,video]"
+
+        - name: Prepare test assets for the installed OpenCV backend
+          run: python tools/world_video/prepare_assets.py
+
       - name: 钉死依赖下界（仅「依赖下界」档；#209）
         # 默认装的是 extras 区间内**最新**（如 numpy 2.5.x）——下界从未被覆盖。本步把
         # numpy/Pillow 钉到 pyproject 声明区间的**下界**，验证「下界组合真能装上且跑通」。

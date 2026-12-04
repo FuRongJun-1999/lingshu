@@ -404,7 +404,7 @@
     "status": "passed",
     "created_utc": "2026-11-19T05:17:02.655193+00:00",
     "scope": "new wheel, noneditable isolated --target, reused round2 clean dependency venv; not a new venv or machine",
-    "final_batch": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\FINAL_BATCH.json",
+    "final_batch": ".cache/pr-validation/round3/FINAL_BATCH.json",
     "frozen_producer_sha256": "50f7959847e9205696b836d8206a077ecaf9b12c0eaad1f50bb21f113ca7e74a",
     "skipped_unchanged_gates": [
       "105-module import sweep",
@@ -415,7 +415,7 @@
     ],
     "build": {
       "command": [
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-env\\Scripts\\python.exe",
+        ".cache/pr-env/Scripts/python.exe",
         "-X",
         "utf8",
         "-I",
@@ -425,15 +425,15 @@
         "--no-deps",
         "--no-build-isolation",
         "--wheel-dir",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\dist",
-        "D:\\AsiaInfo\\workspace\\lingshu\\upstream-lingshu"
+        ".cache/pr-validation/round3/dist",
+        "upstream-lingshu"
       ],
       "returncode": 0,
       "seconds": 3.9967634999775328,
       "expected_returncode": 0,
-      "log": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\current-wheel-acceptance\\build.log"
+      "log": ".cache/pr-validation/round3/current-wheel-acceptance/build.log"
     },
-    "wheel": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\dist\\lingshu-0.0.1-py3-none-any.whl",
+    "wheel": ".cache/pr-validation/round3/dist/lingshu-0.0.1-py3-none-any.whl",
     "wheel_sha256": "69e2a107674ae3c0a6c27be9ab69597f7e1c6ed89b542ab96bf1bc63ac7223a9",
     "frozen_source_identity": {
       "python_files": 105,
@@ -442,7 +442,7 @@
     },
     "install": {
       "command": [
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round2\\windows-clean-final\\venv\\Scripts\\python.exe",
+        ".cache/pr-validation/round2/windows-clean-final/venv/Scripts/python.exe",
         "-X",
         "utf8",
         "-I",
@@ -452,20 +452,20 @@
         "--no-deps",
         "--no-index",
         "--target",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\wheel-installed",
+        ".cache/pr-validation/round3/wheel-installed",
         "--report",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\current-wheel-acceptance\\pip-install-report.json",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\dist\\lingshu-0.0.1-py3-none-any.whl"
+        ".cache/pr-validation/round3/current-wheel-acceptance/pip-install-report.json",
+        ".cache/pr-validation/round3/dist/lingshu-0.0.1-py3-none-any.whl"
       ],
       "returncode": 0,
       "seconds": 3.424191600002814,
       "expected_returncode": 0,
-      "log": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\current-wheel-acceptance\\install.log"
+      "log": ".cache/pr-validation/round3/current-wheel-acceptance/install.log"
     },
     "selected_current_products": {
       "ordinary": {
         "id": "scene-00",
-        "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-round3\\scene-00",
+        "run": "test-output/independent-truth-round3/scene-00",
         "feature_support": {
           "status": "not_needed",
           "minimum_features": 512,
@@ -486,7 +486,7 @@
       },
       "weak_feature_recovery": {
         "id": "scene-15",
-        "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-round3\\scene-15",
+        "run": "test-output/independent-truth-round3/scene-15",
         "feature_support": {
           "status": "recovered",
           "minimum_features": 512,
@@ -520,78 +520,78 @@
     },
     "installed_consumer": {
       "command": [
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round2\\windows-clean-final\\venv\\Scripts\\python.exe",
+        ".cache/pr-validation/round2/windows-clean-final/venv/Scripts/python.exe",
         "-X",
         "utf8",
         "-I",
         "-c",
         "\nimport hashlib\nimport importlib.metadata\nimport importlib.util\nimport json\nfrom pathlib import Path\nimport sys\ntarget, helper, wheel, normal, weak, home = map(Path,sys.argv[1:])\nsys.path.insert(0,str(target))\nimport cv2\nimport numpy as np\nimport lingshu\nassert Path(lingshu.__file__).resolve().is_relative_to(target.resolve())\nspec=importlib.util.spec_from_file_location('previous_wheel_consumer_helpers',helper)\nmodule=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(module)\nconsumed={\n    'ordinary':module.consume(normal,home/'ordinary-render'),\n    'weak_feature_recovery':module.consume(weak,home/'weak-recovery-render'),\n}\norigins={}\nfor name,item in sorted(sys.modules.items()):\n    if name=='lingshu' or name.startswith('lingshu.'):\n        origin=getattr(item,'__file__',None)\n        assert origin and Path(origin).resolve().is_relative_to(target.resolve()),(name,origin)\n        origins[name]=str(Path(origin).resolve())\nassert not any('upstream-lingshu' in value.lower() or 'frozen-producer' in value.lower() for value in sys.path)\ndistribution,=list(importlib.metadata.distributions(path=[str(target)]))\nassert distribution.metadata['Name'].lower()=='lingshu'\ndirect=json.loads(distribution.read_text('direct_url.json'))\nassert direct['url'].lower().endswith('.whl')\nassert not direct.get('dir_info',{}).get('editable',False)\nwith wheel.open('rb') as stream:\n    assert direct['archive_info']['hashes']['sha256']==hashlib.file_digest(stream,'sha256').hexdigest()\nreceipt=dict(python=sys.executable,install_target=str(target),noneditable=True,\n             reused_existing_dependency_environment=True,fresh_venv=False,\n             all_loaded_lingshu_modules_from_target=True,loaded_lingshu_module_count=len(origins),\n             imported_origins=origins,source_checkout_on_sys_path=False,\n             direct_url=direct,consumed=consumed)\n(home/'installed-consumer.json').write_text(json.dumps(receipt,indent=2),encoding='utf-8')\nprint('current wheel ordinary + weak recovery consumers passed')\n",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\wheel-installed",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round2\\windows-wheel-consumer-check.py",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\dist\\lingshu-0.0.1-py3-none-any.whl",
-        "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-round3\\scene-00",
-        "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-round3\\scene-15",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\current-wheel-acceptance"
+        ".cache/pr-validation/round3/wheel-installed",
+        ".cache/pr-validation/round2/windows-wheel-consumer-check.py",
+        ".cache/pr-validation/round3/dist/lingshu-0.0.1-py3-none-any.whl",
+        "test-output/independent-truth-round3/scene-00",
+        "test-output/independent-truth-round3/scene-15",
+        ".cache/pr-validation/round3/current-wheel-acceptance"
       ],
       "returncode": 0,
       "seconds": 9.754053199954797,
       "expected_returncode": 0,
-      "log": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\current-wheel-acceptance\\installed-consumer.log"
+      "log": ".cache/pr-validation/round3/current-wheel-acceptance/installed-consumer.log"
     },
-    "consumer_receipt": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\current-wheel-acceptance\\installed-consumer.json",
+    "consumer_receipt": ".cache/pr-validation/round3/current-wheel-acceptance/installed-consumer.json",
     "stdlib_import": {
       "command": [
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round2\\windows-clean-final\\venv\\Scripts\\python.exe",
+        ".cache/pr-validation/round2/windows-clean-final/venv/Scripts/python.exe",
         "-X",
         "utf8",
         "-I",
         "-S",
         "-c",
         "\nfrom pathlib import Path\nimport json\nimport sys\nwheel=Path(sys.argv[1])\nsys.path.insert(0,str(wheel))\nimport lingshu\nfrom lingshu.world.reconstruction import Reconstruction\nfrom lingshu.world.reconstruction_render import render_reconstruction\nfrom lingshu.world.scene_model import WorldModel\nassert Path(lingshu.__file__).is_relative_to(wheel)\nforbidden={'numpy','cv2','PIL','open3d','torch','pycolmap'}\nassert not forbidden.intersection(sys.modules)\nprint(json.dumps(dict(wheel=str(wheel),stdlib_only_import=True,third_party_loaded=[])))\n",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\dist\\lingshu-0.0.1-py3-none-any.whl"
+        ".cache/pr-validation/round3/dist/lingshu-0.0.1-py3-none-any.whl"
       ],
       "returncode": 0,
       "seconds": 0.39030249998904765,
       "expected_returncode": 0,
-      "log": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\current-wheel-acceptance\\stdlib-import.log"
+      "log": ".cache/pr-validation/round3/current-wheel-acceptance/stdlib-import.log"
     },
     "stdlib_cli_help": {
       "command": [
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round2\\windows-clean-final\\venv\\Scripts\\python.exe",
+        ".cache/pr-validation/round2/windows-clean-final/venv/Scripts/python.exe",
         "-X",
         "utf8",
         "-I",
         "-S",
         "-c",
         "\nimport sys\nsys.path.insert(0,sys.argv[1])\nfrom lingshu.world.reconstruct.__main__ import main\nif sys.argv[2]=='help':\n    raise SystemExit(main(['--help']))\nraise SystemExit(main([sys.argv[3],'--output',sys.argv[4]]))\n",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\dist\\lingshu-0.0.1-py3-none-any.whl",
+        ".cache/pr-validation/round3/dist/lingshu-0.0.1-py3-none-any.whl",
         "help",
-        "D:\\AsiaInfo\\workspace\\lingshu",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\current-wheel-acceptance\\unused-output"
+        ".",
+        ".cache/pr-validation/round3/current-wheel-acceptance/unused-output"
       ],
       "returncode": 0,
       "seconds": 0.12849810003535822,
       "expected_returncode": 0,
-      "log": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\current-wheel-acceptance\\stdlib-cli-help.log"
+      "log": ".cache/pr-validation/round3/current-wheel-acceptance/stdlib-cli-help.log"
     },
     "stdlib_missing_extra": {
       "command": [
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round2\\windows-clean-final\\venv\\Scripts\\python.exe",
+        ".cache/pr-validation/round2/windows-clean-final/venv/Scripts/python.exe",
         "-X",
         "utf8",
         "-I",
         "-S",
         "-c",
         "\nimport sys\nsys.path.insert(0,sys.argv[1])\nfrom lingshu.world.reconstruct.__main__ import main\nif sys.argv[2]=='help':\n    raise SystemExit(main(['--help']))\nraise SystemExit(main([sys.argv[3],'--output',sys.argv[4]]))\n",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\dist\\lingshu-0.0.1-py3-none-any.whl",
+        ".cache/pr-validation/round3/dist/lingshu-0.0.1-py3-none-any.whl",
         "missing",
-        "D:\\AsiaInfo\\workspace\\lingshu",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\current-wheel-acceptance\\unused-output"
+        ".",
+        ".cache/pr-validation/round3/current-wheel-acceptance/unused-output"
       ],
       "returncode": 1,
       "seconds": 0.15958039998076856,
       "expected_returncode": 1,
-      "log": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\current-wheel-acceptance\\stdlib-missing-extra.log"
+      "log": ".cache/pr-validation/round3/current-wheel-acceptance/stdlib-missing-extra.log"
     },
     "completed_utc": "2026-11-19T05:17:20.680512+00:00"
   },
@@ -3219,25 +3219,25 @@
   "archived_real_photo_calibration": {
     "schema": "lingshu.temple47-official-calibration-audit/1",
     "scope": "Independent official-calibration pose evaluation of OLD round2 frozen47-view real-photo output; NOT a new round3 reconstruction; NOT part of fixed20 W3 pass count. GT never supplied to production by this evaluator.",
-    "source_run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\round2-temple47-full",
-    "native_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\round2-temple47-full\\01_sfm\\sparse\\0",
+    "source_run": "test-output/round2-temple47-full",
+    "native_model": "test-output/round2-temple47-full/01_sfm/sparse/0",
     "frozen_producer": {
-      "receipt": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round2\\temple47-native.json",
+      "receipt": ".cache/pr-validation/round2/temple47-native.json",
       "receipt_sha256": "da84c7c36b8c5d3423a6f1352ae3e8b43220fe357b72cd503e6ad6c63fdb310a",
-      "wheel": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round2\\windows-clean-final\\dist\\lingshu-0.0.1-py3-none-any.whl",
+      "wheel": ".cache/pr-validation/round2/windows-clean-final/dist/lingshu-0.0.1-py3-none-any.whl",
       "wheel_sha256_as_recorded": "042701a7342ca6c0395aad0f1b1ec6641a3ea906fa36e61a3bf9cfa81e82e68f",
       "command_as_recorded": [
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round2\\windows-clean-final\\venv\\Scripts\\python.exe",
+        ".cache/pr-validation/round2/windows-clean-final/venv/Scripts/python.exe",
         "-X",
         "utf8",
         "-I",
         "-m",
         "lingshu.world.reconstruct",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\mview\\templeRing",
+        ".cache/mview/templeRing",
         "--output",
-        "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\round2-temple47-full",
+        "test-output/round2-temple47-full",
         "--resource-root",
-        "D:\\AsiaInfo\\workspace\\lingshu",
+        ".",
         "--threads",
         "2",
         "--depth-threads",
@@ -3252,19 +3252,19 @@
       "historical_run_wall_seconds_as_recorded": 269.18752010003664
     },
     "provenance": {
-      "existing_archive": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\templeRing.zip",
+      "existing_archive": ".cache/templeRing.zip",
       "archive_sha256": "5f871fe96d25f510eac026c66c3a4c38229326260986e9926cba8a64e88c8359",
       "archive_bytes": 11707443,
-      "README": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\mview\\templeRing\\README.txt",
+      "README": ".cache/mview/templeRing/README.txt",
       "README_sha256": "0d9e9bf75741267f23f5e9b3514a469ff2420cf531c77498252d3418c79f299b",
       "README_archive_member": "templeRing/README.txt",
       "README_equals_archive_member": true,
-      "calibration": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\mview\\templeRing\\templeR_par.txt",
+      "calibration": ".cache/mview/templeRing/templeR_par.txt",
       "calibration_sha256": "ad81a6208dd931997ea885859b711608614f11a6aa54c432b621cf3007fb09f6",
       "calibration_archive_member": "templeRing/templeR_par.txt",
       "calibration_equals_archive_member": true,
       "archive_image_names_equal_official_calibration_names": true,
-      "benchmark_helper": "D:\\AsiaInfo\\workspace\\lingshu\\upstream-lingshu\\bench\\reconstruction_truth.py",
+      "benchmark_helper": "upstream-lingshu/bench/reconstruction_truth.py",
       "benchmark_helper_sha256": "45e00fe48f047d7b69665bc9bd099ca58e4a272023b101959bc48c3434e5afeb",
       "manifest_sha256": "709728b8e6437e7163ea456a678fe0826c4cc772241dc9584cb5cbb2398451d0",
       "native_binary_sha256": {
@@ -4507,15 +4507,15 @@
       "BA": "CPU2; Huber1px; variable focal/radial/poses/points; gauge TWO_CAMS_FROM_WORLD; max50iterations;47-view each12sec and5-view each2sec; total solve budget28sec",
       "selection": "B only if paired held-track mean(A-B)>one paired SE and no increase in invalid predictions; GT never changes selection",
       "official_source_url": "https://colmap.github.io/faq.html#principal-point-refinement",
-      "official_source_local": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\colmap-faq-principal.html",
+      "official_source_local": ".cache/pr-validation/round3/colmap-faq-principal.html",
       "official_source_sha256": "6044df48f7025e7674eaf0131ac90893fedbb410fb4c87f84832fca6b21fa810",
       "output_models": "90% of eligible tracks trained; no full-data refit, parameter sweep, default change or20-scene W3 claim"
     },
     "cases": [
       {
         "id": "temple47",
-        "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\round2-temple47-full",
-        "source_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\round2-temple47-full\\01_sfm\\sparse\\0",
+        "run": "test-output/round2-temple47-full",
+        "source_model": "test-output/round2-temple47-full/01_sfm/sparse/0",
         "source_hashes": {
           "cameras.bin": "8fe1296f75e1f4ea4a1e357c7e34f64e12f3b7779c0c7587e6c5d350b7d6b040",
           "images.bin": "cf9378c0fbdb76f2ec5784f7319405b0e594355280a061abbd1d11feeaf4c58b",
@@ -4545,7 +4545,7 @@
         "original_model_unchanged": true,
         "arms": {
           "A_fixed_pp": {
-            "model": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\principal-point-ab\\temple47\\A_fixed_pp",
+            "model": ".cache/pr-validation/round3/principal-point-ab/temple47/A_fixed_pp",
             "BA_seconds": 4.9819482999737374,
             "usable": true,
             "termination_type": "BundleAdjustmentTerminationType.NO_CONVERGENCE",
@@ -4641,7 +4641,7 @@
             }
           },
           "B_free_pp": {
-            "model": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\principal-point-ab\\temple47\\B_free_pp",
+            "model": ".cache/pr-validation/round3/principal-point-ab/temple47/B_free_pp",
             "BA_seconds": 5.252286300004926,
             "usable": true,
             "termination_type": "BundleAdjustmentTerminationType.NO_CONVERGENCE",
@@ -4740,8 +4740,8 @@
       },
       {
         "id": "scene-03",
-        "run": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-round3\\scene-03",
-        "source_model": "D:\\AsiaInfo\\workspace\\lingshu\\test-output\\independent-truth-round3\\scene-03\\01_sfm\\sparse\\0",
+        "run": "test-output/independent-truth-round3/scene-03",
+        "source_model": "test-output/independent-truth-round3/scene-03/01_sfm/sparse/0",
         "source_hashes": {
           "cameras.bin": "239d01105f793d5a78fa26fa0563fbd0f8c1773cfa8b2aaeb8ca4d5ac3df25f8",
           "images.bin": "1e706115bee0136e47d9ef85fda87cab7ab129f790468a5189c2acbfb22ef5bf",
@@ -4771,7 +4771,7 @@
         "original_model_unchanged": true,
         "arms": {
           "A_fixed_pp": {
-            "model": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\principal-point-ab\\scene-03\\A_fixed_pp",
+            "model": ".cache/pr-validation/round3/principal-point-ab/scene-03/A_fixed_pp",
             "BA_seconds": 0.1146796999964863,
             "usable": true,
             "termination_type": "BundleAdjustmentTerminationType.NO_CONVERGENCE",
@@ -4867,7 +4867,7 @@
             }
           },
           "B_free_pp": {
-            "model": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\principal-point-ab\\scene-03\\B_free_pp",
+            "model": ".cache/pr-validation/round3/principal-point-ab/scene-03/B_free_pp",
             "BA_seconds": 0.12298129999544472,
             "usable": true,
             "termination_type": "BundleAdjustmentTerminationType.NO_CONVERGENCE",
@@ -4998,10 +4998,10 @@
     "created_utc": "2026-11-19T05:46:12.692811+00:00",
     "scope": "independent patched wheel; opt-in auto regressions and unchanged all/default guards only",
     "full20_source_sha256": "50f7959847e9205696b836d8206a077ecaf9b12c0eaad1f50bb21f113ca7e74a",
-    "full20_receipt": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\FINAL_BATCH.json",
+    "full20_receipt": ".cache/pr-validation/round3/FINAL_BATCH.json",
     "full20_not_rerun": true,
     "full20_applies_to_prior_frozen_source": true,
-    "reused_dependency_python": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round2\\windows-clean-final\\venv\\Scripts\\python.exe",
+    "reused_dependency_python": ".cache/pr-validation/round2/windows-clean-final/venv/Scripts/python.exe",
     "fresh_venv": false,
     "skipped": [
       "native reconstruction",
@@ -5135,7 +5135,7 @@
     },
     "build": {
       "command": [
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-env\\Scripts\\python.exe",
+        ".cache/pr-env/Scripts/python.exe",
         "-X",
         "utf8",
         "-I",
@@ -5145,15 +5145,15 @@
         "--no-deps",
         "--no-build-isolation",
         "--wheel-dir",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\auto-keyframes-wheel\\dist",
-        "D:\\AsiaInfo\\workspace\\lingshu\\upstream-lingshu"
+        ".cache/pr-validation/round3/auto-keyframes-wheel/dist",
+        "upstream-lingshu"
       ],
       "returncode": 0,
       "expected_returncode": 0,
       "seconds": 3.6868389999726787,
-      "log": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\auto-keyframes-wheel\\build.log"
+      "log": ".cache/pr-validation/round3/auto-keyframes-wheel/build.log"
     },
-    "wheel": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\auto-keyframes-wheel\\dist\\lingshu-0.0.1-py3-none-any.whl",
+    "wheel": ".cache/pr-validation/round3/auto-keyframes-wheel/dist/lingshu-0.0.1-py3-none-any.whl",
     "wheel_sha256": "8a3f09f4da721fb264cd9fd5bb407e31e0bb20d7bbf5519169e8440b57961cd4",
     "wheel_source_identity": {
       "python_files": 105,
@@ -5162,7 +5162,7 @@
     },
     "install": {
       "command": [
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round2\\windows-clean-final\\venv\\Scripts\\python.exe",
+        ".cache/pr-validation/round2/windows-clean-final/venv/Scripts/python.exe",
         "-X",
         "utf8",
         "-I",
@@ -5172,32 +5172,32 @@
         "--no-deps",
         "--no-index",
         "--target",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\auto-keyframes-wheel\\installed",
+        ".cache/pr-validation/round3/auto-keyframes-wheel/installed",
         "--report",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\auto-keyframes-wheel\\pip-install-report.json",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\auto-keyframes-wheel\\dist\\lingshu-0.0.1-py3-none-any.whl"
+        ".cache/pr-validation/round3/auto-keyframes-wheel/pip-install-report.json",
+        ".cache/pr-validation/round3/auto-keyframes-wheel/dist/lingshu-0.0.1-py3-none-any.whl"
       ],
       "returncode": 0,
       "expected_returncode": 0,
       "seconds": 3.0896199999842793,
-      "log": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\auto-keyframes-wheel\\install.log"
+      "log": ".cache/pr-validation/round3/auto-keyframes-wheel/install.log"
     },
     "installed_auto_regressions": {
       "command": [
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round2\\windows-clean-final\\venv\\Scripts\\python.exe",
+        ".cache/pr-validation/round2/windows-clean-final/venv/Scripts/python.exe",
         "-X",
         "utf8",
         "-I",
         "-c",
         "\nimport ast\nimport importlib.metadata\nimport json\nfrom pathlib import Path\nimport sys\ntarget,testfile,wheel=map(Path,sys.argv[1:])\nsys.path.insert(0,str(target))\nfrom lingshu.world.reconstruct import keyframes\nassert Path(keyframes.__file__).resolve().is_relative_to(target.resolve())\n# Run the committed test bodies without adding pytest to the reused clean deps.\ntree=ast.parse(testfile.read_text(encoding='utf-8'))\nbody=[]\nfor node in tree.body:\n    if isinstance(node,ast.Import) and any(alias.name=='pytest' for alias in node.names):\n        continue\n    if isinstance(node,ast.Expr) and isinstance(node.value,ast.Call):\n        call=node.value.func\n        if isinstance(call,ast.Attribute) and isinstance(call.value,ast.Name) and call.value.id=='pytest':\n            continue\n    if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef)):\n        node.decorator_list=[]\n    body.append(node)\ntree.body=body\nast.fix_missing_locations(tree)\nns={'__name__':'installed_auto_keyframe_regressions','__file__':str(testfile)}\nexec(compile(tree,str(testfile),'exec'),ns)\ncases=[\n ('duplicate-view-selection',lambda:ns['test_repeating_same_view_features_preserves_selection_ratios_and_raw_tracks']()),\n ('same-tile-repeat-support',lambda:ns['test_repeated_same_view_does_not_create_independent_repeat_support']((10.,10.))),\n ('cross-tile-repeat-support',lambda:ns['test_repeated_same_view_does_not_create_independent_repeat_support']((90.,90.))),\n ('local-track-identity',lambda:ns['test_local_track_ratio_is_not_weighted_by_repeated_features']()),\n ('per-track-tile-support-and-order',lambda:ns['test_cross_tile_features_retain_each_track_tile_without_an_arbitrary_pixel']()),\n ('depth-median-duplicate-weight',lambda:ns['test_repeated_features_do_not_reweight_the_camera_depth_median']()),\n ('all-early-return',lambda:ns['test_all_and_small_inputs_return_before_inspecting_tracks'](5,True,'all')),\n ('small-early-return',lambda:ns['test_all_and_small_inputs_return_before_inspecting_tracks'](4,False,'coverage')),\n]\nresults=[]\nfor name,case in cases:\n    case()\n    results.append(dict(name=name,status='passed'))\norigins={}\nfor name,item in sorted(sys.modules.items()):\n    if name=='lingshu' or name.startswith('lingshu.'):\n        origin=Path(item.__file__).resolve()\n        assert origin.is_relative_to(target.resolve()),(name,str(origin))\n        origins[name]=str(origin)\ndistribution,=list(importlib.metadata.distributions(path=[str(target)]))\ndirect=json.loads(distribution.read_text('direct_url.json'))\nassert direct['url'].lower().endswith('.whl') and not direct.get('dir_info',{}).get('editable',False)\nresult=dict(status='passed',case_count=len(results),cases=results,installed_module=keyframes.__file__,\n            imported_origins=origins,noneditable=True,reused_existing_dependency_environment=True,\n            fresh_venv=False,pytest_installed_for_this_check=False,direct_url=direct)\nprint(json.dumps(result))\n",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\auto-keyframes-wheel\\installed",
-        "D:\\AsiaInfo\\workspace\\lingshu\\upstream-lingshu\\tests\\test_reconstruct_keyframes.py",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\auto-keyframes-wheel\\dist\\lingshu-0.0.1-py3-none-any.whl"
+        ".cache/pr-validation/round3/auto-keyframes-wheel/installed",
+        "upstream-lingshu/tests/test_reconstruct_keyframes.py",
+        ".cache/pr-validation/round3/auto-keyframes-wheel/dist/lingshu-0.0.1-py3-none-any.whl"
       ],
       "returncode": 0,
       "expected_returncode": 0,
       "seconds": 1.1526885000057518,
-      "log": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\auto-keyframes-wheel\\installed-auto-regressions.log"
+      "log": ".cache/pr-validation/round3/auto-keyframes-wheel/installed-auto-regressions.log"
     },
     "installed_auto_results": {
       "status": "passed",
@@ -5236,13 +5236,13 @@
           "status": "passed"
         }
       ],
-      "installed_module": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\auto-keyframes-wheel\\installed\\lingshu\\world\\reconstruct\\keyframes.py",
+      "installed_module": ".cache/pr-validation/round3/auto-keyframes-wheel/installed/lingshu/world/reconstruct/keyframes.py",
       "imported_origins": {
-        "lingshu": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\auto-keyframes-wheel\\installed\\lingshu\\__init__.py",
-        "lingshu._pathguard": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\auto-keyframes-wheel\\installed\\lingshu\\_pathguard.py",
-        "lingshu.world": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\auto-keyframes-wheel\\installed\\lingshu\\world\\__init__.py",
-        "lingshu.world.reconstruct": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\auto-keyframes-wheel\\installed\\lingshu\\world\\reconstruct\\__init__.py",
-        "lingshu.world.reconstruct.keyframes": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\auto-keyframes-wheel\\installed\\lingshu\\world\\reconstruct\\keyframes.py"
+        "lingshu": ".cache/pr-validation/round3/auto-keyframes-wheel/installed/lingshu/__init__.py",
+        "lingshu._pathguard": ".cache/pr-validation/round3/auto-keyframes-wheel/installed/lingshu/_pathguard.py",
+        "lingshu.world": ".cache/pr-validation/round3/auto-keyframes-wheel/installed/lingshu/world/__init__.py",
+        "lingshu.world.reconstruct": ".cache/pr-validation/round3/auto-keyframes-wheel/installed/lingshu/world/reconstruct/__init__.py",
+        "lingshu.world.reconstruct.keyframes": ".cache/pr-validation/round3/auto-keyframes-wheel/installed/lingshu/world/reconstruct/keyframes.py"
       },
       "noneditable": true,
       "reused_existing_dependency_environment": true,
@@ -5255,24 +5255,24 @@
             "sha256": "8a3f09f4da721fb264cd9fd5bb407e31e0bb20d7bbf5519169e8440b57961cd4"
           }
         },
-        "url": "file:///D:/AsiaInfo/workspace/lingshu/.cache/pr-validation/round3/auto-keyframes-wheel/dist/lingshu-0.0.1-py3-none-any.whl"
+        "url": ".cache/pr-validation/round3/auto-keyframes-wheel/dist/lingshu-0.0.1-py3-none-any.whl"
       }
     },
     "stdlib_cli_default": {
       "command": [
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round2\\windows-clean-final\\venv\\Scripts\\python.exe",
+        ".cache/pr-validation/round2/windows-clean-final/venv/Scripts/python.exe",
         "-X",
         "utf8",
         "-I",
         "-S",
         "-c",
         "\nfrom pathlib import Path\nimport json\nimport sys\nwheel=Path(sys.argv[1])\nsys.path.insert(0,str(wheel))\nfrom lingshu.world.reconstruct.__main__ import parser, main\nargs=parser().parse_args(['input-images'])\nassert args.depth_views=='all'\nassert not {'numpy','cv2','PIL','open3d','torch','pycolmap','scipy'}.intersection(sys.modules)\nprint(json.dumps(dict(stdlib_only=True,default_depth_views=args.depth_views)))\nassert main(['--help'])==0\n",
-        "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\auto-keyframes-wheel\\dist\\lingshu-0.0.1-py3-none-any.whl"
+        ".cache/pr-validation/round3/auto-keyframes-wheel/dist/lingshu-0.0.1-py3-none-any.whl"
       ],
       "returncode": 0,
       "expected_returncode": 0,
       "seconds": 0.11699279997264966,
-      "log": "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\auto-keyframes-wheel\\stdlib-cli-default.log"
+      "log": ".cache/pr-validation/round3/auto-keyframes-wheel/stdlib-cli-default.log"
     },
     "completed_utc": "2026-11-19T05:46:20.849214+00:00"
   },
@@ -5288,8 +5288,8 @@
     "surface_quality": "shared global affine has conditional model-adequacy failures; worst surface tail also needs local depth/pose explanations; no evidence that a visibility-only filter fixes all",
     "duplicate_view_observations": "raw feature provenance preserved; independent view support must not inherit raw observation multiplicity",
     "designs": [
-      "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\guarded-calibration-method.md",
-      "D:\\AsiaInfo\\workspace\\lingshu\\.cache\\pr-validation\\round3\\fusion-quality-method.md"
+      ".cache/pr-validation/round3/guarded-calibration-method.md",
+      ".cache/pr-validation/round3/fusion-quality-method.md"
     ]
   }
 }

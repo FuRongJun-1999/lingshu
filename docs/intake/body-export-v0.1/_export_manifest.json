@@ -23,7 +23,7 @@
    "previous_sha256": {
      "lingshu/world/scene_model.py": "2852357120ff7054"
    },
-   "note": "scene_model.py current LF-normalized fingerprint is updated in blocks.world.files; original source provenance and historical fingerprints remain unchanged. Reconstruction modules are a local optional producer/adapter, not a new AEIS export."
+   "note": "scene_model.py current LF-normalized fingerprint is updated in blocks.world.files; original source provenance and historical fingerprints remain unchanged. Reconstruction modules belong to the local optional producer and adapter."
  },
 
 

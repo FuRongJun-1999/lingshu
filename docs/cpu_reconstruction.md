@@ -191,6 +191,7 @@ python bench/reconstruction_pose.py --run RUN --calibration CAMERA_par.txt --out
 0.211°，原门槛为 0.5°。两次的场景平均深度绝对相对误差至多 3.324%，
 轮廓 IoU 最低为 0.9351。短基线 scene-19 在 4.14 下另作四次独立重建，四次通过。
 逐场门槛、已观测表面的精确率与覆盖率、耗时、原始回执摘要及 wheel 指纹均已记录。
+历史回执中的机器路径以原工作区为相对根目录，数值和输入文件名保留。
 [逐场回执](testing/cpu-reconstruction-20261119/w3-photometric.json) · [第三轮历史报告](testing/cpu-reconstruction-round3-20261119.md)
 
 实拍对照中，TempleRing 前五帧的最大旋转误差由原生解 3.210° 降至

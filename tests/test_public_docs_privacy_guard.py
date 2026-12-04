@@ -251,8 +251,8 @@ def _report(root=None):
     hits, exempted = _scan(root)
     lines = ["docs/** 文档面隐私闸：未豁免命中 %d 处，已豁免 %d 处"
              % (len(hits), len(exempted))]
-    for rel, ln, cat, txt in hits:
-        lines.append("  [%s] %s L%d  %s" % (cat, rel, ln, txt[:110]))
+    for rel, ln, cat, _ in hits:
+        lines.append("  [%s] %s L%d" % (cat, rel, ln))
     for i, ent in enumerate(_EXEMPT):
         n = sum(1 for e in exempted if e[4] is ent)
         lines.append("  豁免#%02d %-34s %-8s 命中 %d 次" % (i + 1, ent[0][:34], ent[1], n))
@@ -316,7 +316,16 @@ def test_docs_face_has_no_violations():
     """主判据：docs/** 文档面除豁免表外 0 命中。"""
     hits, _exempted = _scan()
     assert hits == [], "docs/** 未豁免命中 %d 处：\n%s" % (
-        len(hits), "\n".join("  [%s] %s L%d %s" % t for t in hits))
+        len(hits), "\n".join("  [%s] %s L%d" % (cat, rel, ln) for rel, ln, cat, _ in hits))
+
+
+def test_report_gives_location_without_echoing_matched_text(tmp_path):
+    example = tmp_path / "sample.md"
+    value = "private-example@example.org"
+    example.write_text("heading\n" + value + "\n", encoding="utf-8")
+    rc, report = _report(str(tmp_path))
+    assert rc == 1 and "[邮箱] sample.md L2" in report
+    assert value not in report
 
 
 def test_exemptions_are_wellformed():
