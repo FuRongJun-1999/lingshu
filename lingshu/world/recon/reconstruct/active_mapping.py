@@ -31,25 +31,36 @@ def run_active_exploration(
     max_steps: int = 3,
     voxel_resolution: int = 18,
     seed: int = 0,
+    start_world: Optional[Sequence[float]] = None,
+    move_fn: Optional[Callable[[Sequence[Sequence[float]]], bool]] = None,
+    safety_radius_vox: int = 1,
 ) -> Dict[str, Any]:
     """执行多步 NBV 主动探索闭环：重建 → 选 NBV → 采集新图 → 再重建。"""
     if len(init_images) < 3:
         raise ActiveMappingError("init_images 至少需要 3 帧")
     if not candidate_poses:
         raise ActiveMappingError("candidate_poses 不能为空")
+    if move_fn is not None and start_world is None:
+        raise ActiveMappingError("move_fn 需要 start_world")
+    max_steps = int(max_steps)
+    if max_steps < 0:
+        raise ActiveMappingError("max_steps 必须是非负整数")
 
     engine = WorldReconEngine()
     images: List[Array] = list(init_images)
     visited: set = set()
     history: List[Dict[str, Any]] = []
+    voxel_bounds = None
+    last_step = min(max_steps, len(candidate_poses))
 
     h, w = images[0].shape[:2]
     img_sz = (float(w), float(h)) if image_size is None else (float(image_size[0]), float(image_size[1]))
 
-    for step in range(int(max_steps) + 1):
+    for step in range(last_step + 1):
         out = engine.ingest_sequence(
             images, K, undistort_fn=undistort_fn, image_size=img_sz,
-            voxel_resolution=voxel_resolution, build_mesh=(step == int(max_steps)),
+            voxel_resolution=voxel_resolution, build_mesh=(step == last_step),
+            voxel_bounds=voxel_bounds, include_camera_centers=start_world is not None,
             compute_visibility=True, tick=step, t=float(step), seed=seed,
         )
         if not out.get("ok"):
@@ -71,21 +82,55 @@ def run_active_exploration(
         }
         history.append(rec)
 
-        if step == int(max_steps):
+        if start_world is not None:
+            # SfM fixes its first two registered cameras as origin and unit baseline.
+            registered = out["sfm"]["registered_views"]
+            if not {0, 1}.issubset(registered):
+                return {"ok": False, "reason": "navigation_reference_unavailable", "history": history}
+            if step == 0:
+                # Keep the physical volume fixed for later coverage comparisons.
+                voxel_bounds = engine.last_voxels["bounds"]
+            else:
+                capture = history[-2]
+                frame = capture["captured_view"]
+                capture["view_registered"] = frame in registered
+                if not capture["view_registered"]:
+                    return {"ok": False, "reason": "view_unregistered", "history": history}
+                rotation, translation = engine.last_sfm["poses"][frame]
+                center = -rotation.T @ translation
+                offset = center - start_world
+                capture["registered_center"] = center.tolist()
+                capture["position_error"] = float(np.linalg.norm(offset))
+                if not np.all(np.abs(offset) <= engine.last_voxels["voxel_size"]):
+                    return {"ok": False, "reason": "view_position_mismatch", "history": history}
+                start_world = center
+        if step == last_step:
             break
 
         avail_idx = [i for i in range(len(candidate_poses)) if i not in visited]
-        if not avail_idx:
-            break
         avail_poses = [candidate_poses[i] for i in avail_idx]
-        nbv = engine.recommend_next_view(avail_poses, K, img_sz)
+        nbv = engine.recommend_next_view(avail_poses, K, img_sz, start_world=start_world,
+                                         safety_radius_vox=safety_radius_vox)
+        if not nbv["ok"]:
+            return {"ok": False, "reason": nbv["reason"], "history": history}
         chosen = avail_idx[int(nbv["best_index"])]
-        visited.add(chosen)
         rec["chosen_cand"] = chosen
         rec["nbv_gain"] = int(nbv["best_gain"])
-
-        new_img = observe_fn(chosen)
-        images.append(new_img)
+        if start_world is not None:
+            rec["waypoints"] = nbv["waypoints"]
+            rec["movement"] = "planned"
+            if move_fn is not None:
+                route = tuple(tuple(point) for point in nbv["waypoints"])
+                confirmed = move_fn(route)
+                if not isinstance(confirmed, (bool, np.bool_)) or not confirmed:
+                    rec["movement"] = "unconfirmed"
+                    return {"ok": False, "reason": "movement_unconfirmed", "history": history}
+                rec["movement"] = "confirmed"
+            start_world = nbv["waypoints"][-1]
+        images.append(observe_fn(chosen))
+        if start_world is not None:
+            rec["captured_view"] = len(images) - 1
+        visited.add(chosen)
 
     return {
         "ok": True,

@@ -24,6 +24,7 @@ from .sfm import reconstruct_sequence, sfm_to_worldstate
 from .surface_mesh import extract_surface_mesh
 from .temporal_world import TemporalWorldTracker
 from .visibility import compute_visibility_grid, score_next_best_view
+from .world_planner import plan_first_reachable_path
 
 Array = np.ndarray
 
@@ -52,6 +53,8 @@ class WorldReconEngine:
         image_size: Optional[Sequence[float]] = None,
         baseline_prior: Optional[Tuple[str, str, float]] = None,
         voxel_resolution: int = 20,
+        voxel_bounds: Optional[Tuple[Sequence[float], Sequence[float]]] = None,
+        include_camera_centers: bool = False,
         build_mesh: bool = True,
         compute_visibility: bool = True,
         tick: int = 0,
@@ -62,6 +65,7 @@ class WorldReconEngine:
 
         若 K 为 None，则从图像自动标定内参。
         体素、网格和可见性坐标与返回的 WorldState 同尺度。
+        voxel_bounds 也使用该尺度。自动估计边界时可包含已注册相机，以便规划移动。
         last_sfm 保留求解器的原始坐标，供重投影诊断。
         """
         if len(images) < 3:
@@ -102,8 +106,15 @@ class WorldReconEngine:
 
         # 稠密体素雕刻 + 表面网格 + 三态可见性
         poses = sfm_res["poses"]
+        bounds = None
+        if voxel_bounds is not None:
+            bounds = np.asarray(voxel_bounds, dtype=float) / scale_used
+            if bounds.shape != (2, 3) or not np.isfinite(bounds).all() or (bounds[1] <= bounds[0]).any():
+                raise WorldReconEngineError("voxel_bounds 需要两个三维有限坐标，每轴下界必须小于上界")
         voxels = carve_voxel_grid(
             images, K, poses,
+            bounds=bounds,
+            include_camera_centers=include_camera_centers,
             points_3d=sfm_res["points_3d"], resolution=int(voxel_resolution),
             min_views=min(3, len(sfm_res["registered_views"])), max_color_std=30.0,
         )
@@ -166,6 +177,9 @@ class WorldReconEngine:
         candidate_poses: Sequence[Tuple[Array, Array]],
         K: Array,
         image_size: Sequence[float],
+        *,
+        start_world: Optional[Sequence[float]] = None,
+        safety_radius_vox: int = 1,
     ) -> Dict[str, Any]:
         """基于最新三态可见性栅格推荐最优探索视角（NBV）。
 
@@ -173,10 +187,35 @@ class WorldReconEngine:
         """
         if self.last_visibility is None or self.last_voxels is None:
             raise WorldReconEngineError("尚未构建三态可见性栅格，请先调用 ingest_sequence")
-        return score_next_best_view(
+        ranked = score_next_best_view(
             self.last_visibility["grid"],
             self.last_voxels["bounds"],
             K,
             candidate_poses,
             image_size,
         )
+        if start_world is None:
+            return ranked
+        if (isinstance(safety_radius_vox, (bool, np.bool_))
+                or not isinstance(safety_radius_vox, (int, np.integer)) or safety_radius_vox < 0):
+            raise WorldReconEngineError("safety_radius_vox 必须是非负整数")
+        scores = ranked["scores"]
+        ranked_indices = sorted((i for i, gain in enumerate(scores) if gain > 0),
+                                key=scores.__getitem__, reverse=True)
+        if not ranked_indices:
+            return {"ok": False, "scores": scores, "best_index": None, "best_gain": 0,
+                    "reason": "no_information_gain"}
+        goals = [-np.asarray(candidate_poses[i][0]).T @ np.asarray(candidate_poses[i][1])
+                 for i in ranked_indices]
+        path = plan_first_reachable_path(self.last_visibility["grid"], self.last_voxels["bounds"],
+                                         start_world, goals, safety_radius_vox=safety_radius_vox)
+        if not path["ok"]:
+            return {"ok": False, "scores": scores, "best_index": None, "best_gain": 0,
+                    "reason": "no_reachable_view"}
+        index = ranked_indices[path["goal_index"]]
+        centers = path["world_path"] if path["n_waypoints"] > 1 else []
+        points = np.asarray([start_world, *centers, goals[path["goal_index"]]], dtype=float)
+        # Include the exact camera centers, also for two points in one voxel.
+        points = points[np.r_[True, np.any(np.diff(points, axis=0) != 0, axis=1)]]
+        return {"ok": True, "scores": scores, "best_index": index, "best_gain": scores[index],
+                "waypoints": points.tolist()}
