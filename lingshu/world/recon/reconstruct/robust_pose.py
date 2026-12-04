@@ -48,6 +48,21 @@ def _norm_yd(pts: Array, K: Array) -> Array:
     return h[:, :2] / h[:, 2:3]
 
 
+def _rotation_explains_rays(pts1: Array, pts2: Array, K: Array) -> bool:
+    """Reject numerically exact rotation before estimating an arbitrary unit translation."""
+    def bearings(pixels):
+        rays = np.column_stack((_norm_yd(pixels, K), np.ones(len(pixels))))
+        return rays / np.linalg.norm(rays, axis=1, keepdims=True)
+
+    a, b = bearings(pts1), bearings(pts2)
+    if not (np.isfinite(a).all() and np.isfinite(b).all()):
+        return False  # Leave individual unusable matches to the robust estimator.
+    u, _, vt = np.linalg.svd(a.T @ b)
+    if np.linalg.det(u @ vt) < 0:
+        u[:, -1] = -u[:, -1]
+    return bool(np.allclose(a @ (u @ vt), b, rtol=0, atol=128 * np.finfo(float).eps))
+
+
 def _ransac_e_unguarded(pts1: Array, pts2: Array, K: Array, *,
                         threshold_px: float = 2.0, iters: int = 1500,
                         seed: int = 0) -> Dict[str, Any]:
@@ -135,6 +150,8 @@ def robust_pair(pts1: Array, pts2: Array, K: Array, *,
         raise RobustPoseError("点数不等：%d vs %d" % (len(p1), len(p2)))
     if len(p1) < 8:
         return {"ok": False, "reason": "点太少（%d < 8）" % len(p1)}
+    if _rotation_explains_rays(p1, p2, K):
+        return {"ok": False, "reason": "对应射线完全由旋转解释，缺少可三角化的平移视差"}
     mask = np.ones(len(p1), dtype=bool)
     history = []
     R = t = None

@@ -785,6 +785,7 @@ class SimulationLoop:
             # 记忆是先验，不是新观测或本轮生成；验证必须等外部下一帧。
             candidate._obs_snapshot = candidate._obs_tick = candidate._pred_tick = None
             candidate._last_prediction = {}
+            candidate._forecasts_due = {}
             candidate._compare = {}
             candidate._anomalies = []
             restored_hypotheses = {eid: h for eid, h in state["hypotheses"].items()

@@ -18,8 +18,8 @@
 | 分类 | 模块数 | 占比 | 说明 |
 |---|---:|---:|---|
 | `main_chain`（核心主入口可达） | 46 | 28.0% | 由 `core.py`（含惰性边界）或 `WorldModel` / `UnifiedWorldModel` 静态/惰性可达 |
-| `subgraph_only`（包内子图互调） | 66 | 40.2% | 仅在子包/扩展内部或经 `__init__.py`（含依赖倒置注册接口）互调 |
-| `standalone_leaf`（独立原型叶模块） | 52 | 31.7% | 包内入度为 0，仅被测试 / 基准 / CLI 独立调用 |
+| `subgraph_only`（包内子图互调） | 67 | 40.9% | 仅在子包/扩展内部或经 `__init__.py`（含依赖倒置注册接口）互调 |
+| `standalone_leaf`（独立原型叶模块） | 51 | 31.1% | 包内入度为 0，仅被测试 / 基准 / CLI 独立调用 |
 | **非 `__init__` 合计** | **164** | **100.0%** | 与 `docs/architecture.md` 计数同口径 |
 
 ### 按层分布
@@ -28,7 +28,7 @@
 |---|---:|---:|---:|---:|
 | `root` | 2 | 2 | 0 | 0 |
 | `core` | 15 | 8 | 3 | 4 |
-| `world` | 112 | 34 | 45 | 33 |
+| `world` | 112 | 34 | 46 | 32 |
 | `nn` | 15 | 0 | 6 | 9 |
 | `gen` | 7 | 0 | 5 | 2 |
 | `vision` | 5 | 2 | 1 | 2 |
@@ -144,8 +144,8 @@
 | `lingshu/world/recon/reconstruct/three_view_init.py` | `world` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world/recon/reconstruct/self_calib.py`, `lingshu/world/recon/reconstruct/sfm.py`） | 4 |
 | `lingshu/world/recon/reconstruct/track.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 1 |
 | `lingshu/world/recon/reconstruct/visibility.py` | `world` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world/recon/reconstruct/world_engine.py`, `lingshu/world/recon/reconstruct/world_planner.py`） | 0 |
-| `lingshu/world/recon/reconstruct/world_engine.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/recon/reconstruct/active_mapping.py`） | 8 |
-| `lingshu/world/recon/reconstruct/world_planner.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 1 |
+| `lingshu/world/recon/reconstruct/world_engine.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/recon/reconstruct/active_mapping.py`） | 9 |
+| `lingshu/world/recon/reconstruct/world_planner.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/recon/reconstruct/world_engine.py`） | 1 |
 | `lingshu/world/recon/scale.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |
 | `lingshu/world/recon/scenes.py` | `world` | `subgraph_only`（包内子图互调） | — | 5（`lingshu/world/recon/camera_io.py`, `lingshu/world/recon/distort_render.py`, `lingshu/world/recon/eval_recon.py`, `lingshu/world/recon/gt_masks.py` 等 5 处） | 2 |
 | `lingshu/world/recon/segment_edges.py` | `world` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |

@@ -11480,6 +11480,7 @@ class SpacetimeMemoryEngine:
         - generate: 生成端口（世界图→候选未来，顺序语义外推+不确定边界）
         - counterfactual: 隔离比较 seek/flee 关系条件（horizon/relations，不提交真实状态）
         - verify: 验证端口（外部观察者对比→命中率）
+        - verify_due: 按发出时刻分别核验本次观测到期的全部预测
         - run: 持续运行 n tick（generate→物理演化→perceive→verify）
         - patterns: 观测-only 行为模式推断（关系/速度/方向一致性）
         - anomalies: 预测-观测异常事件（模型缺口/外部事件）
@@ -11591,6 +11592,8 @@ class SpacetimeMemoryEngine:
         if action == "verify":
             r = self._wmodel.verify()
             return {"status": "ok", "verify": r}
+        if action == "verify_due":
+            return {"status": "ok", "verify_due": self._wmodel.verify_due()}
         if action == "run":
             try:
                 r = self._wmodel.verify_run(n=int(p.get("n", 10)))
@@ -11616,7 +11619,7 @@ class SpacetimeMemoryEngine:
                 return {"status": "error", "error": str(_e)}
         if action == "state":
             return {"status": "ok", "model": self._wmodel.state()}
-        return {"status": "error", "error": f"未知动作 {action}（可用: init/create/entity/path/perceive/perceive_visual/identity/identity_policy/generate/verify/run/patterns/anomalies/graph/history/state）"}
+        return {"status": "error", "error": f"未知动作 {action}（可用: init/create/entity/path/perceive/perceive_visual/identity/identity_policy/generate/counterfactual/verify/verify_due/run/patterns/anomalies/graph/history/state）"}
 
     def world_learner(self, action: str, params: dict = None) -> dict:
         """自监督世界学习（里程碑3.2 · V-JEPA 式）：从观测序列无标注学转移函数——
