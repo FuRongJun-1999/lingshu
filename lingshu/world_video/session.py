@@ -7,7 +7,8 @@ import math
 import os
 import sqlite3
 import tempfile
-from contextlib import closing, contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
 from lingshu.world.forecast_evaluation import ForecastComparison
@@ -316,7 +317,13 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
         "roi": list(roi) if roi is not None else None,
     }
     cv2.setNumThreads(1)
-    with video_reader(source) as cap, closing(connect(db)) as con:
+    native = mode in ("native", "native-longterm")
+    with (
+        video_reader(source) as cap,
+        closing(connect(db)) as con,
+        ThreadPoolExecutor(max_workers=1, thread_name_prefix="world-video-decode")
+        if native else nullcontext() as decoder,
+    ):
         total = max(0, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
         fps = cap.get(cv2.CAP_PROP_FPS)
         if not math.isfinite(fps) or fps <= 0:
@@ -352,10 +359,15 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
             return session_info(db)
         world = VideoWorld(w, h, data.get("world"))
         target = RegionTracker(roi, data.get("region")) if mode == "target" else None
-        if mode in ("native", "native-longterm"):
-            from .native_tracker import NativeTracker
+        if native:
+            from .native_tracker import NativeTracker, scene_features
 
             target = NativeTracker(roi, data.get("region"), longterm=mode == "native-longterm")
+
+            def read_native():
+                ok, frame = cap.read()
+                return ok, frame, scene_features(frame) if ok else None
+
         detector = ObjectDetector() if mode == "objects" else None
         if last >= 0:
             epoch = last - last % world.EPOCH
@@ -375,6 +387,7 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
         saved = last
         previous = data.get("time")
         count = 0
+        upcoming = None
 
         def flush():
             nonlocal saved
@@ -395,10 +408,14 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
         while limit is None or count < limit:
             if stop and stop():
                 break
+            features = None
             if n == 0:
                 frame = first
             else:
-                ok, frame = cap.read()
+                if upcoming is None:
+                    ok, frame = cap.read()
+                else:
+                    ok, frame, features = upcoming.result()
                 if not ok:
                     if total and n < total:
                         raise ValueError(f"视频在第 {n} 帧中断，预期 {total} 帧")
@@ -412,11 +429,18 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
             if frame.shape[:2] != (h, w):
                 raise ValueError("视频中途改变画幅")
             previous = timestamp(cap, n, fps, previous)
-            readings = (
-                target.observe(frame)
-                if target
-                else (detector(frame) if detector else shape_observations(frame))
-            )
+            # Capture belongs to the decoder only between submit and result.
+            # Sample this frame's PTS first and join the reader before releasing it.
+            if decoder is not None and (limit is None or count + 1 < limit):
+                upcoming = decoder.submit(read_native)
+            if native:
+                readings = target.observe(frame, features=features)
+            elif target:
+                readings = target.observe(frame)
+            elif detector:
+                readings = detector(frame)
+            else:
+                readings = shape_observations(frame)
             rec = world.step(n, previous, readings)
             con.execute("INSERT INTO frames VALUES(?,?)", (n, encode(rec)))
             n += 1

@@ -118,6 +118,40 @@ def test_native_resume_in_observation_gap(tmp_path, video_backend):
     assert session.get_frame(partial, 21)["objects"][0]["id"] == "T00001"
 
 
+def test_native_cell_features_match_checkpoint_arithmetic(video_backend):
+    import cv2
+    from lingshu.nn.hex_cnn import hex_conv, kernel_center_surround
+    from lingshu.world_video.native_tracker import GRID, WINDOW, _cells
+
+    rng = np.random.default_rng(1327)
+    for patch in (rng.integers(0, 256, (128, 128, 3), dtype=np.uint8),
+                  np.zeros((128, 128, 3), dtype=np.uint8)):
+        gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255
+        magnitude, angle = cv2.cartToPolar(
+            cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=1),
+            cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=1),
+        )
+        angle *= 6 / np.pi
+        lower = np.floor(angle)
+        bins, fraction = lower.astype(np.uint8) % 6, angle - lower
+        hist = []
+        for direction in range(6):
+            votes = np.where(bins == direction, magnitude * (1 - fraction), 0)
+            votes += np.where(bins == (direction - 1) % 6, magnitude * fraction, 0)
+            hist.append(cv2.resize(votes, (GRID, GRID), interpolation=cv2.INTER_AREA))
+        hist = np.stack(hist, axis=2)
+        energy = cv2.blur(np.square(hist).sum(axis=2), (3, 3))
+        hist /= np.sqrt(energy[:, :, None] + 0.00015)
+        color = cv2.resize(patch, (GRID, GRID), interpolation=cv2.INTER_AREA).astype(np.float32) / 255
+        lattice = color.copy()
+        lattice[1::2, :-1] = 0.5 * (color[1::2, :-1] + color[1::2, 1:])
+        surround = hex_conv(lattice, kernel_center_surround())
+        color -= color.mean(axis=(0, 1))
+        channels = np.concatenate((np.minimum(hist, 0.9), color * 1.8, surround * 2.5), axis=2)
+        expected = (channels * WINDOW[:, :, None]).transpose(2, 0, 1)
+        np.testing.assert_array_equal(_cells(patch), expected)
+
+
 def test_native_rejected_frame_preserves_target_state(video_backend, monkeypatch):
     from lingshu.world_video.native_tracker import NativeTracker
 
@@ -421,6 +455,85 @@ def test_resume_grabs_only_the_committed_prefix(tmp_path, video_backend, monkeyp
     monkeypatch.setattr(session, "video_reader", counted)
     assert session.analyze(source, db, "shapes", limit=1)["last_frame"] == 23
     assert calls == ["read"] + ["grab"] * 22 + ["read"]
+
+
+def test_native_prefetch_keeps_pts_and_stops_at_limit(tmp_path, video_backend, monkeypatch):
+    import cv2
+    from contextlib import contextmanager
+    from threading import Event
+
+    source = make_demo(tmp_path / "pts.avi", 5, 8, True)
+    db = tmp_path / "pts.sqlite"
+    roi = [43, 25, 17, 17]
+    millis = [0, 133, 110, 670, 795]
+    ready = Event()
+    reads = []
+    original = session.video_reader
+
+    @contextmanager
+    def variable_pts(path):
+        with original(path) as cap:
+            def position():
+                return int(cap.get(cv2.CAP_PROP_POS_FRAMES)) - 1
+
+            def read():
+                ok, frame = cap.read()
+                if ok:
+                    n = position()
+                    reads.append(n)
+                    if n == 1:
+                        ready.set()
+                return ok, frame
+
+            def get(prop):
+                return millis[position()] if prop == cv2.CAP_PROP_POS_MSEC else cap.get(prop)
+
+            yield SimpleNamespace(read=read, get=get, grab=cap.grab)
+
+    def progress(record, frame, total):
+        if record["n"] == 0:
+            assert ready.wait(5)
+
+    monkeypatch.setattr(session, "video_reader", variable_pts)
+    assert session.analyze(source, db, "native", roi, limit=3, progress=progress)["last_frame"] == 2
+    assert reads == [0, 1, 2]
+    assert session.analyze(source, db, "native", roi)["complete"]
+    times = [json.loads(record)["time"] for _, record in rows(db)]
+    # The third PTS regresses. It advances from frame one's timestamp by 1/fps.
+    assert times == pytest.approx([0, 0.133, 0.258, 0.670, 0.795])
+
+
+def test_native_decoder_failure_resumes_from_last_commit(tmp_path, video_backend, monkeypatch):
+    from contextlib import contextmanager
+
+    source = make_demo(tmp_path / "interrupted.avi", 18, 8, True)
+    partial, full = tmp_path / "partial.sqlite", tmp_path / "full.sqlite"
+    roi = [43, 25, 17, 17]
+    original = session.video_reader
+
+    @contextmanager
+    def interrupted(path):
+        with original(path) as cap:
+            count = 0
+
+            def read():
+                nonlocal count
+                if count == 14:
+                    raise OSError("injected decode failure")
+                count += 1
+                return cap.read()
+
+            yield SimpleNamespace(read=read, get=cap.get, grab=cap.grab)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(session, "video_reader", interrupted)
+        with pytest.raises(OSError, match="injected decode failure"):
+            session.analyze(source, partial, "native-longterm", roi)
+    assert session.session_info(partial)["last_frame"] == 11
+    assert len(rows(partial)) == 12
+    assert session.analyze(source, partial, "native-longterm", roi)["complete"]
+    assert session.analyze(source, full, "native-longterm", roi)["complete"]
+    assert rows(partial) == rows(full)
 
 
 def test_world_not_scored_when_invisible():

@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from lingshu.nn.hex_cnn import hex_conv, kernel_center_surround
+from lingshu.nn.hex_cnn import kernel_center_surround
 
 from .geometry import center, clip_box, iou
 
@@ -26,6 +26,9 @@ CONTEXT = 2.8
 AXIS = (np.arange(GRID, dtype=np.float32) - 15.5) * 4
 POSITION = np.exp(-(AXIS[:, None] ** 2 + AXIS**2) / (2 * 23**2))
 WINDOW = np.outer(np.hanning(GRID), np.hanning(GRID)).astype(np.float32)
+UNIT_COLOR = np.arange(256, dtype=np.float32) / 255
+DIRECTION_BIN = np.arange(256, dtype=np.uint8) % 6
+SURROUND_WEIGHT = kernel_center_surround()[1]
 FREQUENCY = np.fft.fftfreq(GRID) * GRID
 LABEL = np.fft.rfft2(
     np.exp(-(FREQUENCY[:, None] ** 2 + FREQUENCY**2) / (2 * 1.45**2)).astype(np.float32)
@@ -52,40 +55,56 @@ def _crop(frame, xy, units_per_pixel, side):
     )
 
 
+def _center_surround(lattice):
+    import cv2
+
+    h, w = lattice.shape[:2]
+    padded = cv2.copyMakeBorder(lattice, 1, 1, 1, 1, cv2.BORDER_REPLICATE)
+    result = lattice.copy()
+    # Preserve hex_conv's float32 accumulation order, including its odd-row correction.
+    for y, x, odd_x in ((1, 0, 0), (1, 2, 2), (0, 0, 1), (0, 1, 2), (2, 0, 1), (2, 1, 2)):
+        even = padded[y : y + h, x : x + w]
+        result += SURROUND_WEIGHT * even
+        if odd_x != x:
+            odd = padded[y + 1 : y + h : 2, odd_x : odd_x + w]
+            result[1::2] += SURROUND_WEIGHT * (odd - even[1::2])
+    return result
+
+
 def _cells(patch):
     import cv2
 
-    gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255
+    gray = cv2.LUT(cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY), UNIT_COLOR)
     dx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=1)
     dy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=1)
     magnitude, angle = cv2.cartToPolar(dx, dy)
     angle *= 6 / np.pi
-    lower = np.floor(angle)
-    bins, fraction = lower.astype(np.uint8) % 6, angle - lower
+    lower = angle.astype(np.uint8)
+    bins, fraction = cv2.LUT(lower, DIRECTION_BIN), angle - lower
     lower_votes, upper_votes = magnitude * (1 - fraction), magnitude * fraction
     masks = [cv2.compare(bins, i, cv2.CMP_EQ) for i in range(6)]
-    hist = []
+    hist = np.empty((6, GRID, GRID), np.float32)
+    votes = np.empty_like(magnitude)
     for direction in range(6):
-        votes = cv2.add(
-            cv2.copyTo(lower_votes, masks[direction]),
-            cv2.copyTo(upper_votes, masks[direction - 1]),
-        )
-        hist.append(cv2.resize(votes, (GRID, GRID), interpolation=cv2.INTER_AREA))
-    hist = np.stack(hist, axis=2)
-    energy = cv2.blur(np.square(hist).sum(axis=2), (3, 3))
-    hist /= np.sqrt(energy[:, :, None] + 0.00015)
-    color = (
-        cv2.resize(patch, (GRID, GRID), interpolation=cv2.INTER_AREA).astype(np.float32)
-        / 255
+        votes.fill(0)
+        cv2.copyTo(lower_votes, masks[direction], votes)
+        cv2.copyTo(upper_votes, masks[direction - 1], votes)
+        cv2.resize(votes, (GRID, GRID), dst=hist[direction], interpolation=cv2.INTER_AREA)
+    energy = cv2.blur(np.square(hist).sum(axis=0), (3, 3))
+    hist /= np.sqrt(energy + 0.00015)
+    color = cv2.LUT(
+        cv2.resize(patch, (GRID, GRID), interpolation=cv2.INTER_AREA), UNIT_COLOR
     )
     lattice = color.copy()
     lattice[1::2, :-1] = 0.5 * (color[1::2, :-1] + color[1::2, 1:])
-    surround = hex_conv(lattice, kernel_center_surround())
+    surround = _center_surround(lattice)
     color -= color.mean(axis=(0, 1))
-    channels = np.concatenate(
-        (np.minimum(hist, 0.9), color * 1.8, surround * 2.5), axis=2
-    )
-    return np.ascontiguousarray((channels * WINDOW[:, :, None]).transpose(2, 0, 1))
+    channels = np.empty((12, GRID, GRID), np.float32)
+    np.minimum(hist, 0.9, out=channels[:6])
+    np.multiply(color.transpose(2, 0, 1), 1.8, out=channels[6:9])
+    np.multiply(surround.transpose(2, 0, 1), 2.5, out=channels[9:])
+    channels *= WINDOW
+    return channels
 
 
 def _fit_filter(patch):
@@ -133,6 +152,16 @@ def _signature(pixels):
     indices = bins[:, :, 0] * 64 + bins[:, :, 1] * 8 + bins[:, :, 2]
     hist = np.bincount(indices.ravel(), minlength=512).astype(np.float32)
     return np.sqrt(hist / hist.sum())
+
+
+def scene_features(frame):
+    import cv2
+
+    scene = _signature(cv2.resize(frame, (56, 40), interpolation=cv2.INTER_AREA))
+    background = cv2.cvtColor(
+        cv2.resize(frame, (32, 24), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY
+    )
+    return scene, background
 
 
 def _appearance(crop):
@@ -269,12 +298,19 @@ class _Observer:
         self.previous_patch = _restore(state["previous_patch"], "u1", (32, 32, 3))
         self.scene = _restore(state["scene"], "<f4", (512,))
         self._prepare_anchor()
+        self._refresh_search()
 
     def _prepare_anchor(self):
         self.fixed = _fit_filter(self.anchor_crop)
         patch = self.anchor_view = _appearance(self.anchor_crop)
         self.anchor_signature = _signature(patch)
         self.anchor_detail = _detail(patch)
+        self.anchor_keys = self.first / np.maximum(np.linalg.norm(self.first, axis=2, keepdims=True), 1e-5)
+
+    def _refresh_search(self):
+        keys = 0.38 * self.first + 0.62 * self.recent
+        self.search_keys = keys / np.maximum(np.linalg.norm(keys, axis=2, keepdims=True), 1e-5)
+        self.search_filter = 0.12 * self.fixed + 0.88 * self.adaptive
 
     def state(self):
         if self.xy is None:
@@ -312,8 +348,7 @@ class _Observer:
         import cv2
 
         pixels = _crop(frame, origin, self._units(extent) / TARGET_PIXELS, 128)
-        keys = self.first.copy() if anchor else 0.38 * self.first + 0.62 * self.recent
-        keys /= np.maximum(np.linalg.norm(keys, axis=2, keepdims=True), 1e-5)
+        keys = self.anchor_keys if anchor else self.search_keys
         blob = cv2.dnn.blobFromImage(pixels, 1 / 127.5, mean=(127.5,) * 3)
         return self.search_net({"search": blob, "keys": keys})[0]
 
@@ -330,6 +365,7 @@ class _Observer:
         self.recent = self.first.copy()
         self._prepare_anchor()
         self.adaptive = self.fixed.copy()
+        self._refresh_search()
         self.previous_patch = _appearance(self.anchor_crop)
         self.scene = scene
         raw = self._response(frame, self.xy, self.size)
@@ -359,7 +395,7 @@ class _Observer:
         confidence = 1 / (1 + np.exp(-np.clip(raw[0], -60, 60)))
         gx, gy = AXIS[None, :] + 8 * raw[1], AXIS[:, None] + 8 * raw[2]
         patch = _crop(frame, origin, extent * (CONTEXT / 128), 128)
-        weights = self.fixed if anchor else 0.12 * self.fixed + 0.88 * self.adaptive
+        weights = self.fixed if anchor else self.search_filter
         spectrum = (weights * np.fft.rfft2(_cells(patch))).sum(axis=0)
         response = np.fft.fftshift(
             np.fft.irfft2(spectrum, s=(GRID, GRID), axes=(-2, -1))
@@ -527,6 +563,7 @@ class _Observer:
         self.adaptive += (0.075 if legacy else 0.17) * (
             _fit_filter(crop) - self.adaptive
         )
+        self._refresh_search()
 
 
 class NativeTracker:
@@ -726,6 +763,7 @@ class NativeTracker:
             observer.previous_patch, observer.scene = view, scene
             observer.recent = 0.5 * observer.first + 0.5 * observer._describe(frame)
             observer.adaptive = 0.55 * observer.fixed + 0.45 * adaptive
+            observer._refresh_search()
         self.misses = 0
         self.divergence = [0, 0, 0]
         self.view, self.background, self.full_color = view, background, scene
@@ -750,14 +788,10 @@ class NativeTracker:
         for future in training:
             future.result()
 
-    def observe(self, frame):
+    def observe(self, frame, *, features=None):
         import cv2
 
-        scene = _signature(cv2.resize(frame, (56, 40), interpolation=cv2.INTER_AREA))
-        background = cv2.cvtColor(
-            cv2.resize(frame, (32, 24), interpolation=cv2.INTER_AREA),
-            cv2.COLOR_BGR2GRAY,
-        )
+        scene, background = scene_features(frame) if features is None else features
         if self.view is None:
             futures = [
                 _WORKERS.submit(obs._initialize, frame, scene) for obs in self.observers
@@ -861,6 +895,7 @@ class NativeTracker:
                                 frame, observer.xy, observer.size * (CONTEXT / 128), 128
                             )
                         )
+                        observer._refresh_search()
                         self.divergence[index] = 0
         else:
             self.divergence = [0, 0, 0]
