@@ -147,6 +147,7 @@ THIRD_PARTY_ALLOWED = frozenset({
     "torch",    # gen 可选
     "diffusers",  # gen 可选
     "pyarrow",  # nn/hex_train 可选
+    "cv2", "open3d", "pycolmap", "psutil",  # world-reconstruct extra
 })
 # (c) 本包自名（绝对自导入）
 SELF_ALLOWED = frozenset({"lingshu"})
