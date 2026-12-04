@@ -205,11 +205,11 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[full,dev]"
 
-        - name: Install optional CPU reconstruction and video dependencies
-          run: python -m pip install -e ".[world-reconstruct,video]"
+      - name: Install optional CPU reconstruction and video dependencies
+        run: python -m pip install -e ".[world-reconstruct,video]"
 
-        - name: Prepare test assets for the installed OpenCV backend
-          run: python tools/world_video/prepare_assets.py
+      - name: Prepare test assets for the installed OpenCV backend
+        run: python tools/world_video/prepare_assets.py
 
       - name: 钉死依赖下界（仅「依赖下界」档；#209）
         # 默认装的是 extras 区间内**最新**（如 numpy 2.5.x）——下界从未被覆盖。本步把
