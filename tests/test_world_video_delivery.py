@@ -197,6 +197,43 @@ def test_mask_acceptance_preserves_official_empty_and_offset_regions():
         mask_region("m3,2,3,2,1,2", 10, 8)
 
 
+def test_native_checkpoint_pins_inference_backend(video_backend, monkeypatch):
+    from lingshu.world_video import native_tracker as native
+
+    roi = [20, 16, 24, 22]
+    image = np.random.default_rng(17).integers(0, 255, (64, 96, 3), dtype=np.uint8)
+    monkeypatch.setattr(native, "find_spec", lambda name: None)
+    tracker = native.NativeTracker(roi)
+    tracker.observe(image)
+    saved = tracker.state()
+    assert saved["backend"] == "opencv"
+    with pytest.raises(ValueError, match="ONNX Runtime"):
+        native.NativeTracker(roi, dict(saved, backend="onnxruntime"))
+    with pytest.raises(ValueError, match="推理引擎"):
+        native.NativeTracker(roi, dict(saved, backend="unknown"))
+    monkeypatch.setattr(native, "find_spec", lambda name: object())
+    resumed = native.NativeTracker(roi, saved)
+    assert resumed.backend == "opencv" and resumed.observe(image) == tracker.observe(image)
+
+
+def test_longterm_acceptance_scores_missing_and_reappearing_frames(tmp_path, video_backend):
+    path = Path(__file__).resolve().parents[1] / "tools/world_video/acceptance.py"
+    score = runpy.run_path(str(path))["tracking_longterm"]
+    video = make_demo(tmp_path / "clip.avi", 4, 8, True)
+    db = tmp_path / "clip.sqlite"
+    roi = [43, 25, 17, 17]
+    assert session.analyze(video, db, "native", roi)["complete"]
+    reappearing = session.get_frame(db, 3)["objects"][0]["box"]
+    labels = tmp_path / "groundtruth.txt"
+    np.savetxt(labels, [roi, [np.nan] * 4, [np.nan] * 4, reappearing], delimiter=",")
+    result = score(video, labels, db, "native")
+    assert result["scored"] == 3 and result["absent"] == result["false_positives"] == 2
+    assert result["visible"] == result["reappearances"] == result["hits_on_first_reappearing_frame"] == 1
+    np.savetxt(labels, [roi, [0, np.nan, 3, 4]], delimiter=",")
+    with pytest.raises(ValueError, match="valid VOT-LT"):
+        score(video, labels, db, "native")
+
+
 def test_lock_settings_and_export(tmp_path, video_backend):
     path = make_demo(tmp_path / "video.avi", 26, 8, True)
     db = tmp_path / "events.sqlite"

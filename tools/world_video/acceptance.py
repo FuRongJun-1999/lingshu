@@ -180,6 +180,48 @@ def _mask_region(line, width, height):
     return x, y, pixels, box
 
 
+def tracking_longterm(video, labels, db, mode="target"):
+    """Score continuous tracking against VOT-LT rectangles and explicit NaN gaps."""
+    truth = np.loadtxt(labels, delimiter=",", ndmin=2)
+    if not len(truth) or truth.shape[1] != 4:
+        raise ValueError("expected one rectangle or four NaNs per frame")
+    absent = np.isnan(truth).all(axis=1)
+    visible = np.isfinite(truth).all(axis=1) & (truth[:, 2:] > 0).all(axis=1)
+    if not (absent | visible).all() or not visible[0]:
+        raise ValueError("expected a visible first rectangle and valid VOT-LT rows")
+    info = analyze(video, db, mode, truth[0].astype(int).tolist())
+    if not info["complete"] or info["last_frame"] + 1 != len(truth):
+        raise ValueError("video and annotation frame counts must agree")
+    result = {
+        "scored": len(truth) - 1,
+        "visible": int(visible[1:].sum()),
+        "absent": int(absent.sum()),
+        "observed_visible": 0,
+        "false_positives": 0,
+        "box_hits": 0,
+        "reappearances": 0,
+        "hits_on_first_reappearing_frame": 0,
+        "source_sha256": file_hash(video),
+        "annotation_sha256": file_hash(labels),
+    }
+    with closing(sqlite3.connect(db)) as con:
+        records = con.execute("SELECT n,record FROM frames WHERE n>0 ORDER BY n")
+        for n, (ref, (number, record)) in enumerate(zip(truth[1:], records, strict=True), 1):
+            if number != n:
+                raise ValueError("session frame numbers must match annotation rows")
+            box = next((o["box"] for o in json.loads(record)["objects"] if o["id"] == "T00001"), None)
+            if absent[n]:
+                result["false_positives"] += box is not None
+                continue
+            hit = int(box is not None and iou(box, ref) >= 0.5)
+            result["observed_visible"] += box is not None
+            result["box_hits"] += hit
+            if absent[n - 1]:
+                result["reappearances"] += 1
+                result["hits_on_first_reappearing_frame"] += hit
+    return result
+
+
 def tracking_masks(video, labels, db, mode="target"):
     with video_reader(video) as cap:
         ok, first = cap.read()
@@ -286,7 +328,7 @@ def soak(video, db, roi, realtime=False):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("case", choices=("shapes", "tracking", "tracking-masks", "soak"))
+    p.add_argument("case", choices=("shapes", "tracking", "tracking-masks", "tracking-longterm", "soak"))
     p.add_argument("--video", type=Path)
     p.add_argument("--truth", type=Path)
     p.add_argument("--mode", choices=REGION_MODES, default="target")
@@ -305,6 +347,8 @@ if __name__ == "__main__":
         result = tracking(a.video, a.truth, a.db, a.start, a.mode)
     elif a.case == "tracking-masks":
         result = tracking_masks(a.video, a.truth, a.db, a.mode)
+    elif a.case == "tracking-longterm":
+        result = tracking_longterm(a.video, a.truth, a.db, a.mode)
     else:
         result = soak(a.video, a.db, [43, 26, 17, 17], a.realtime)
     a.out.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")

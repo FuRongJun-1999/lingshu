@@ -1,14 +1,18 @@
 """Train a spatially aligned, multiresolution hex-lattice observer."""
 
 import argparse
+import sys
 import time
 from pathlib import Path
 
 import numpy as np
 import torch
 import torch.nn.functional as F
-import train_hex as first_stage
 from torch import nn
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from tools.world_video.training import train_hex as first_stage
 
 
 class Encoder(first_stage.Encoder):

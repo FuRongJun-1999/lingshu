@@ -2,6 +2,7 @@
 
 import base64
 from concurrent.futures import ThreadPoolExecutor
+from importlib.util import find_spec
 from pathlib import Path
 from typing import NamedTuple
 
@@ -13,7 +14,8 @@ from .geometry import center, clip_box, iou
 
 ASSETS = Path(__file__).parent / "assets"
 LEGACY_MODEL_VERSION = "hex-region-1-c17d0d94-e4d15ad1-0ce9486e"
-MODEL_VERSION = "hex-region-2-c17d0d94-e4d15ad1-0ce9486e"
+V2_MODEL_VERSION = "hex-region-2-c17d0d94-e4d15ad1-0ce9486e"
+MODEL_VERSION = "hex-region-3-c17d0d94-e4d15ad1-0ce9486e"
 APPEARANCE_PERIOD = 4
 # The executor starts threads on demand. Share its budget across simultaneous sessions.
 _WORKERS = ThreadPoolExecutor(max_workers=3, thread_name_prefix="native-observer")
@@ -59,14 +61,15 @@ def _cells(patch):
     angle *= 6 / np.pi
     lower = np.floor(angle)
     bins, fraction = lower.astype(np.uint8) % 6, angle - lower
+    lower_votes, upper_votes = magnitude * (1 - fraction), magnitude * fraction
+    masks = [cv2.compare(bins, i, cv2.CMP_EQ) for i in range(6)]
     hist = []
     for direction in range(6):
-        votes = (bins == direction) * (1 - fraction) + (
-            bins == (direction - 1) % 6
-        ) * fraction
-        hist.append(
-            cv2.resize(magnitude * votes, (GRID, GRID), interpolation=cv2.INTER_AREA)
+        votes = cv2.add(
+            cv2.copyTo(lower_votes, masks[direction]),
+            cv2.copyTo(upper_votes, masks[direction - 1]),
         )
+        hist.append(cv2.resize(votes, (GRID, GRID), interpolation=cv2.INTER_AREA))
     hist = np.stack(hist, axis=2)
     energy = cv2.blur(np.square(hist).sum(axis=2), (3, 3))
     hist /= np.sqrt(energy[:, :, None] + 0.00015)
@@ -138,6 +141,30 @@ def _appearance(crop):
     return cv2.resize(crop[39:89, 39:89], (32, 32), interpolation=cv2.INTER_AREA)
 
 
+def _region_vote(rank, gx, gy, log_size, pool):
+    """Decode the neighboring cells trained to predict the same region center."""
+    import cv2
+
+    response = rank
+    if pool:
+        response = 0.65 * rank + 0.35 * cv2.GaussianBlur(rank, (3, 3), 0.9)
+    row, col = np.unravel_index(response.argmax(), response.shape)
+    if not pool:
+        return row, col, np.array([gx[row, col], gy[row, col]]), log_size[:, row, col]
+    rows = slice(max(0, row - 1), row + 2)
+    cols = slice(max(0, col - 1), col + 2)
+    x, y = gx[rows, cols], gy[rows, cols]
+    distance = (x - gx[row, col]) ** 2 + (y - gy[row, col]) ** 2
+    weights = rank[rows, cols]
+    maximum = weights.max()
+    if maximum <= 0:
+        return row, col, np.array([gx[row, col], gy[row, col]]), log_size[:, row, col]
+    weights = (weights / maximum) ** 5 * np.exp(-distance / 90)
+    weights /= weights.sum()
+    point = np.array([(x * weights).sum(), (y * weights).sum()])
+    return row, col, point, (weights * log_size[:, rows, cols]).sum(axis=(1, 2))
+
+
 def _detail(patch):
     import cv2
 
@@ -173,19 +200,44 @@ class _Candidate(NamedTuple):
     training_crop: np.ndarray | None
 
 
-class _Observer:
-    def __init__(self, roi, name, state=None):
-        import cv2
+def _load_network(path, backend):
+    if backend == "onnxruntime":
+        import onnxruntime as ort
 
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 1
+        options.inter_op_num_threads = 1
+        session = ort.InferenceSession(
+            str(path), options, providers=["CPUExecutionProvider"]
+        )
+
+        def forward(inputs):
+            return session.run(None, inputs)[0]
+
+        return forward
+
+    import cv2
+
+    network = cv2.dnn.readNetFromONNX(np.fromfile(path, np.uint8))
+
+    def forward(inputs):
+        for name, tensor in inputs.items():
+            network.setInput(tensor, name)
+        return network.forward()
+
+    return forward
+
+
+class _Observer:
+    def __init__(self, roi, name, state=None, *, pool_votes, backend):
         self.roi = roi
         self.name = name
+        self.pool_votes = pool_votes
         self.xy = None
         self.misses = 0
         self.velocity = np.zeros(2)
         self.template_net, self.search_net = [
-            cv2.dnn.readNetFromONNX(
-                np.fromfile(ASSETS / f"{name}-{role}.onnx", np.uint8)
-            )
+            _load_network(ASSETS / f"{name}-{role}.onnx", backend)
             for role in ("template", "search")
         ]
         if state is None:
@@ -193,8 +245,8 @@ class _Observer:
         for field in ("xy", "size", "velocity", "size_bias", "center_bias"):
             # Restore the precision of the live calibration arrays. A float64 log of
             # a float32 bias changes rankings after a long occlusion or a close tie.
-            single = field == "center_bias" or (
-                field == "size_bias" and name != "native-shape"
+            single = field in ("center_bias", "size_bias") and (
+                name != "native-shape" or (field == "center_bias" and not pool_votes)
             )
             value = np.asarray(state[field], dtype=np.float32 if single else np.float64)
             if value.shape != (2,) or not np.isfinite(value).all():
@@ -252,10 +304,8 @@ class _Observer:
         import cv2
 
         pixels = _crop(frame, self.xy, self._units(self.size) / TARGET_PIXELS, 64)
-        self.template_net.setInput(
-            cv2.dnn.blobFromImage(pixels, 1 / 127.5, mean=(127.5,) * 3), "template"
-        )
-        return self.template_net.forward().reshape(1, 16, 32).copy()
+        blob = cv2.dnn.blobFromImage(pixels, 1 / 127.5, mean=(127.5,) * 3)
+        return self.template_net({"template": blob}).reshape(1, 16, 32).copy()
 
     def _response(self, frame, origin, extent):
         import cv2
@@ -263,11 +313,8 @@ class _Observer:
         pixels = _crop(frame, origin, self._units(extent) / TARGET_PIXELS, 128)
         keys = 0.38 * self.first + 0.62 * self.recent
         keys /= np.maximum(np.linalg.norm(keys, axis=2, keepdims=True), 1e-5)
-        self.search_net.setInput(
-            cv2.dnn.blobFromImage(pixels, 1 / 127.5, mean=(127.5,) * 3), "search"
-        )
-        self.search_net.setInput(keys, "keys")
-        return self.search_net.forward()[0]
+        blob = cv2.dnn.blobFromImage(pixels, 1 / 127.5, mean=(127.5,) * 3)
+        return self.search_net({"search": blob, "keys": keys})[0]
 
     def _initialize(self, frame, scene):
         h, w = frame.shape[:2]
@@ -296,11 +343,10 @@ class _Observer:
         rank = (
             confidence * np.exp(-0.22 * abs(log_size).sum(0)) * (0.78 + 0.22 * POSITION)
         )
-        r, c = np.unravel_index(rank.argmax(), rank.shape)
-        self.size_bias = np.clip(np.exp(log_size[:, r, c]), 0.58, 1.62)
-        self.center_bias = np.clip(
-            (8 * raw[1:3, r, c] + [AXIS[c], AXIS[r]]) / TARGET_PIXELS, -0.24, 0.24
-        )
+        gx, gy = AXIS[None, :] + 8 * raw[1], AXIS[:, None] + 8 * raw[2]
+        r, c, point, measure = _region_vote(rank, gx, gy, log_size, self.pool_votes)
+        self.size_bias = np.clip(np.exp(measure), 0.58, 1.62)
+        self.center_bias = np.clip(point / TARGET_PIXELS, -0.24, 0.24)
         self.ref_score = float(confidence[r, c])
         return box
 
@@ -333,11 +379,9 @@ class _Observer:
             * penalty
             * (0.72 + 0.28 * POSITION)
         )
-        r, c = np.unravel_index(rank.argmax(), rank.shape)
+        r, c, point, measure = _region_vote(rank, gx, gy, log_size, self.pool_votes)
         score = float(confidence[r, c])
-        offset = (
-            np.array([gx[r, c], gy[r, c]]) / TARGET_PIXELS - 0.7 * self.center_bias
-        ) * (units / extent)
+        offset = (point / TARGET_PIXELS - 0.7 * self.center_bias) * (units / extent)
         ir, ic = np.unravel_index(response.argmax(), response.shape)
         peak = float(response[ir, ic])
         contrast = (peak - float(response.mean())) / max(float(response.std()), 1e-6)
@@ -350,7 +394,7 @@ class _Observer:
         return (
             score,
             origin + offset * extent,
-            units * np.exp(np.clip(log_size[:, r, c], -1.8, 1.8)),
+            units * np.exp(np.clip(measure, -1.8, 1.8)),
             peak,
             contrast,
         )
@@ -488,6 +532,7 @@ class NativeTracker:
         if state is not None:
             if not isinstance(state, dict) or state.get("model") not in (
                 LEGACY_MODEL_VERSION,
+                V2_MODEL_VERSION,
                 MODEL_VERSION,
             ):
                 raise ValueError("原生跟踪检查点的模型版本不符")
@@ -505,14 +550,34 @@ class NativeTracker:
                 )
             ):
                 raise ValueError("原生跟踪检查点状态无效")
-        self.legacy = bool(state and state["model"] == LEGACY_MODEL_VERSION)
+        self.model = state["model"] if state is not None else MODEL_VERSION
+        self.legacy = self.model == LEGACY_MODEL_VERSION
+        self.backend = "opencv"
+        if self.model == MODEL_VERSION:
+            if state is None:
+                if find_spec("onnxruntime") is not None:
+                    self.backend = "onnxruntime"
+            else:
+                self.backend = state.get("backend")
+                if self.backend not in ("opencv", "onnxruntime"):
+                    raise ValueError("原生跟踪检查点的推理引擎无效")
+                if self.backend == "onnxruntime" and find_spec("onnxruntime") is None:
+                    raise ValueError(
+                        "此会话需要 ONNX Runtime CPU，请安装 lingshu[video]"
+                    )
         self.frames = state.get("frames") if state and not self.legacy else 0
         if type(self.frames) is not int or self.frames < (
             1 if state and not self.legacy else 0
         ):
             raise ValueError("原生跟踪检查点帧序号无效")
         self.observers = [
-            _Observer(roi, name, state["observers"][name] if state else None)
+            _Observer(
+                roi,
+                name,
+                state["observers"][name] if state else None,
+                pool_votes=self.model == MODEL_VERSION,
+                backend=self.backend,
+            )
             for name in names
         ]
         self.misses = state["misses"] if state else 0
@@ -529,7 +594,8 @@ class NativeTracker:
         if self.observers[0].xy is None:
             return None
         return {
-            "model": LEGACY_MODEL_VERSION if self.legacy else MODEL_VERSION,
+            "model": self.model,
+            **({"backend": self.backend} if self.model == MODEL_VERSION else {}),
             **({} if self.legacy else {"frames": self.frames}),
             "misses": self.misses,
             "observers": {o.name: o.state() for o in self.observers},

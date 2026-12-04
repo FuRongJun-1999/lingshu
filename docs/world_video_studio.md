@@ -46,7 +46,7 @@ python -m lingshu.world_video approach --target right --target-motion patrol --s
 
 ## 命令行
 
-从源码安装 `pip install -e ".[video]"` 后，在模式列表选“原生框选”，于首帧拖框后点击“开始分析”。这个实验模式在本机 CPU 上运行随包提供的自训权重。每段视频只给一次目标框，后续位置由画面估计，缺少可靠观测的帧在复盘中显示为空缺。命令行可用 `--mode native` 分析，`--limit` 和 `resume` 支持保存进度及继续分析。[训练与模型来源](../tools/world_video/training/README.md)
+从源码安装 `pip install -e ".[video]"` 后，在模式列表选“原生框选”，于首帧拖框后点击“开始分析”。这个实验模式在本机 CPU 上运行随包提供的六张自训模型图。每段视频只给一次目标框，后续位置由画面估计。目标长时间消失或重新入画时仍可能跟错。命令行可用 `--mode native` 分析，`--limit` 和 `resume` 支持保存进度及继续分析。v3 在新会话中优先使用 ONNX Runtime CPU，恢复时沿用创建会话的推理引擎。v1 和 v2 会话保留各自原来的定位规则。[训练与模型来源](../tools/world_video/training/README.md) · [实拍跟踪与消失测试](testing/world-video-native/README.md)
 
 ```sh
 python -m lingshu.world_video analyze input.mp4 native.sqlite --mode native --roi 100 80 60 50

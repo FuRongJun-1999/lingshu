@@ -3,6 +3,7 @@
 import argparse
 import io
 import json
+import sys
 import zipfile
 from collections import defaultdict
 from pathlib import Path
@@ -10,7 +11,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 from PIL import Image
-from prepare_video_pairs import thumbnail
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from tools.world_video.training.prepare_video_pairs import thumbnail
 
 
 def main():

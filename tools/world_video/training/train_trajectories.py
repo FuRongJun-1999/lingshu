@@ -1,14 +1,18 @@
 """Train from masked, paired video frames and preserve the target's aspect ratio."""
 
 import argparse
+import sys
 import time
 from pathlib import Path
 
 import numpy as np
 import torch
 import torch.nn.functional as F
-import train_hex
-from train_spatial import Observer, export
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from tools.world_video.training import train_hex
+from tools.world_video.training.train_spatial import Observer, export
 
 
 class Trajectories:

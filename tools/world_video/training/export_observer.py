@@ -1,11 +1,15 @@
 import argparse
+import sys
 from pathlib import Path
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
-from train_hex import Observer
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from tools.world_video.training.train_hex import Observer
 
 
 class Template(nn.Module):
