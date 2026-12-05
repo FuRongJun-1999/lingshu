@@ -353,6 +353,8 @@ def selfsup_finetune(img_arr: np.ndarray, kernel_name: str = "center_surround",
     `epochs <= 0` 表示「不训练」：`loss_curve` 为空，`final_loss` 回落为
     `init_loss`（没有训练就不存在「训练后」的读数），核保持为输入核。
     """
+    if img_arr.ndim != 2 and (img_arr.ndim != 3 or img_arr.shape[-1] < 3):
+        raise ValueError("selfsup_finetune：img_arr 须为二维灰度图或至少三通道的彩色图")
     # F23-10（#942 清单）：NaN/Inf 入参 fail-closed——块级 NaN 会让有限差分
     # 梯度全 NaN、核整体 NaN 化后**静默返回**（无任何告警），训练面产出不可用
     # 核。与 #788 stcnn NaN 输入闸同款口径：与其静默出伪读数不如拒收。
@@ -547,7 +549,10 @@ def load_consolidated(path: str) -> Dict[str, np.ndarray]:
       ③ 每个核是一维 7 参数（与 `DEFAULT_KERNELS` / `hex_conv` 契约一致）。
     """
     with open(path, encoding="utf-8") as f:
-        payload = json.load(f)
+        try:
+            payload = json.load(f)
+        except RecursionError as exc:
+            raise ValueError(f"固化核档 {path} 的 JSON 嵌套过深") from exc
     # #349（main 侧口径，保留）＋ #895 正交合成：结构标记/kernels 形状/逐核 7 参数
     # 三闸保留（消息含路径与实际 shape，便于定位坏档）；坏核改经 `_consolidated_kernel`
     # 做有限性核对（两侧判据并集：形状 + 有限性，fail-closed 对称于 save 侧）。

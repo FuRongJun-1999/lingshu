@@ -43,6 +43,19 @@ def test_asset_and_normal_checkpoint_still_roundtrip(tmp_path):
         np.testing.assert_allclose(restored[name], kernels[name], atol=5.1e-7, rtol=0)
 
 
+def test_load_reports_decoder_recursion_as_checkpoint_error(tmp_path, monkeypatch):
+    path = tmp_path / "checkpoint.json"
+    H.save_consolidated({"good": np.ones(7)}, {}, str(path))
+
+    def fail_decode(_file):
+        raise RecursionError
+
+    monkeypatch.setattr(H.json, "load", fail_decode)
+    with pytest.raises(ValueError, match="checkpoint.json.*JSON 嵌套过深") as error:
+        H.load_consolidated(str(path))
+    assert isinstance(error.value.__cause__, RecursionError)
+
+
 @pytest.mark.parametrize("values", [[0.1] * 6, [0.1] * 8, [[0.1] * 7]], ids=["six", "eight", "matrix"])
 def test_load_rejects_wrong_weight_shape(tmp_path, values):
     path = tmp_path / "bad.json"

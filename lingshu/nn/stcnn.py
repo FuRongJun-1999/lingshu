@@ -15,28 +15,25 @@ import numpy as np
 # ============ 一、时空体素化（连续帧 → 3D 体素） ============
 def frames_to_voxel(frames, width=None, height=None):
     """连续帧（灰度/彩色）→ 时空体素 (T,H,W)。
-    帧序列 = 时空体在时间轴的切片（2D 是 3D 透视下的情况——灵枢原则）"""
-    arr = np.asarray(frames, dtype=np.float32)
+    帧序列 = 时空体在时间轴的切片（2D 是 3D 透视下的情况——灵枢原则）。
+    uint8 按 0..255 缩放，浮点输入根据像素范围选择量纲。"""
+    source = np.asarray(frames)
+    arr = source.astype(np.float32, copy=False)
     if arr.ndim == 4:  # (T,H,W,C) → 灰度
         arr = arr.mean(axis=-1)
     if width is not None or height is not None:
         h, w = arr.shape[1], arr.shape[2]
         arr = arr[:, : (height or h), : (width or w)]
-    # 归一化 0~1。#352：旧实现按**整段** min/max 归一 ⇒ 任意小噪声被拉到满量程
-    # （静止画面 + σ=1e-6 噪声的 motion_magnitude=236.9 > 真实滚动小球 90.0——
-    # 运动检测与真实运动幅度无关）。现锚定**绝对量纲**：输入在 [0,1] 或 [0,255]
-    # （帧来自 uint8 图像/本仓合成器，量纲有定义）时按已知量纲缩放（已 0..1 则
-    # 原样、0..255 则 /255）——微小噪声保持微小；仅当输入明显超出两个已知域
-    # （自造浮点域、无先验量纲）才退回整段 min-max（该分支仍带 #352 界，如实注明）。
     amin, amax = float(arr.min()), float(arr.max())
-    # F23-18（#942 清单）如实标注（审计面，判据不变）：三分支判定是**零容差
-    # 精确比较**——本应落在 [0,1] 但带 -1e-9 浮点误差的输入会翻转进 min-max
-    # 分支（被重归一）。这不是「明显超出」的模糊判据；输入域由上游（uint8
-    # 图像/本仓合成器）保证时无影响。是否加容差属行为面裁定，不在本标注内。
+    # F23-19/26（#942）：uint8 的量纲由 dtype 决定，峰值为 1 的暗帧也按 255 缩放。
+    if source.dtype == np.uint8:
+        return arr / 255.0
+    # F23-18（#942 清单）：其余输入按范围零容差比较；若落在两个已知域外，
+    # 仅在范围非零时退回 min-max。固定量纲能保留微小噪声的实际幅度（#352）。
     if 0.0 <= amin and amax <= 1.0:
         pass                                   # 已是 0..1 量纲
     elif 0.0 <= amin and 0.0 < amax <= 255.0:
-        arr = arr / 255.0                      # uint8 图像量纲
+        arr = arr / 255.0                      # 0..255 量纲
     elif amax > amin:
         arr = (arr - amin) / (amax - amin)     # 自造浮点域：退回 min-max（带 #352 界）
     return arr
@@ -145,7 +142,7 @@ def frame_diff(frames, threshold=0.08):
     """
     arr = np.asarray(frames, dtype=np.float32)
     if arr.ndim == 4:                        # #256：(T,H,W,C) → 灰度
-        arr = arr.mean(axis=-1)              #   与 frames_to_voxel:20-21 同口径
+        arr = arr.mean(axis=-1)              #   与 frames_to_voxel 的灰度转换同口径
     diffs = np.abs(np.diff(arr, axis=0))
     return (diffs > threshold).astype(np.float32)
 
@@ -159,7 +156,7 @@ def frame_rise(frames, threshold=0.08):
     """
     arr = np.asarray(frames, dtype=np.float32)
     if arr.ndim == 4:                        # #256：(T,H,W,C) → 灰度
-        arr = arr.mean(axis=-1)              #   与 frames_to_voxel:20-21 同口径
+        arr = arr.mean(axis=-1)              #   与 frames_to_voxel 的灰度转换同口径
     rise = np.clip(np.diff(arr, axis=0), 0.0, None)
     rise[rise <= threshold] = 0.0
     return rise
@@ -463,7 +460,8 @@ def _m7_validate_frames(frames, name, *, min_frames=2):
         raise ValueError("%s 拒绝 bool 帧数组（须数值像素）" % (name,))
     if not np.issubdtype(arr.dtype, np.number):
         raise ValueError("%s 须为数值像素数组，收到 dtype=%r" % (name, arr.dtype))
-    arr = arr.astype(np.float32, copy=False)
+    if arr.dtype != np.uint8:
+        arr = arr.astype(np.float32, copy=False)
     _require_finite(arr, name)
     if arr.ndim not in (3, 4):
         raise ValueError("%s 维度须为 3 (T,H,W) 或 4 (T,H,W,C)，收到 shape=%s" % (name, tuple(arr.shape)))

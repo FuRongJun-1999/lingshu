@@ -13,6 +13,12 @@ import pytest
 from lingshu.nn.hex_cnn import selfsup_finetune
 
 
+@pytest.mark.parametrize("shape", [(48,), (48, 48, 2)])
+def test_f23_09_bad_image_shape_has_domain_error(shape):
+    with pytest.raises(ValueError, match="selfsup_finetune.*二维灰度图"):
+        selfsup_finetune(np.zeros(shape, dtype=np.uint8), epochs=0)
+
+
 def test_f23_10_nan_block_fails_closed():
     img = np.full((48, 48, 3), 128.0, dtype=np.float32)
     img[10:20, 10:20] = np.nan
