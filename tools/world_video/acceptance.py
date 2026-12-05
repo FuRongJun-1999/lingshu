@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from lingshu.nn.hex_hier import make_scene_dataset, perceive_scene_hex
 from lingshu.world_video.geometry import center, iou
-from lingshu.world_video.session import REGION_MODES, analyze, file_hash, video_reader
+from lingshu.world_video.session import analyze, file_hash, video_reader
 
 
 def shapes():
@@ -89,6 +89,8 @@ def _polygon_iou(box, polygon):
 
 
 def tracking(video, labels, db, start, mode="target"):
+    from lingshu.world_video.session import REGION_MODES
+
     truth, polygons = _annotations(labels)
     # Ground truth is provided to the tracker once at initialization.
     out = analyze(
@@ -337,6 +339,8 @@ def soak(video, db, roi, realtime=False):
 
 
 if __name__ == "__main__":
+    from lingshu.world_video.session import REGION_MODES
+
     p = argparse.ArgumentParser()
     p.add_argument("case", choices=("shapes", "tracking", "tracking-masks", "tracking-longterm", "soak"))
     p.add_argument("--video", type=Path)

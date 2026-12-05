@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import runpy
 import sqlite3
 import sys
 from contextlib import closing
@@ -28,7 +29,7 @@ def main():
     )
     parser.add_argument(
         "--mode",
-        choices=("native", "native-longterm", "vittrack", "nanotrack-v3"),
+        choices=("native", "native-longterm", "native-verified", "vittrack", "nanotrack-v3"),
         default="native-longterm",
     )
     parser.add_argument("--sequences", nargs="+", default=["bag", "frisbee", "shaking"])
@@ -42,15 +43,16 @@ def main():
     ):
         parser.error("each sequence must be a unique file stem")
     implementation = args.implementation.resolve()
-    tools = implementation / "tools" / "world_video"
-    if not (tools / "acceptance.py").is_file():
-        tools = Path(__file__).resolve().parent
-    sys.path[:0] = [str(implementation), str(tools)]
+    sys.path.insert(0, str(implementation))
     import cv2
 
     from lingshu.world_video.geometry import iou
     from lingshu.world_video import session
-    from acceptance import _annotations, _polygon_iou
+
+    # Use the same scoring code even when timing a separately installed tracker.
+    scoring = runpy.run_path(str(Path(__file__).with_name("acceptance.py")))
+    read_annotations = scoring["_annotations"]
+    polygon_iou = scoring["_polygon_iou"]
 
     if Path(session.__file__).resolve().parents[2] != implementation:
         parser.error("imported lingshu from a different implementation")
@@ -70,7 +72,7 @@ def main():
     for name in args.sequences:
         video = args.data / "video" / (name + ".avi")
         labels = args.data / "acceptance-reports" / (name + ".txt")
-        truth, polygons = _annotations(labels)
+        truth, polygons = read_annotations(labels)
         db = args.output / (name + ".sqlite")
         roi = truth[0].astype(int).tolist()
 
@@ -108,7 +110,7 @@ def main():
                     box = objects[0]["box"]
                     box_hits += int(iou(box, truth[index]) >= 0.5)
                     if polygons is not None:
-                        polygon_hits += int(_polygon_iou(box, polygons[index]) >= 0.5)
+                        polygon_hits += int(polygon_iou(box, polygons[index]) >= 0.5)
             if count != decoded:
                 raise ValueError(
                     f"{name}: frame record count differs from decoded count"

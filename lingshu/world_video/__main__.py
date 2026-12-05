@@ -15,8 +15,8 @@ def main(argv=None):
     run.add_argument("source", type=Path)
     run.add_argument("session", type=Path)
     run.add_argument(
-        "--mode", choices=("objects", "target", "native", "native-longterm", "shapes"), default="objects",
-        help="native 使用自研首帧框选跟踪；native-longterm 在画面变化后尝试重新定位",
+        "--mode", choices=("objects", "target", "native", "native-longterm", "native-verified", "shapes"), default="objects",
+        help="native 为自研框选，native-longterm 支持切镜重定位，native-verified 还核验目标与背景的外观",
     )
     run.add_argument("--roi", nargs=4, type=int, metavar=("X", "Y", "WIDTH", "HEIGHT"))
     run.add_argument("--limit", type=int, help="处理指定帧数后暂停")

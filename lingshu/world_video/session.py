@@ -16,7 +16,8 @@ from .engine import VideoWorld
 from .geometry import center
 
 SCHEMA = 1
-REGION_MODES = ("target", "native", "native-longterm")
+NATIVE_MODES = ("native", "native-longterm", "native-verified")
+REGION_MODES = ("target", *NATIVE_MODES)
 
 
 def __getattr__(name):
@@ -317,7 +318,7 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
         "roi": list(roi) if roi is not None else None,
     }
     cv2.setNumThreads(1)
-    native = mode in ("native", "native-longterm")
+    native = mode in NATIVE_MODES
     with (
         video_reader(source) as cap,
         closing(connect(db)) as con,
@@ -362,7 +363,10 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
         if native:
             from .native_tracker import NativeTracker, scene_features
 
-            target = NativeTracker(roi, data.get("region"), longterm=mode == "native-longterm")
+            target = NativeTracker(
+                roi, data.get("region"),
+                longterm=mode == "native-longterm", verify_identity=mode == "native-verified",
+            )
 
             def read_native():
                 ok, frame = cap.read()

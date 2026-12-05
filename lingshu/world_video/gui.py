@@ -18,7 +18,8 @@ except ModuleNotFoundError as exc:
 from .perception import ASSETS
 from .session import REGION_MODES, analyze, export, get_frames, review_tracks, session_info, simulate, summary, video_reader
 
-MODES = {"常见物体": "objects", "框选跟踪": "target", "原生框选": "native", "长时框选": "native-longterm", "几何图形": "shapes"}
+MODES = {"常见物体": "objects", "框选跟踪": "target", "几何图形": "shapes",
+         "原生框选": "native", "长时框选": "native-longterm", "遮挡核验": "native-verified"}
 POLICIES = {"hold": "保持位置", "velocity": "速度外推", "recent": "近期位移", "world": "世界图"}
 INK = "#212722"
 PAPER = "#f4f5ef"
@@ -154,7 +155,10 @@ class Studio:
         segment = tk.Frame(side, bg=PAPER)
         segment.pack(fill="x", pady=(3, 8))
         self.selectors = []
-        for name, title in zip(MODES, ("物体", "ViT框选", "原生框选", "长时框选", "几何"), strict=True):
+        for column in range(3):
+            segment.columnconfigure(column, weight=1, uniform="tracking-mode")
+        titles = ("物体", "ViT框选", "几何", "原生框选", "长时框选", "遮挡核验")
+        for index, (name, title) in enumerate(zip(MODES, titles, strict=True)):
             control = tk.Radiobutton(
                 segment,
                 text=title,
@@ -168,7 +172,7 @@ class Studio:
                 selectcolor="#b7dece",
                 command=self.mode_changed,
             )
-            control.pack(side="left", fill="x", expand=True, padx=1)
+            control.grid(row=index // 3, column=index % 3, sticky="ew", padx=1, pady=1)
             self.selectors.append(control)
         self.roi_button = self.button(side, "重新框选", self.pick_roi)
         self.roi_button.pack(fill="x", pady=(0, 8))

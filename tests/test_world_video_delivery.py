@@ -55,7 +55,7 @@ def test_acceptance_scores_one_annotation_per_frame(tmp_path, video_backend, pol
     assert scored["observed_mean_center_error_px"] == 0
 
 
-@pytest.mark.parametrize("mode,roi", [("target", [43, 25, 17, 17]), ("native", [43, 25, 17, 17]), ("native-longterm", [43, 25, 17, 17]), ("shapes", None), ("objects", None)])
+@pytest.mark.parametrize("mode,roi", [("target", [43, 25, 17, 17]), ("native", [43, 25, 17, 17]), ("native-longterm", [43, 25, 17, 17]), ("native-verified", [43, 25, 17, 17]), ("shapes", None), ("objects", None)])
 def test_paused_and_uninterrupted_are_identical(tmp_path, mode, roi, video_backend):
     path = ASSETS / "real-demo.avi" if mode == "objects" else make_demo(tmp_path / "示例.avi", 72, 8, True)
     whole = tmp_path / "whole.sqlite"
@@ -63,6 +63,17 @@ def test_paused_and_uninterrupted_are_identical(tmp_path, mode, roi, video_backe
     a = session.analyze(path, whole, mode, roi)
     b = session.analyze(path, resumed, mode, roi, limit=53)
     assert b["last_frame"] == 52 and not b["complete"]
+    if mode in session.NATIVE_MODES:
+        from lingshu.world_video import native_tracker
+
+        versions = {
+            "native": native_tracker.MODEL_VERSION,
+            "native-longterm": native_tracker.LONGTERM_MODEL_VERSION,
+            "native-verified": native_tracker.VERIFIED_MODEL_VERSION,
+        }
+        with closing(sqlite3.connect(resumed)) as connection:
+            checkpoint = connection.execute("SELECT checkpoint FROM session").fetchone()[0]
+        assert b["mode"] == mode and json.loads(checkpoint)["region"]["model"] == versions[mode]
     assert session.analyze(path, resumed, mode, roi)["complete"]
     assert rows(whole) == rows(resumed)
     assert a["last_frame"] == (107 if mode == "objects" else 71)
@@ -201,6 +212,38 @@ def test_native_recovers_relocated_target_after_an_empty_shot(video_backend):
         assert resumed.observe(frame) == result
     assert result and iou(result[0]["box"], [142, 85, 24, 32]) >= 0.7
     assert resumed.state() == tracker.state()
+
+
+def test_longterm_color_evidence_hides_background_and_refines_a_visible_box(video_backend):
+    from lingshu.world_video.geometry import center, iou
+    from lingshu.world_video.native_tracker import CONTEXT, LONGTERM_MODEL_VERSION, NativeTracker, _appearance, _crop
+
+    rng = np.random.default_rng(71)
+    background = rng.integers(20, 70, (96, 128, 3), dtype=np.uint8)
+    target = rng.integers(0, 45, (30, 32, 3), dtype=np.uint8) + [40, 70, 180]
+    roi = [36, 30, 32, 30]
+    first = background.copy()
+    first[30:60, 36:68] = target
+    tracker = NativeTracker(roi, verify_identity=True)
+    assert tracker.observe(first)[0]["box"] == roi
+    saved = tracker.state()
+    resumed = NativeTracker(roi, json.loads(json.dumps(saved)))
+    old = NativeTracker(roi, dict(saved, model=LONGTERM_MODEL_VERSION))
+
+    def report(model, frame):
+        crop = _crop(frame, center(roi), np.asarray(roi[2:]) * (CONTEXT / 128), 128)
+        return model._observation(frame, roi, 0.9, crop, _appearance(crop))
+
+    assert report(old, background)[0]["box"] == roi
+    assert report(tracker, background) == report(resumed, background) == []
+    moved = background.copy()
+    moved[30:60, 41:73] = target
+    observation = report(tracker, moved)
+    assert observation == report(resumed, moved)
+    truth = [41, 30, 32, 30]
+    assert iou(observation[0]["box"], truth) > iou(roi, truth)
+    assert observation[0]["template_id"] == "T00001"
+    assert tracker.state() == saved
 
 
 @pytest.mark.parametrize("legacy", [False, True])

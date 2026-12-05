@@ -142,6 +142,7 @@ STDLIB_ALLOWED = frozenset({
 THIRD_PARTY_ALLOWED = frozenset({
     "numpy",    # world/nn/gen extras
     "cv2",      # video extra (opencv-python-headless)
+    "onnxruntime",  # video extra, native tracker inference
     "PIL",      # nn/gen extras（Pillow）
     "scipy",    # activation 可选稀疏
     "torch",    # gen 可选
