@@ -1,0 +1,173 @@
+{
+  "baseline_commit": "1dd0d3dcb4f815e5ecd923f05c2f1dcb4a3017d1",
+  "mode": "native-verified",
+  "model": "v5",
+  "runtime": {
+    "python": "3.12.10",
+    "opencv": "4.14.0",
+    "numpy": "2.5.5",
+    "onnxruntime": "1.32.0",
+    "provider": "CPUExecutionProvider"
+  },
+  "protocol": "Same Windows host. Independent processes resume identical copies of each candidate-written snapshot with 48 frames left. Round zero warms both versions. First result includes source hash, read and validation, model load, epoch replay, and inference. Total includes the final database commit. SHA-256 verified after every run against the original uninterrupted v5 session.",
+  "sequences": {
+    "volkswagen": {
+      "source_sha256": "92050c9e10d15ac70a1603c76c1a404afb0300a80fa1c5e5f5befe136ce84e20",
+      "paused_after": 8528,
+      "frames": 8576,
+      "records_sha256": "54e57aca9c9edca3831eb1fb3395b5882ce7fa136de2bb44cc62ca9bcd9fee91",
+      "checkpoint_sha256": "32cccc82595419ce7f01e71a980cbacf5a44aed38216f2fe85460bd55ee1cc38",
+      "rounds": [
+        {
+          "version": "base",
+          "first_seconds": 2.8868766000086907,
+          "total_seconds": 3.7629761999996845,
+          "round": 0
+        },
+        {
+          "version": "new",
+          "first_seconds": 0.3848456999985501,
+          "total_seconds": 1.0867089999956079,
+          "round": 0
+        },
+        {
+          "version": "new",
+          "first_seconds": 0.376754400000209,
+          "total_seconds": 1.082306399999652,
+          "round": 1
+        },
+        {
+          "version": "base",
+          "first_seconds": 2.8995712000178173,
+          "total_seconds": 3.7816424000193365,
+          "round": 1
+        },
+        {
+          "version": "base",
+          "first_seconds": 2.9410329000093043,
+          "total_seconds": 3.818905000021914,
+          "round": 2
+        },
+        {
+          "version": "new",
+          "first_seconds": 0.3865187000192236,
+          "total_seconds": 1.0691766000236385,
+          "round": 2
+        },
+        {
+          "version": "new",
+          "first_seconds": 0.36591980000957847,
+          "total_seconds": 1.080262200004654,
+          "round": 3
+        },
+        {
+          "version": "base",
+          "first_seconds": 3.0422527999908198,
+          "total_seconds": 3.956937199982349,
+          "round": 3
+        },
+        {
+          "version": "base",
+          "first_seconds": 2.917137799988268,
+          "total_seconds": 3.7879527999903075,
+          "round": 4
+        },
+        {
+          "version": "new",
+          "first_seconds": 0.4088659000117332,
+          "total_seconds": 1.1118470999936108,
+          "round": 4
+        }
+      ],
+      "medians": {
+        "base": {
+          "first_seconds": 2.929085349998786,
+          "total_seconds": 3.803428900006111
+        },
+        "new": {
+          "first_seconds": 0.3816365500097163,
+          "total_seconds": 1.081284300002153
+        }
+      }
+    },
+    "nissan": {
+      "source_sha256": "e2e912fcd7f5e36c5725e099525bb6d0fc88d784ee3a128636aaab3ef6a795b3",
+      "paused_after": 3752,
+      "frames": 3800,
+      "records_sha256": "6ba238442bffe193d55ff891c72b14fd88948ef74f1e85ff25b248d5dd9daf44",
+      "checkpoint_sha256": "f635d4a227aa98464f06af218ec320bfbd00e228f5baea747041d26711d8f667",
+      "rounds": [
+        {
+          "version": "base",
+          "first_seconds": 2.773000699991826,
+          "total_seconds": 6.020083999988856,
+          "round": 0
+        },
+        {
+          "version": "new",
+          "first_seconds": 0.5418732999823987,
+          "total_seconds": 3.1210050999943633,
+          "round": 0
+        },
+        {
+          "version": "new",
+          "first_seconds": 0.580158400000073,
+          "total_seconds": 3.004541900008917,
+          "round": 1
+        },
+        {
+          "version": "base",
+          "first_seconds": 2.6895101999980398,
+          "total_seconds": 5.720285299990792,
+          "round": 1
+        },
+        {
+          "version": "base",
+          "first_seconds": 2.768378400010988,
+          "total_seconds": 5.726033900020411,
+          "round": 2
+        },
+        {
+          "version": "new",
+          "first_seconds": 0.5077385000186041,
+          "total_seconds": 2.7856664000137243,
+          "round": 2
+        },
+        {
+          "version": "new",
+          "first_seconds": 0.5280740000016522,
+          "total_seconds": 2.874593200016534,
+          "round": 3
+        },
+        {
+          "version": "base",
+          "first_seconds": 2.789580400014529,
+          "total_seconds": 5.868215099995723,
+          "round": 3
+        },
+        {
+          "version": "base",
+          "first_seconds": 2.789419300010195,
+          "total_seconds": 5.410122000001138,
+          "round": 4
+        },
+        {
+          "version": "new",
+          "first_seconds": 0.553346300002886,
+          "total_seconds": 3.1164397000102326,
+          "round": 4
+        }
+      ],
+      "medians": {
+        "base": {
+          "first_seconds": 2.7788988500105916,
+          "total_seconds": 5.7231596000056015
+        },
+        "new": {
+          "first_seconds": 0.5407101500022691,
+          "total_seconds": 2.9395675500127254
+        }
+      }
+    }
+  }
+}

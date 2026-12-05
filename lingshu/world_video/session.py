@@ -8,7 +8,7 @@ import os
 import sqlite3
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
 from lingshu.world.forecast_evaluation import ForecastComparison
@@ -18,6 +18,7 @@ from .geometry import center
 SCHEMA = 1
 NATIVE_MODES = ("native", "native-longterm", "native-verified")
 REGION_MODES = ("target", *NATIVE_MODES)
+MIN_INDEXED_RESUME = 96
 
 
 def __getattr__(name):
@@ -272,6 +273,24 @@ def timestamp(cap, n, fps, previous):
     return 0.0 if previous is None else previous + 1 / fps
 
 
+def _seek_checkpoint(cap, number, pts, digest):
+    """Leave the decoder immediately after a verified intra-frame checkpoint."""
+    import cv2
+
+    try:
+        if not cap.set(cv2.CAP_PROP_POS_FRAMES, number):
+            return False
+        ok, frame = cap.read()
+        return (
+            ok
+            and cap.get(cv2.CAP_PROP_POS_FRAMES) == number + 1
+            and cap.get(cv2.CAP_PROP_POS_MSEC) / 1000 == pts
+            and hashlib.sha256(frame).hexdigest() == digest
+        )
+    except cv2.error:
+        return False
+
+
 @contextmanager
 def writer_lock(db):
     path = Path(db).resolve()
@@ -319,12 +338,13 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
     }
     cv2.setNumThreads(1)
     native = mode in NATIVE_MODES
-    with (
-        video_reader(source) as cap,
-        closing(connect(db)) as con,
-        ThreadPoolExecutor(max_workers=1, thread_name_prefix="world-video-decode")
-        if native else nullcontext() as decoder,
-    ):
+    with ExitStack() as resources:
+        readers = resources.enter_context(ExitStack())
+        cap = readers.enter_context(video_reader(source))
+        con = resources.enter_context(closing(connect(db)))
+        decoder = resources.enter_context(
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix="world-video-decode")
+        ) if native else None
         total = max(0, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
         fps = cap.get(cv2.CAP_PROP_FPS)
         if not math.isfinite(fps) or fps <= 0:
@@ -333,6 +353,11 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
         if not ok:
             raise ValueError("没有可解码的视频帧")
         h, w = first.shape[:2]
+        indexed_mjpeg = (
+            source.suffix.lower() == ".avi"
+            and cap.get(cv2.CAP_PROP_BACKEND) == cv2.CAP_FFMPEG
+            and cap.get(cv2.CAP_PROP_FOURCC) == cv2.VideoWriter_fourcc(*"MJPG")
+        )
         info = dict(
             settings,
             source=str(source),
@@ -380,9 +405,17 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
                 (epoch, last),
             ):
                 world.project(number, json.loads(rec)["objects"])
-            # Sequential decode is exact across variable frame rates and keyframe boundaries.
-            # No inference or database writes are repeated for the committed prefix.
-            for _ in range(last):
+            remaining = last  # The initial read already consumed frame zero.
+            digest = data.get("resume_frame_sha256")
+            if indexed_mjpeg and last >= MIN_INDEXED_RESUME and isinstance(digest, str):
+                if _seek_checkpoint(cap, last, data["time"], digest):
+                    remaining = 0
+                else:
+                    # A failed seek may still move the decoder. Replay from a fresh reader.
+                    readers.close()
+                    cap = readers.enter_context(video_reader(source))
+                    remaining = last + 1
+            for _ in range(remaining):
                 if stop and stop():
                     return session_info(db)
                 if not cap.grab():
@@ -393,13 +426,15 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
         count = 0
         upcoming = None
 
-        def flush():
+        def flush(resume_frame=None):
             nonlocal saved
             state = {
                 "world": world.state(),
                 "region": target.state() if target else None,
                 "time": previous,
             }
+            if resume_frame is not None:
+                state["resume_frame_sha256"] = hashlib.sha256(resume_frame).hexdigest()
             changed = con.execute(
                 "UPDATE session SET last_frame=?,checkpoint=? WHERE id=1 AND last_frame=?",
                 (n - 1, encode(state), saved),
@@ -423,7 +458,7 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
                 if not ok:
                     if total and n < total:
                         raise ValueError(f"视频在第 {n} 帧中断，预期 {total} 帧")
-                    if saved < n - 1:
+                    if saved < n - 1 or (count == 0 and "resume_frame_sha256" in data):
                         flush()
                     with con:
                         con.execute(
@@ -453,7 +488,9 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
                 flush()
             if progress:
                 progress(rec, frame, total)
-        if saved < n - 1:
+        if count and indexed_mjpeg and n - 1 >= MIN_INDEXED_RESUME:
+            flush(frame)
+        elif saved < n - 1:
             flush()
         return session_info(db)
 

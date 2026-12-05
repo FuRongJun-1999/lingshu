@@ -500,6 +500,80 @@ def test_resume_grabs_only_the_committed_prefix(tmp_path, video_backend, monkeyp
     assert calls == ["read"] + ["grab"] * 22 + ["read"]
 
 
+@pytest.mark.parametrize("seek", ["correct", "wrong_pixels", "wrong_pts", "refused", "old_checkpoint"])
+def test_indexed_resume_verifies_the_decoded_checkpoint(tmp_path, video_backend, monkeypatch, seek):
+    import cv2
+    from contextlib import contextmanager
+
+    source = make_demo(tmp_path / "indexed.avi", 107, 8, True)
+    partial, full = tmp_path / "partial.sqlite", tmp_path / "full.sqlite"
+    original = session.video_reader
+    with original(source) as cap:
+        if cap.get(cv2.CAP_PROP_BACKEND) != cv2.CAP_FFMPEG:
+            pytest.skip("indexed MJPEG requires the FFmpeg reader")
+    session.analyze(source, full, "shapes")
+    session.analyze(source, partial, "shapes", limit=102)
+    if seek == "old_checkpoint":
+        with closing(sqlite3.connect(partial)) as con, con:
+            state = json.loads(con.execute("SELECT checkpoint FROM session").fetchone()[0])
+            del state["resume_frame_sha256"]
+            con.execute("UPDATE session SET checkpoint=?", (session.encode(state),))
+
+    seeks, grabs = [], []
+
+    @contextmanager
+    def instrumented(path):
+        with original(path) as cap:
+            sought = False
+
+            def position(prop, value):
+                nonlocal sought
+                seeks.append(value)
+                sought = True
+                success = cap.set(prop, value)
+                return success and seek != "refused"
+
+            def read():
+                ok, image = cap.read()
+                if sought and seek == "wrong_pixels" and ok:
+                    image = np.zeros_like(image)
+                return ok, image
+
+            def get(prop):
+                value = cap.get(prop)
+                return value + 1 if sought and seek == "wrong_pts" and prop == cv2.CAP_PROP_POS_MSEC else value
+
+            def grab():
+                grabs.append(True)
+                return cap.grab()
+
+            yield SimpleNamespace(set=position, read=read, get=get, grab=grab)
+
+    monkeypatch.setattr(session, "video_reader", instrumented)
+    assert session.analyze(source, partial, "shapes")["complete"]
+    assert seeks == ([] if seek == "old_checkpoint" else [101])
+    assert len(grabs) == {"correct": 0, "old_checkpoint": 101}.get(seek, 102)
+    assert rows(partial) == rows(full)
+    with closing(sqlite3.connect(partial)) as left, closing(sqlite3.connect(full)) as right:
+        assert left.execute("SELECT checkpoint FROM session").fetchone() == right.execute("SELECT checkpoint FROM session").fetchone()
+
+
+def test_pausing_on_the_last_frame_commits_progress_and_finalizes_checkpoint(tmp_path, video_backend):
+    path = make_demo(tmp_path / "boundary.avi", 108, 8, True)
+    partial, whole = tmp_path / "partial.sqlite", tmp_path / "whole.sqlite"
+
+    def check_batch(record, frame, total):
+        if record["n"] == 107:
+            assert session.session_info(partial)["last_frame"] == 107
+
+    assert not session.analyze(path, partial, "shapes", limit=108, progress=check_batch)["complete"]
+    assert session.analyze(path, partial, "shapes")["complete"]
+    assert session.analyze(path, whole, "shapes")["complete"]
+    assert rows(partial) == rows(whole)
+    with closing(sqlite3.connect(partial)) as left, closing(sqlite3.connect(whole)) as right:
+        assert left.execute("SELECT checkpoint FROM session").fetchone() == right.execute("SELECT checkpoint FROM session").fetchone()
+
+
 def test_native_prefetch_keeps_pts_and_stops_at_limit(tmp_path, video_backend, monkeypatch):
     import cv2
     from contextlib import contextmanager

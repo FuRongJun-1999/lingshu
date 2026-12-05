@@ -1,5 +1,24 @@
 # 原生框选跟踪实验
 
+## 长视频暂停与恢复
+
+对由 FFmpeg 解码的 MJPEG AVI，正常暂停时保存已提交断点帧的像素 SHA-256。断点从零编号达到 96 后，恢复时可按索引读取该帧，同时核对帧号、时间戳和像素。任一校验失败即重新打开视频，从头顺序读取到断点。旧检查点、其他格式和短前缀沿用原来的恢复路径。每次恢复仍校验整个源文件的 SHA-256。
+
+在同一台 Ryzen 9 7945HX 的 Windows 电脑上，取两段 VOT-LT 实拍视频的 v5 会话，均在剩余 48 帧时暂停。用同一个暂停数据库的副本分别运行 `1dd0d3d` 和本版。每次开启独立进程，两版各预热一次，再交替先后顺序各测四轮。首帧耗时从调用 `analyze` 到收到第一条新结果，包括文件校验、解码器与模型初始化、世界图恢复和首帧推理。总耗时计到片尾数据库提交。20 次续跑的逐帧记录和最终检查点均与原有连续运行一致。[各轮耗时和指纹](indexed-resume.json)
+
+| 视频 | 暂停时已处理帧数 | 恢复到首条结果，旧版 → 本版 | 恢复到片尾，旧版 → 本版 |
+| --- | ---: | ---: | ---: |
+| `volkswagen` | 8,528 | 2.929 → 0.382 秒 | 3.803 → 1.081 秒 |
+| `nissan` | 3,752 | 2.779 → 0.541 秒 | 5.723 → 2.940 秒 |
+
+以下命令复测 `volkswagen`。第一步创建暂停会话。后两步各取它的一份一致性副本继续，分别输出耗时和会话指纹。`OLD_CHECKOUT` 指向 `1dd0d3d` 的源码目录，输出数据库各用一个新文件名。
+
+```sh
+python -m lingshu.world_video analyze volkswagen.avi paused.sqlite --mode native-verified --roi 273 96 21 19 --limit 8528
+python tools/world_video/benchmark_resume.py volkswagen.avi paused.sqlite old.sqlite --implementation OLD_CHECKOUT
+python tools/world_video/benchmark_resume.py volkswagen.avi paused.sqlite current.sqlite
+```
+
 ## 遮挡核验 v5
 
 `native-verified` 在 v4 的长时搜索之后核验交给世界模型的观测。首帧框内的颜色与外围背景可区分时，用这一区别复核每个候选位置。颜色和外观都不支持同一目标时，该帧输出空观测。区分度足够高时，用前景颜色的中心与分布宽度调整报告框。内部搜索仍沿原轨迹前进。三个自研模式共用六张自训 ONNX 图，使用方式见工作台说明。[逐段数据、输入与输出 SHA-256、计时](verified-v5.json) · [训练与权重来源](../../../tools/world_video/training/README.md)
