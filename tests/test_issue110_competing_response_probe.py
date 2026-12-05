@@ -458,6 +458,89 @@ def test_out_of_model_prior_conflict_and_delayed_seek_reopen():
     assert upd_re1.hypothesis_states["independent_motion"] == EVIDENCE_STATE_UNRESOLVED
 
 
+def test_certain_prior_cannot_turn_shared_passive_evidence_into_support():
+    harness, history = _collect("seek", 0.6, "x")
+    probe = CompetingResponseProbe(allowed_actions={"passive": (0., 0.)})
+    prior = {"seek": 1., "independent_motion": 0.}
+    probe.observe_passive(history, prior=prior)
+    plan = probe.select_probe()
+    harness.step()
+    update = probe.record_measurement(harness.read(plan.read_entity))
+    assert plan.eig_bits == 0
+    assert update.evidence_state == EVIDENCE_STATE_UNRESOLVED
+    assert set(update.hypothesis_states.values()) == {EVIDENCE_STATE_UNRESOLVED}
+    assert update.weights == prior
+    assert not update.within_candidates
+
+
+def test_noisy_read_can_reopen_a_matching_zero_prior_candidate():
+    _, history = _collect("seek", 0.6, "x")
+    prior = {"seek": 1., "independent_motion": 0.}
+    proposal = propose(history, prior=prior)
+    sensor = SensorModel(sigma=.02)
+    plan = choose_probe(proposal.candidates, prior, {"z_plus": (0., 6.)}, 1, sensor)
+    observed = plan.predictions["independent_motion"][plan.read_entity]
+    update = update_evidence(plan, observed, sensor)
+    assert update.residuals["independent_motion"] == 0
+    assert update.z_scores["seek"] > sensor.contradiction_z
+    assert update.evidence_state == EVIDENCE_STATE_CONTRADICTED
+    assert update.prior_conflict and update.reopen_required and not update.out_of_model
+    assert update.hypothesis_states["independent_motion"] == EVIDENCE_STATE_UNRESOLVED
+    assert update.weights == prior
+
+    outside = update_evidence(plan, (50., 1.5, 50.), sensor)
+    assert outside.out_of_model and outside.reopen_required and not outside.prior_conflict
+
+
+def test_follow_up_uses_the_configured_displacement_and_records_the_read():
+    for name in ("short_lateral", "z_plus"):
+        harness, history = _collect("seek", 0.6, "x")
+        delta = (0., 3.)
+        probe = CompetingResponseProbe(allowed_actions={name: delta})
+        probe.observe_passive(history)
+        plan = probe.select_probe()
+        assert plan.action == name and plan.read_entity == "A"
+
+        def move_and_read(entity):
+            driver = harness.scene.entities["B"]
+            driver.pos = advance_position(driver.pos, *delta, size=SIZE)
+            harness.step()
+            return harness.read(entity)
+
+        measured = probe.record_measurement(move_and_read("A"), read_tick=13)
+        assert measured.evidence_state == EVIDENCE_STATE_SUPPORTED
+        state = {entity: data["pos"] for entity, data in harness.observation().items()}
+        follow = probe.follow_up(state, move_and_read("B"), action=name, read_entity="B", read_tick=14)
+        assert follow.evidence_state == EVIDENCE_STATE_SUPPORTED
+        assert follow.residuals["seek"] == 0
+        assert follow.receipt["follow_up_action"] == name
+        assert follow.receipt["follow_up_action_delta"] == [0., 3.]
+        assert follow.receipt["follow_up_read_entity"] == "B"
+        assert follow.receipt["follow_up_read_tick"] == 14
+        assert follow.receipt["follow_up_sensor_model"] == probe.sensor_model.to_dict()
+        assert probe.history_log[-1]["receipt"] == follow.receipt
+
+
+def test_plan_accepts_one_measurement_and_validation_failure_allows_retry():
+    harness, history = _collect("seek", 0.6, "x")
+    probe = CompetingResponseProbe()
+    probe.observe_passive(history)
+    plan = probe.select_probe()
+    harness.intervene(plan.action)
+    harness.step()
+    position = harness.read(plan.read_entity)
+    _assert_raises(ValueError, probe.record_measurement, (float("nan"), 0., 0.))
+    first = probe.record_measurement(position, read_tick=13)
+    _assert_raises(RuntimeError, probe.record_measurement, position, read_tick=13)
+    assert probe.last_update is first
+    assert probe.last_plan is plan
+    entries = [row for row in probe.history_log if row["phase"] == "update_evidence"]
+    assert len(entries) == 1
+    probe.select_probe()
+    skipped = probe.record_measurement(None, action_executed=False)
+    assert skipped.evidence_state == EVIDENCE_STATE_UNRESOLVED
+
+
 # ---------------------------------------------------------------------------
 # 5. 非有限 / bool 门禁（fail-closed）
 # ---------------------------------------------------------------------------
@@ -631,6 +714,10 @@ def main(argv=None) -> int:
         test_out_of_model_prior_conflict_and_delayed_seek_reopening
         if "test_out_of_model_prior_conflict_and_delayed_seek_reopening" in globals()
         else test_out_of_model_prior_conflict_and_delayed_seek_reopen,
+        test_certain_prior_cannot_turn_shared_passive_evidence_into_support,
+        test_noisy_read_can_reopen_a_matching_zero_prior_candidate,
+        test_follow_up_uses_the_configured_displacement_and_records_the_read,
+        test_plan_accepts_one_measurement_and_validation_failure_allows_retry,
         test_nonfinite_and_bool_guards,
         test_mutation_self_proof_guards_have_teeth,
     ]

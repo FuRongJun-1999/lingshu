@@ -51,6 +51,38 @@
 
 计时覆盖表中各次规划或膨胀。SfM 重建、采图和设备移动耗时另计。
 
+## 竞争响应与主动辨识
+
+[Issue #110](https://github.com/FuRongJun-1999/lingshu/issues/110) 的实验接口位于 `lingshu.world.response_probe`。
+`propose` 从观测位置拟合候选，`forecast` 给出每个候选在同一动作下的下一帧预测，
+`choose_probe` 从调用方允许的动作和测量预算中选一组动作与观测实体，`update_evidence`
+消费实际执行后的单实体测量。调用方负责动作执行与传感器读数。
+
+需要保存会话状态时，可用 `CompetingResponseProbe`。依次调用 `observe_passive(history)`、
+`select_probe()` 和 `record_measurement(position, read_tick=tick)`。一个计划只接受一个结果。
+输入校验失败时可以在同一计划内补交有效结果。另一次测量需先重新规划，或用 `follow_up` 复核下一帧。
+后续复核按配置的动作位移预测，回执保留本次动作、测量实体、时点与传感器模型。
+
+| 证据状态 | 含义 |
+| --- | --- |
+| `observationally_compatible` | 被动轨迹与候选相容 |
+| `response_supported` | 在给定候选、执行与测量模型内获得响应支持 |
+| `unresolved` | 观测无法区分、预算不足、动作未执行，或测量证据未过门槛 |
+| `contradicted` | 当前支持受到实测矛盾，回执可要求重开候选 |
+
+相同响应保留未决，已有的确定先验不改变这一证据状态。如果只有零权重候选与测量相容，
+回执标记 `prior_conflict` 并要求重开。全部候选越过矛盾门槛时标记 `out_of_model`。
+`reopen` 接受扩展候选集。报告中的延迟响应反例说明，第一帧仍可能支持一个后来被推翻的候选。
+
+复跑六组模拟设置、三档已知高斯观测噪声以及漏真反例，可执行：
+
+```sh
+python -I -S -B -X utf8 tests/test_issue110_competing_response_probe.py --mutate
+```
+
+六组模拟各使用 12 帧双实体被动观测，再加一次动作和一次位置读取。已知噪声校验只改变单次读数，
+调用方须提供有效的候选族、可用动作和传感器模型。闭集支持的范围以回执标签为准。
+
 ## 历史读数
 
 ```

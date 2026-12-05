@@ -999,9 +999,9 @@ def _update_noiseless(
         )
 
     weights = {c: (prior[c] / mass if c in matching else 0.0) for c in cand_names}
-    positive_matching = [c for c in matching if prior[c] > 0.0]
-    if len(positive_matching) == 1:
-        winner = positive_matching[0]
+    # Prior mass does not distinguish candidates with the same measured response.
+    if len(matching) == 1 and len(cand_names) > 1:
+        winner = matching[0]
         hyp_states = {
             c: (EVIDENCE_STATE_SUPPORTED if c == winner else EVIDENCE_STATE_CONTRADICTED)
             for c in cand_names
@@ -1022,22 +1022,23 @@ def _update_noisy(
     observed: Tuple[float, float, float],
     residuals: Dict[str, float],
     sensor_model: SensorModel,
-) -> Tuple[str, Dict[str, str], Dict[str, float], Dict[str, float], bool, bool, Optional[float]]:
+) -> Tuple[str, Dict[str, str], Dict[str, float], Dict[str, float], bool, bool, bool, Optional[float]]:
     assert plan.read_entity is not None
     z_scores = {c: residuals[c] / sensor_model.sigma for c in cand_names}
-    positive_cands = [c for c in cand_names if prior[c] > 0.0]
-
-    if positive_cands and all(z_scores[c] > sensor_model.contradiction_z for c in positive_cands):
-        hyp_states = {c: EVIDENCE_STATE_CONTRADICTED for c in cand_names}
-        weights = {c: 0.0 for c in cand_names}
+    matching = {c for c in cand_names if z_scores[c] <= sensor_model.contradiction_z}
+    if not any(prior[c] > 0.0 for c in matching):
+        hyp_states = {c: EVIDENCE_STATE_UNRESOLVED if c in matching else EVIDENCE_STATE_CONTRADICTED
+                      for c in cand_names}
+        out_of_model = not matching
         return (
             EVIDENCE_STATE_CONTRADICTED,
             hyp_states,
-            weights,
+            {c: 0.0 for c in cand_names} if out_of_model else dict(prior),
             z_scores,
+            out_of_model,
+            not out_of_model,
             True,
-            True,
-            min(residuals[c] for c in positive_cands),
+            min(residuals[c] for c in (matching or cand_names)),
         )
 
     post = gaussian_posterior(
@@ -1068,7 +1069,7 @@ def _update_noisy(
                 hyp_states[c] = EVIDENCE_STATE_CONTRADICTED
             else:
                 hyp_states[c] = EVIDENCE_STATE_UNRESOLVED
-        return EVIDENCE_STATE_SUPPORTED, hyp_states, post, z_scores, False, False, None
+        return EVIDENCE_STATE_SUPPORTED, hyp_states, post, z_scores, False, False, False, None
 
     hyp_states = {
         c: (
@@ -1078,7 +1079,7 @@ def _update_noisy(
         )
         for c in cand_names
     }
-    return EVIDENCE_STATE_UNRESOLVED, hyp_states, post, z_scores, False, False, None
+    return EVIDENCE_STATE_UNRESOLVED, hyp_states, post, z_scores, False, False, False, None
 
 
 def update_evidence(
@@ -1172,10 +1173,10 @@ def update_evidence(
             new_weights,
             z_scores,
             out_of_model,
+            prior_conflict,
             reopen_required,
             unexplained_res,
         ) = _update_noisy(plan, cand_names, prior, observed, residuals, sensor_model)
-        prior_conflict = False
 
     within_candidates = overall == EVIDENCE_STATE_SUPPORTED
     scope_label = CANDIDATE_SUPPORTED_SCOPE_LABEL if within_candidates else None
@@ -1224,8 +1225,9 @@ def reconcile_follow_up(
     sensor_model: SensorModel,
     *,
     read_entity: Optional[str] = None,
-    action: str = "passive",
+    action: str | Sequence[float] = "passive",
     read_tick: Optional[int] = None,
+    allowed_actions: Optional[Mapping[str, Sequence[float]]] = None,
 ) -> EvidenceUpdate:
     """用后续实测帧复核当前候选（例如揭露漏真延迟响应 `delayed_seek` 并触发重开）。"""
     if not isinstance(previous_update, EvidenceUpdate):
@@ -1242,9 +1244,21 @@ def reconcile_follow_up(
     if read_tick is not None:
         _require_int("read_tick", read_tick, min_value=0)
 
+    if target_entity not in clean_state:
+        raise ValueError("next_state 缺少待测实体 %r" % target_entity)
+    if isinstance(action, str):
+        actions = _require_actions(DEFAULT_ACTIONS if allowed_actions is None else allowed_actions)
+        if action == "passive":
+            actions.setdefault("passive", DEFAULT_ACTIONS["passive"])
+        if action not in actions:
+            raise ValueError("未知动作 %r（可用：%r）" % (action, sorted(actions)))
+        delta = actions[action]
+    else:
+        delta = _require_actions({"follow_up": action})["follow_up"]
+
     cand_names = list(candidates.keys())
     preds = {
-        cname: forecast(candidates[cname], clean_state, action)
+        cname: forecast(candidates[cname], clean_state, delta)
         for cname in cand_names
     }
     residuals = {c: _safe_dist(preds[c][target_entity], obs) for c in cand_names}
@@ -1300,8 +1314,11 @@ def reconcile_follow_up(
         unexplained_res = None
 
     receipt = dict(previous_update.receipt)
-    receipt["follow_up_action"] = action
+    receipt["follow_up_action"] = action if isinstance(action, str) else list(delta)
+    receipt["follow_up_action_delta"] = list(delta)
+    receipt["follow_up_read_entity"] = target_entity
     receipt["follow_up_read_tick"] = read_tick
+    receipt["follow_up_sensor_model"] = sensor_model.to_dict()
     receipt["follow_up_observed"] = list(obs)
 
     return EvidenceUpdate(
@@ -1413,6 +1430,7 @@ class CompetingResponseProbe:
         )
         self.proposal: Optional[CandidateProposal] = None
         self.last_plan: Optional[ProbePlan] = None
+        self._measurement_pending = False
         self.last_update: Optional[EvidenceUpdate] = None
         self.history_log: List[Dict[str, Any]] = []
 
@@ -1439,6 +1457,7 @@ class CompetingResponseProbe:
             candidate_families=candidate_families,
         )
         self.last_plan = None
+        self._measurement_pending = False
         self.last_update = None
         self.history_log.append(
             {
@@ -1474,6 +1493,7 @@ class CompetingResponseProbe:
             state=state,
         )
         self.last_plan = plan
+        self._measurement_pending = True
         return plan
 
     def record_measurement(
@@ -1485,6 +1505,8 @@ class CompetingResponseProbe:
     ) -> EvidenceUpdate:
         if self.proposal is None or self.last_plan is None:
             raise RuntimeError("请先调用 observe_passive() 与 select_probe()")
+        if not self._measurement_pending:
+            raise RuntimeError("该探测计划已记录结果，请先重新调用 select_probe()")
         upd = update_evidence(
             self.last_plan,
             one_observation,
@@ -1493,6 +1515,7 @@ class CompetingResponseProbe:
             action_executed=action_executed,
             read_tick=read_tick,
         )
+        self._measurement_pending = False
         self.last_update = upd
         for cname, st in upd.hypothesis_states.items():
             if cname in self.proposal.candidates:
@@ -1519,7 +1542,7 @@ class CompetingResponseProbe:
         next_observation: Sequence[float],
         *,
         read_entity: Optional[str] = None,
-        action: str = "passive",
+        action: str | Sequence[float] = "passive",
         read_tick: Optional[int] = None,
     ) -> EvidenceUpdate:
         if self.proposal is None or self.last_update is None:
@@ -1533,6 +1556,7 @@ class CompetingResponseProbe:
             read_entity=read_entity,
             action=action,
             read_tick=read_tick,
+            allowed_actions=self.allowed_actions,
         )
         self.last_update = upd
         self.proposal.evidence_state = upd.evidence_state
@@ -1548,6 +1572,7 @@ class CompetingResponseProbe:
                 "evidence_state": upd.evidence_state,
                 "hypothesis_states": dict(upd.hypothesis_states),
                 "reopen_required": upd.reopen_required,
+                "receipt": dict(upd.receipt),
             }
         )
         return upd
@@ -1567,6 +1592,7 @@ class CompetingResponseProbe:
             prior=prior,
         )
         self.last_plan = None
+        self._measurement_pending = False
         self.last_update = None
         self.history_log.append(
             {
