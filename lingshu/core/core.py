@@ -3210,6 +3210,51 @@ class LayeredStore:
             # #775：计数失败仍可容忍（统计性质、不阻断检索），但**不得静默**。
             self._note_access_count_failure()
 
+    def _increment_m5_access(self, node_id: str, modality: str) -> None:
+        """M5 合并时更新访问计数，并为热索引同步近因排序。"""
+        if (not isinstance(node_id, str) or not node_id.strip()
+                or "increment_access" in self.__dict__ or "increment_access_many" in self.__dict__
+                or not self._lock.acquire(blocking=False)):
+            self.increment_access(node_id)
+            return
+        try:
+            conn = self.conn
+            if conn.in_transaction or not self._dedup_can_patch_locked():
+                self.increment_access(node_id)
+                return
+            timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+            # 与访问计数旁路的 timeout=0 一致。持有 store 锁时也不等待 SQLite 写锁。
+            conn.execute("PRAGMA busy_timeout=0")
+            try:
+                self._update_m5_access_locked(node_id, modality)
+            except sqlite3.OperationalError:
+                self._note_access_count_failure()
+            else:
+                self._dedup_refresh_versions_locked()
+            finally:
+                conn.execute(f"PRAGMA busy_timeout={timeout}")
+        finally:
+            self._lock.release()
+
+    @_transactional
+    def _update_m5_access_locked(self, node_id: str, modality: str) -> None:
+        # BEGIN IMMEDIATE 之后重查鲜度，把其他连接的提交与本次单行更新区分开。
+        can_patch = self._dedup_can_patch_locked()
+        conn = self.conn
+        before = conn.total_changes
+        last_access = time.time()
+        cursor = conn.execute(
+            "UPDATE nodes SET access_count = access_count + 1, last_access = ? WHERE id=?",
+            (last_access, node_id),
+        )
+        idx = self._dedup_indices.get(modality)
+        entry = idx.entries.get(node_id) if idx is not None else None
+        only_target_changed = cursor.rowcount == 1 and conn.total_changes == before + 1
+        if can_patch and entry is not None and only_target_changed:
+            idx.update_sort_key(node_id, -entry.sort_key[0], last_access)
+        else:
+            self._dedup_indices.clear()
+
     def _note_access_count_failure(self):
         """上报一次「访问计数旁路写失败」（#775：取代旧实现的 `except …: pass`）。
 
@@ -3545,11 +3590,8 @@ class LayeredStore:
         判据来源：issue #661（写入代价随库规模线性增长）＋「零语义风险窄列
         优化」路径（判同输入不变 ⇒ 判同结果不变；预筛/截断类修法须先有召回
         等价判据，另案）。
-        边界（如实标注）：①仍是全表行扫描——`nodes.content` 无索引，`LIKE`
-        预筛同样全扫（#297 边界已声明），本修只省「判同不用的列的反序列化」，
-        不改线性复杂度，根治（倒排索引）待召回判据补齐；②`_conditions_mergeable`
-        的 `cs` 侧（新写入侧）不受影响；③`last_skipped_rows` 与全列装载共用
-        同一槽位——`add_perception` 内无其它 query_nodes 调用，语义不变。
+        本方法是倒排索引的参考与回退路径。调用时仍扫描全层同模态候选，写入代价
+        随候选数量增长。跳过的坏行记录到与全列装载共用的 `last_skipped_rows`。
         """
         c = self.conn.cursor()
         c.execute(
@@ -8396,7 +8438,10 @@ class SpacetimeMemoryEngine:
                                            or _MAIN_DIVERGENCE_REASON.get(divergence, ""))
                         divergence = divergence or conflict_reason
                     if not divergence:
-                        self.store.increment_access(best.id)
+                        if use_fast_dedup and type(self.store) is LayeredStore:
+                            self.store._increment_m5_access(best.id, modality)
+                        else:
+                            self.store.increment_access(best.id)
                         if getattr(self, "_evidence", None) is not None:
                             # 证据账本开启时记一条证据（同源重复不增信由账本保证，见 core/evidence.py）
                             self._evidence.record(best.id, source, self_generated=self_generated,
