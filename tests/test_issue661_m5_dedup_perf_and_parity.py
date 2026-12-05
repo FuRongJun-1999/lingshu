@@ -38,6 +38,7 @@ import os
 import sqlite3
 import sys
 import tempfile
+import warnings
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -433,6 +434,82 @@ def test_steady_state_writes_avoid_full_layer_rescan():
         assert full_scans == [], f"稳态写入意外触发全层扫描: {full_scans}"
     finally:
         eng.close()
+
+
+def test_duplicate_merges_reorder_warm_index_without_rescanning(tmp_path):
+    cs = _cs()
+    for path in (":memory:", str(tmp_path / "merge.db")):
+        with (closing(SpacetimeMemoryEngine(path)) as fast,
+              closing(SpacetimeMemoryEngine(":memory:")) as scan):
+            scan.store._dedup_candidates = scan.store._dedup_candidates
+            for eng in (fast, scan):
+                for nid, suffix, last_access in (("recent", "x", 2.0), ("older", "y", 1.0)):
+                    eng.store.add_node(STNode(
+                        id=nid, content="abcdefghijklmnop" + suffix, modality="text",
+                        spatial_coordinates={}, temporal_coordinate=1.0,
+                        condition_space=cs, importance=0.5, layer=MemoryLayer.KNOWLEDGE,
+                        last_access=last_access, tags=[],
+                    ))
+            fast.store._dedup_index_for("text", fast._strip_zero_width)
+            queries = []
+            fast.store.conn.set_trace_callback(queries.append)
+            try:
+                # The exact first match touches the older row. The second is tied on similarity.
+                for suffix in ("y", "z", "y", "z"):
+                    content = "abcdefghijklmnop" + suffix
+                    f = fast.add_perception(content, condition_space=cs)
+                    s = scan.add_perception(content, condition_space=cs)
+                    assert f.id == s.id == "older"
+                    assert f.merged and s.merged
+                    assert f.access_count == s.access_count
+                    assert fast._dedup_history == scan._dedup_history
+            finally:
+                fast.store.conn.set_trace_callback(None)
+            assert not any("FROM nodes WHERE layer=" in sql for sql in queries)
+            assert fast.store.get_node("older").access_count == 4
+
+
+def test_m5_access_rechecks_index_after_other_connection_commits(tmp_path, monkeypatch):
+    db = tmp_path / "external.db"
+    with closing(SpacetimeMemoryEngine(str(db))) as eng, closing(sqlite3.connect(db)) as writer:
+        cs = _cs()
+        first = eng.add_perception("first observation", condition_space=cs)
+        other = eng.add_perception("separate observation", condition_space=cs)
+        store = eng.store
+        store._dedup_index_for("text", eng._strip_zero_width)
+        update_access = store._update_m5_access_locked
+
+        def commit_before_update(node_id, modality):
+            with writer:
+                writer.execute("UPDATE nodes SET content=? WHERE id=?",
+                               ("replacement text in the second connection", other.id))
+            return update_access(node_id, modality)
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(store, "_update_m5_access_locked", commit_before_update)
+            assert eng.add_perception("first observation", condition_space=cs).id == first.id
+        assert eng.add_perception("replacement text in the second connection",
+                                  condition_space=cs).id == other.id
+
+
+def test_m5_access_reports_write_contention_and_restores_timeout(tmp_path):
+    db = tmp_path / "contended.db"
+    with closing(SpacetimeMemoryEngine(str(db))) as eng, closing(sqlite3.connect(db)) as writer:
+        node = eng.add_perception("duplicate observation", condition_space=_cs())
+        store = eng.store
+        store._dedup_index_for("text", eng._strip_zero_width)
+        store.conn.execute("PRAGMA busy_timeout=125")
+        with writer:
+            writer.execute("BEGIN IMMEDIATE")
+            with warnings.catch_warnings(record=True) as noted:
+                warnings.simplefilter("always", RuntimeWarning)
+                store._increment_m5_access(node.id, "text")
+        assert any("#775" in str(item.message) for item in noted)
+        assert store.conn.execute("PRAGMA busy_timeout").fetchone()[0] == 125
+        assert store.get_node(node.id).access_count == node.access_count
+        assert not store.conn.in_transaction
+        store._increment_m5_access(node.id, "text")
+        assert store.get_node(node.id).access_count == node.access_count + 1
 
 
 def test_fast_matches_reference_loop_directly():

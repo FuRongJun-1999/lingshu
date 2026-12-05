@@ -7,8 +7,8 @@ from PIL import Image, ImageDraw
 
 from lingshu.vision.mask_geometry import analyze_binary_components
 from lingshu.world.forecast_evaluation import ForecastComparison
-from lingshu.world.scene_simulator import SceneSimulator
-from lingshu.world.seven_layer_loop import SevenLayerLoop
+from lingshu.world.scene_simulator import ACTION_NAMES, SceneSimulator
+from lingshu.world.seven_layer_loop import ActionDecision, SevenLayerLoop
 from lingshu.world.world3d import Camera3D
 
 from .engine import VideoWorld
@@ -246,3 +246,41 @@ def run_approach_goal(side, max_steps=12, occluded_frames=(), *, target_motion="
             "body_unobserved_frames": body_unseen,
             "unverified_action_frames": unverified, "first_action_changed_by_forecast": first_changed,
             "forecast_quality": quality}
+
+
+def compare_approach_goals(side, max_steps=24, occluded_frames=(), *, target_motion="stationary"):
+    """Follow two independent camera trajectories to confirmed arrival or the common budget."""
+    hidden = _occlusion_schedule(max_steps, occluded_frames)
+    trials = {}
+    initial = None
+    for policy in ("predictive", "current_position"):
+        demo = VisualApproach(side, target_motion=target_motion)
+        view = demo._goal_observation()
+        if initial is None:
+            initial = view
+        elif view != initial:
+            raise ValueError("policy trials require the same initial camera observation")
+        actions = []
+        distances = []
+        for frame in range(1, max_steps + 1):
+            if policy == "current_position" and view["observed_distance"] is not None:
+                body, target = view["body_position"], view["target_position"]
+                # Same actuator, step length and tie order as the predictive controller.
+                choice = min(ACTION_NAMES, key=lambda a: round(math.dist(
+                    ActionDecision.predict_self(body, a, 1.0, demo.loop.explorer.size), target), 4))
+                demo.loop.configure_action(demo.body, demo.target_track, policy="fixed",
+                                           fixed_action=choice, feedback_policy="qualified")
+            view = demo.step(occlude=frame in hidden)
+            if policy == "current_position" and view["prediction"] is not None:
+                if view["action"] != view["prediction"]["greedy_current_choice"]:
+                    raise ValueError("executed action differs from the current camera baseline")
+            actions.append(view["action"])
+            distances.append(view["observed_distance"])
+            if view["at_goal"]:
+                break
+        trials[policy] = {"status": "reached" if view["at_goal"] else "step_limit", "frames": frame,
+                          "movement_steps": sum(a not in (None, "stay") for a in actions),
+                          "actions": actions, "observed_distances": distances}
+    return {"scene": "simulated_marker_plane", "units": "scene_units", "target": side,
+            "target_motion": target_motion, "max_steps": max_steps, "occluded_frames": sorted(hidden),
+            "initial_observation": initial, "trials": trials}

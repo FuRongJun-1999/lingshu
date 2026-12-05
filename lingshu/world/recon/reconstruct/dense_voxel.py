@@ -24,12 +24,16 @@ class DenseVoxelError(ValueError):
     """输入或参数非法。"""
 
 
-def _auto_bounds(points_3d: Array, pad_ratio: float = 0.2) -> Tuple[Array, Array]:
+def _auto_bounds(points_3d: Array, pad_ratio: float = 0.2, *,
+                 camera_centers: Optional[Array] = None) -> Tuple[Array, Array]:
     pts = np.asarray(points_3d, dtype=np.float64)
     if len(pts) < 2:
         raise DenseVoxelError("points_3d 点数不足以自动估计包围盒")
     lo = np.percentile(pts, 5, axis=0)
     hi = np.percentile(pts, 95, axis=0)
+    if camera_centers is not None:
+        lo = np.minimum(lo, camera_centers.min(axis=0))
+        hi = np.maximum(hi, camera_centers.max(axis=0))
     span = np.maximum(hi - lo, 0.2)
     return lo - pad_ratio * span, hi + pad_ratio * span
 
@@ -58,6 +62,7 @@ def carve_voxel_grid(
     *,
     bounds: Optional[Tuple[Sequence[float], Sequence[float]]] = None,
     points_3d: Optional[Array] = None,
+    include_camera_centers: bool = False,
     resolution: int = 28,
     masks: Optional[Sequence[Array]] = None,
     min_views: int = 2,
@@ -76,7 +81,10 @@ def carve_voxel_grid(
         bmin = np.asarray(bounds[0], dtype=np.float64)
         bmax = np.asarray(bounds[1], dtype=np.float64)
     elif points_3d is not None:
-        bmin, bmax = _auto_bounds(points_3d)
+        camera_centers = None
+        if include_camera_centers:
+            camera_centers = np.array([-R.T @ t for R, t in poses.values()])
+        bmin, bmax = _auto_bounds(points_3d, camera_centers=camera_centers)
     else:
         raise DenseVoxelError("必须提供 bounds 或 points_3d")
 

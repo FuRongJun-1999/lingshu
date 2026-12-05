@@ -86,7 +86,7 @@ def test_G6_world_model_compare_exposes_point_hits():
     import inspect
 
     from lingshu.world.world_model import UnifiedWorldModel
-    src = inspect.getsource(UnifiedWorldModel.verify)
+    src = inspect.getsource(UnifiedWorldModel._score_forecast)
     assert '"point_hits": point_hits' in src, "_compare 缺 point_hits"
 
 

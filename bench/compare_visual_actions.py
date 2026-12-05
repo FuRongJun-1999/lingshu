@@ -1,11 +1,12 @@
 """Measure the first forecast-dependent action against chasing the last camera position."""
 
+import argparse
 import json
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from lingshu.world_video.approach import VisualApproach
+from lingshu.world_video.approach import VisualApproach, compare_approach_goals
 
 
 def compare(side, motion, budget=24):
@@ -38,6 +39,10 @@ def compare(side, motion, budget=24):
 
 
 if __name__ == "__main__":
-    cases = {side: {motion: compare(side, motion) for motion in ("stationary", "patrol")}
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--full", action="store_true", help="run independent policies to camera-confirmed arrival")
+    args = parser.parse_args()
+    cases = {side: {motion: (compare_approach_goals(side, target_motion=motion) if args.full else compare(side, motion))
+                    for motion in ("stationary", "patrol")}
              for side in ("left", "right")}
     print(json.dumps({"units": "scene_units", "cases": cases}, indent=2, allow_nan=False))

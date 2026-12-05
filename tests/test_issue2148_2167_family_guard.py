@@ -141,7 +141,7 @@ def test_2167_verify_fields_are_distinct():
         "seven_layer_loop._verify 的 bound_coverage 必须独立于 hit_rate（修前同值）")
     assert "round(point_hits / total" in src, "hit_rate 应归点命中计数"
 
-    wm_src = inspect.getsource(WM.UnifiedWorldModel.verify)
+    wm_src = inspect.getsource(WM.UnifiedWorldModel._score_forecast)
     assert '"bound_coverage": coverage' in wm_src, (
         "world_model.verify 同站点同修")
 

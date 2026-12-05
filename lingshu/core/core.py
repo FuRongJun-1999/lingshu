@@ -1665,12 +1665,13 @@ class LayeredStore:
     #: 自动裁剪会与「审计只追加、无更新/删除路径」的既有声明契约冲突，保留窗口
     #: 的取值属设计者裁面（见 `prune_action_logs` docstring 与交付报告）。
     ACTION_LOGS_KEEP_ROWS = 10000
-    SCHEMA_VERSION = 4  # 建表块每新增表/列时 +1（配合 _init_tables 启动只读化守卫；
+    SCHEMA_VERSION = 5  # 建表块变化时 +1（配合 _init_tables 启动只读化守卫；
                         # 守卫已兼比结构 _SCHEMA_TABLES/_SCHEMA_COLUMNS，
                         # 版本号不再单独作「跳过建表块」的依据）
                         # v2：promotion_proposals 加 content_hash（#140）
                         # v3：新增 designer_todos 待办表（#130 路 B）
                         # v4：登记 archive_state；旧 v3 库也必须补建归档恢复表。
+                        # v5：为待办交接补建 open 状态的批量读取索引。
                         # ★为什么必须 +1（#130 路 B 裁定帖原文）：只把表加进
                         # `_SCHEMA_TABLES` 而不升版本，**已有库**的启动只读化守卫
                         # 会因「版本匹配 + 结构齐全」跳过整个建表块 ⇒ 新表永不被
@@ -2195,19 +2196,15 @@ class LayeredStore:
         # 使「已升级」这件事从返回体里的一句文案变成库内可查的事实。
         # 命名体例与同区既有表一致（`rejected_paths` 的
         # `id TEXT PRIMARY KEY … status TEXT DEFAULT 'open' … created_at/consumed_at`）。
-        # ★消费方**尚未接线**（如实标注）：本表当前只有登记面（
-        # `LayeredStore.add_designer_todo`）与只读列举面
-        # （`LayeredStore.list_designer_todos` / 引擎门面同名方法），**没有**任何
-        # 位置读它并推进 `status`（`open` → `consumed`）。方向按裁定帖对齐本仓
-        # 既有的设计者终裁唯一合规通路 `propose → verify → adjudicate`；具体消费点
-        # 与状态推进语义属**未决语义题**（裁定帖「存疑」节自陈未给出），本件不擅自
-        # 接线（见 `add_designer_todo` docstring 与交付报告）。
+        # 机械交接将 open 推进到 reported，设计者仍可按该状态列举待裁项。
         c.execute('''
             CREATE TABLE IF NOT EXISTS designer_todos (
                 id TEXT PRIMARY KEY, code TEXT, claim TEXT, action TEXT,
                 status TEXT DEFAULT 'open', created_at REAL, consumed_at REAL
             )
         ''')
+        c.execute("CREATE INDEX IF NOT EXISTS idx_designer_todos_open "
+                  "ON designer_todos (code, created_at) WHERE status='open'")
         # ---- v1.14 观测持久化（OBS-REV1：行为日志/引擎元数据落库，跨进程稳定） ----
         # P0-1 行为日志持久化：进程重启不清零，心跳/反思闭环可跨会话观测
         c.execute('''
@@ -3213,6 +3210,51 @@ class LayeredStore:
             # #775：计数失败仍可容忍（统计性质、不阻断检索），但**不得静默**。
             self._note_access_count_failure()
 
+    def _increment_m5_access(self, node_id: str, modality: str) -> None:
+        """M5 合并时更新访问计数，并为热索引同步近因排序。"""
+        if (not isinstance(node_id, str) or not node_id.strip()
+                or "increment_access" in self.__dict__ or "increment_access_many" in self.__dict__
+                or not self._lock.acquire(blocking=False)):
+            self.increment_access(node_id)
+            return
+        try:
+            conn = self.conn
+            if conn.in_transaction or not self._dedup_can_patch_locked():
+                self.increment_access(node_id)
+                return
+            timeout = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+            # 与访问计数旁路的 timeout=0 一致。持有 store 锁时也不等待 SQLite 写锁。
+            conn.execute("PRAGMA busy_timeout=0")
+            try:
+                self._update_m5_access_locked(node_id, modality)
+            except sqlite3.OperationalError:
+                self._note_access_count_failure()
+            else:
+                self._dedup_refresh_versions_locked()
+            finally:
+                conn.execute(f"PRAGMA busy_timeout={timeout}")
+        finally:
+            self._lock.release()
+
+    @_transactional
+    def _update_m5_access_locked(self, node_id: str, modality: str) -> None:
+        # BEGIN IMMEDIATE 之后重查鲜度，把其他连接的提交与本次单行更新区分开。
+        can_patch = self._dedup_can_patch_locked()
+        conn = self.conn
+        before = conn.total_changes
+        last_access = time.time()
+        cursor = conn.execute(
+            "UPDATE nodes SET access_count = access_count + 1, last_access = ? WHERE id=?",
+            (last_access, node_id),
+        )
+        idx = self._dedup_indices.get(modality)
+        entry = idx.entries.get(node_id) if idx is not None else None
+        only_target_changed = cursor.rowcount == 1 and conn.total_changes == before + 1
+        if can_patch and entry is not None and only_target_changed:
+            idx.update_sort_key(node_id, -entry.sort_key[0], last_access)
+        else:
+            self._dedup_indices.clear()
+
     def _note_access_count_failure(self):
         """上报一次「访问计数旁路写失败」（#775：取代旧实现的 `except …: pass`）。
 
@@ -3548,11 +3590,8 @@ class LayeredStore:
         判据来源：issue #661（写入代价随库规模线性增长）＋「零语义风险窄列
         优化」路径（判同输入不变 ⇒ 判同结果不变；预筛/截断类修法须先有召回
         等价判据，另案）。
-        边界（如实标注）：①仍是全表行扫描——`nodes.content` 无索引，`LIKE`
-        预筛同样全扫（#297 边界已声明），本修只省「判同不用的列的反序列化」，
-        不改线性复杂度，根治（倒排索引）待召回判据补齐；②`_conditions_mergeable`
-        的 `cs` 侧（新写入侧）不受影响；③`last_skipped_rows` 与全列装载共用
-        同一槽位——`add_perception` 内无其它 query_nodes 调用，语义不变。
+        本方法是倒排索引的参考与回退路径。调用时仍扫描全层同模态候选，写入代价
+        随候选数量增长。跳过的坏行记录到与全列装载共用的 `last_skipped_rows`。
         """
         c = self.conn.cursor()
         c.execute(
@@ -7468,21 +7507,12 @@ class LayeredStore:
         无人查的表，`needs_designer` 是一个已置位、无人读的标志」。本表把「已升级」
         从返回体里的一句文案变成库内可查的事实（`status='open'`）。
 
-        ★**消费方尚未接线**（如实标注，裁定帖「存疑」节自陈未给出具体消费点）：
-        本表当前只有**登记面**（本方法）与**只读列举面**（`list_designer_todos` /
-        引擎门面同名方法），**没有**任何位置读它并推进 `status`（`open` →
-        `consumed`，`consumed_at` 列因此恒为 NULL）。推进方向按裁定帖对齐本仓既有的
-        设计者终裁唯一合规通路 `propose → verify → adjudicate`；具体消费点与状态推进
-        语义属**未决语义题**，本件不擅自接线（不新造第二条终裁入口，见 `designer_decide`
-        一节的裁定理由）。
-
         为什么**不**设 `verify_designer` 密钥闸（如实标注取舍）：登记动作由引擎**自身**
         的三级终裁（`_terminal_judgment` 判 `needs_designer`）触发，不是「调用方注入
         任意治理判据」——`recursive_reflect` 是公开 API、任何调用方都不持有设计者密钥，
         给登记加密钥闸等于让登记在该路径上**永远不可能发生**（本表也就永远为空）。
         与 #749 的播种分离同款判据：「程序自身的记录动作」与「运行期由调用方注入的
-        治理写」分开。代价（如实标注）：`claim` 文本由调用方控制、会落库；但本表
-        当前**零消费方**，故该文本不构成任何触发判据，也不改变任何既有行为。
+        治理写」分开。claim 与 action 作为证据文本保存，机械交接只读取编号。
         """
         tid = f"todo_{uuid.uuid4().hex[:8]}"
         c = self.conn.cursor()
@@ -7494,8 +7524,7 @@ class LayeredStore:
     def list_designer_todos(self, status: str = None) -> List[Dict]:
         """列「待设计者裁决」待办（只读面，缺省全列，可按 `status` 过滤）。
 
-        按 `created_at` 升序（同刻按 `rowid`，保证确定性）。**只读**：不推进任何
-        状态、不写审计（见 `add_designer_todo` 的「消费方尚未接线」段）。
+        按 `created_at` 升序，同刻按 `rowid`。reported 项已完成机械交接，仍待裁决。
         """
         c = self.conn.cursor()
         if status is None:
@@ -7506,6 +7535,35 @@ class LayeredStore:
         return [{"id": r[0], "code": r[1], "claim": r[2], "action": r[3],
                  "status": r[4], "created_at": r[5], "consumed_at": r[6]}
                 for r in c.fetchall()]
+
+    @_transactional
+    def consume_designer_todos(self, *, limit: int = 32) -> List[str]:
+        """将已登记的 ESC-002 批量交接到待裁队列，返回已上报的待办 ID。
+
+        按入队时间取一批。reported 和 consumed_at 只记录机械交接。
+        状态与审计同事务提交，待办仍须通过既有终裁流程裁决。
+        """
+        if self.role != Role.PRIMARY:
+            raise PermissionError("只有 PRIMARY 可交接设计者待办")
+        if type(limit) is not int or not 1 <= limit <= 128:
+            raise ValueError("待办交接批量须为 1 到 128 的整数")
+
+        code = "ESC-002"
+        c = self.conn.cursor()
+        rows = c.execute(
+            "SELECT id FROM designer_todos WHERE status='open' AND code=? AND id IS NOT NULL "
+            "ORDER BY created_at, rowid LIMIT ?", (code, limit),
+        ).fetchall()
+        reported = []
+        for (todo_id,) in rows:
+            c.execute("UPDATE designer_todos SET status='reported', consumed_at=? "
+                      "WHERE id=? AND status='open'", (time.time(), todo_id))
+            self.log_action(
+                "designer_todo_reported", "维生系统机械交接待裁项",
+                outcome={"todo_id": todo_id, "code": code, "status": "reported"},
+            )
+            reported.append(todo_id)
+        return reported
 
     # ---------- 统计 ----------
 
@@ -8380,7 +8438,10 @@ class SpacetimeMemoryEngine:
                                            or _MAIN_DIVERGENCE_REASON.get(divergence, ""))
                         divergence = divergence or conflict_reason
                     if not divergence:
-                        self.store.increment_access(best.id)
+                        if use_fast_dedup and type(self.store) is LayeredStore:
+                            self.store._increment_m5_access(best.id, modality)
+                        else:
+                            self.store.increment_access(best.id)
                         if getattr(self, "_evidence", None) is not None:
                             # 证据账本开启时记一条证据（同源重复不增信由账本保证，见 core/evidence.py）
                             self._evidence.record(best.id, source, self_generated=self_generated,
@@ -11480,6 +11541,7 @@ class SpacetimeMemoryEngine:
         - generate: 生成端口（世界图→候选未来，顺序语义外推+不确定边界）
         - counterfactual: 隔离比较 seek/flee 关系条件（horizon/relations，不提交真实状态）
         - verify: 验证端口（外部观察者对比→命中率）
+        - verify_due: 按发出时刻分别核验本次观测到期的全部预测
         - run: 持续运行 n tick（generate→物理演化→perceive→verify）
         - patterns: 观测-only 行为模式推断（关系/速度/方向一致性）
         - anomalies: 预测-观测异常事件（模型缺口/外部事件）
@@ -11591,6 +11653,8 @@ class SpacetimeMemoryEngine:
         if action == "verify":
             r = self._wmodel.verify()
             return {"status": "ok", "verify": r}
+        if action == "verify_due":
+            return {"status": "ok", "verify_due": self._wmodel.verify_due()}
         if action == "run":
             try:
                 r = self._wmodel.verify_run(n=int(p.get("n", 10)))
@@ -11616,7 +11680,7 @@ class SpacetimeMemoryEngine:
                 return {"status": "error", "error": str(_e)}
         if action == "state":
             return {"status": "ok", "model": self._wmodel.state()}
-        return {"status": "error", "error": f"未知动作 {action}（可用: init/create/entity/path/perceive/perceive_visual/identity/identity_policy/generate/verify/run/patterns/anomalies/graph/history/state）"}
+        return {"status": "error", "error": f"未知动作 {action}（可用: init/create/entity/path/perceive/perceive_visual/identity/identity_policy/generate/counterfactual/verify/verify_due/run/patterns/anomalies/graph/history/state）"}
 
     def world_learner(self, action: str, params: dict = None) -> dict:
         """自监督世界学习（里程碑3.2 · V-JEPA 式）：从观测序列无标注学转移函数——
@@ -14460,11 +14524,20 @@ class SpacetimeMemoryEngine:
         guarded_meta = [row.get("key") for row in data.get("engine_meta", [])
                         if row.get("key") in self.ENGINE_META_GUARDED_KEYS]
         id_log_rows = [row for row in data.get("action_logs", []) if row.get("id") is not None]
-        if (immutable_rows or guarded_meta or id_log_rows) and not verify_designer(designer_key):
+        designer_todos = data.get("designer_todos", [])
+        todo_reports = [row for row in data.get("action_logs", [])
+                        if row.get("action_type") == "designer_todo_reported"]
+        restores_todos = bool(designer_todos or todo_reports)
+        restores_governance = bool(guarded_meta or id_log_rows or restores_todos)
+        if (immutable_rows or restores_governance) and not verify_designer(designer_key):
             raise PermissionError(
                 "D-007 设计者认证失败：备份含需密钥治理面行（不可变层 "
                 f"{len(immutable_rows)} 条 / engine_meta 治理快照 {len(guarded_meta)} 条 / "
-                f"action_logs 带 id 行 {len(id_log_rows)} 条）（fail-closed，零落库）")
+                f"action_logs 带 id 行 {len(id_log_rows)} 条 / "
+                f"设计者待办 {len(designer_todos)} 条 / 交接记录 {len(todo_reports)} 条）"
+                "（fail-closed，零落库）")
+        if restores_todos and self.store.role != Role.PRIMARY:
+            raise PermissionError("只有 PRIMARY 可恢复设计者待办")
         # #586：实例角色闸（与上方密钥闸并列的第二道，同族旁路面）——备份含
         # **共享层**（anchor/structure）行时非 PRIMARY 不得导入，即便持有效密钥。
         # 旧实现只验密钥 ⇒ SUB + 密钥导入含 `structure` 行的备份即在本实例落
@@ -14881,11 +14954,13 @@ class SpacetimeMemoryEngine:
                          "protections_row": _ow["protections_row"],
                          "old_tags": _ow["old_tags"]})
         # ③ 硬配套：审计只追加（`action_logs` 无更新/删除路径）。
-        if guarded_meta or id_log_rows:
+        if restores_governance:
             self.store.log_action(
                 "import_governance_override",
                 f"经密钥放行导入治理面行：engine_meta 快照 {len(guarded_meta)} 条 / "
-                f"action_logs 带 id 行 {len(id_log_rows)} 条（#479：须事后复核）",
+                f"action_logs 带 id 行 {len(id_log_rows)} 条 / "
+                f"设计者待办 {len(designer_todos)} 条 / "
+                f"交接记录 {len(todo_reports)} 条（须事后复核）",
                 outcome={"requires_review": True})
         if immutable_rows:
             self.store.log_action(
@@ -14948,7 +15023,7 @@ class SpacetimeMemoryEngine:
                 "discarded_keys": discarded,
                 "missing_columns": missing_columns,
                 "immutable_rows": [i for i in immutable_rows if i],
-                "requires_review": bool(immutable_rows or guarded_meta or id_log_rows),
+                "requires_review": bool(immutable_rows or restores_governance),
                 "rejected_invalid_layer": {"count": len(rejected_layer),
                                            "sample": rejected_layer[:20]},
                 # #721：值形状面上报（新增键，与 #652② 加 `missing_columns` 同例）。
@@ -15410,16 +15485,12 @@ class SpacetimeMemoryEngine:
         return self.store.get_escalation_point_by_code(code)
 
     def list_designer_todos(self, status: str = None) -> List[Dict]:
-        """列「待设计者裁决」待办（#130 路 B · **只读**列举面）。
-
-        ★**消费方尚未接线**（如实标注）：本方法只列举、不推进状态——仓内**没有**
-        任何位置读 `designer_todos` 并把 `status` 由 `open` 推进到 `consumed`
-        （`consumed_at` 因此恒为 NULL）。推进方向按 #130 裁定帖对齐本仓既有的设计者
-        终裁唯一合规通路 `propose → verify → adjudicate`；**具体消费点与状态推进
-        语义属未决语义题**（裁定帖「存疑」节自陈未给出），故本件只提供这一只读接口，
-        不擅自接线（见 `LayeredStore.add_designer_todo` docstring）。
-        """
+        """列出设计者待办，reported 表示已交接、待裁决。"""
         return self.store.list_designer_todos(status)
+
+    def consume_designer_todos(self, *, limit: int = 32) -> List[str]:
+        """由 PRIMARY 把一批 ESC-002 待办交接给裁决者。"""
+        return self.store.consume_designer_todos(limit=limit)
 
     def add_escalation_point(self, code: str, trigger: str, condition: str,
                              action: str, severity: str = "medium",
@@ -16221,6 +16292,8 @@ class SpacetimeMemoryEngine:
     def run_maintenance_cycle(self, decay_factor: float = 0.02) -> Dict:
         """P1-4 睡眠巩固：提升 + 衰减 + 巩固 + 归纳（一次维护周期）
 
+        PRIMARY 在周期末交接一批 ESC-002 待办，已交接 ID 见 `designer_todos_reported`。
+
         #214（路 A · 接进维护周期）：本方法新增第一步
         `promote_context_memories`——「短期先进情境层 → 睡眠巩固时再评估提升 → 不够格的自然遗忘」
         这一三段式（`longterm_gate` 文件头与 `promote_context_memories` docstring 同款）
@@ -16249,8 +16322,13 @@ class SpacetimeMemoryEngine:
         self.decay_cycle(decay_factor)
         cstats = self.consolidate_cycle()
         induced = self.induce_concepts()
-        return {"promote": len(promoted), "decay": decay_factor,
-                "consolidation": cstats, "induced_concepts": len(induced)}
+        result = {"promote": len(promoted), "decay": decay_factor,
+                  "consolidation": cstats, "induced_concepts": len(induced)}
+        if self.store.role == Role.PRIMARY:
+            reported = self.consume_designer_todos()
+            if reported:
+                result["designer_todos_reported"] = reported
+        return result
 
     # ==================== 衰减与维护 ====================
 

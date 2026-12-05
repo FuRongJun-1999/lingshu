@@ -64,14 +64,20 @@ def inflate_obstacles(occ: Array, radius_vox: int = 1) -> Array:
     r = int(radius_vox)
     if r <= 0:
         return occ_b.copy()
-    nx, ny, nz = occ_b.shape
     out = occ_b.copy()
-    pts = np.argwhere(occ_b)
-    for ix, iy, iz in pts:
-        x0, x1 = max(0, int(ix) - r), min(nx, int(ix) + r + 1)
-        y0, y1 = max(0, int(iy) - r), min(ny, int(iy) + r + 1)
-        z0, z1 = max(0, int(iz) - r), min(nz, int(iz) + r + 1)
-        out[x0:x1, y0:y1, z0:z1] = True
+    # A Chebyshev ball is a product of three intervals. Grow each interval with
+    # overlapping shifts so work does not depend on the number of occupied cells.
+    for axis, size in enumerate(out.shape):
+        cells = np.moveaxis(out, axis, 0)
+        radius = min(r, size - 1)
+        covered = 0
+        while covered < radius:
+            # A shift must reach the next unfilled cell even at a clipped edge.
+            shift = min(covered + 1, radius - covered)
+            previous = cells.copy()
+            cells[shift:] |= previous[:-shift]
+            cells[:-shift] |= previous[shift:]
+            covered += shift
     return out
 
 
@@ -155,6 +161,19 @@ def plan_3d_path(
     smooth: bool = True,
 ) -> Dict[str, Any]:
     """在三态栅格上执行 26-邻域 3D A* 路径规划。"""
+    result = plan_first_reachable_path(vis_grid, bounds, start_world, [goal_world],
+                                       allow_unknown=allow_unknown, safety_radius_vox=safety_radius_vox,
+                                       smooth=smooth)
+    result.pop("goal_index", None)
+    return result
+
+
+def plan_first_reachable_path(
+    vis_grid: Array, bounds: Tuple[Sequence[float], Sequence[float]],
+    start_world: Sequence[float], goals: Sequence[Sequence[float]], *,
+    allow_unknown: bool = False, safety_radius_vox: int = 1, smooth: bool = True,
+) -> Dict[str, Any]:
+    """Plan to the first reachable goal in caller-supplied priority order."""
     grid = np.asarray(vis_grid)
     if grid.ndim != 3 or not grid.size:
         raise WorldPlannerError("vis_grid 必须是非空 3D 数组")
@@ -163,10 +182,10 @@ def plan_3d_path(
     shape = grid.shape
     try:
         limits = np.asarray(bounds, dtype=np.float64)
-        endpoints = np.asarray((start_world, goal_world), dtype=np.float64)
+        endpoints = np.asarray([start_world, *goals], dtype=np.float64)
     except (TypeError, ValueError, OverflowError) as exc:
         raise WorldPlannerError("边界和起终点必须是有限的三维坐标") from exc
-    if limits.shape != (2, 3) or endpoints.shape != (2, 3):
+    if limits.shape != (2, 3) or endpoints.shape != (1 + len(goals), 3):
         raise WorldPlannerError("边界和起终点必须是有限的三维坐标")
     if not np.isfinite(limits).all() or not np.isfinite(endpoints).all():
         raise WorldPlannerError("边界和起终点必须是有限的三维坐标")
@@ -175,17 +194,62 @@ def plan_3d_path(
         span = upper - lower
     if not np.isfinite(span).all() or (span < 0).any() or ((span == 0) & (np.asarray(shape) > 1)).any():
         raise WorldPlannerError("栅格边界与体素维度不一致")
-    if ((endpoints < lower) | (endpoints > upper)).any():
+    outside = ((endpoints < lower) | (endpoints > upper)).any(axis=1)
+    if outside[0] or (len(goals) and outside[1:].all()):
         return {"ok": False, "reason": "起点或终点位于栅格边界外"}
 
     occ = inflate_obstacles(grid == OCCUPIED, radius_vox=int(safety_radius_vox))
     blocked = occ if allow_unknown else (occ | (grid == UNKNOWN))
     world_bounds = (lower, upper)
-    start, goal = (world_to_grid(point, world_bounds, shape) for point in endpoints)
-    if blocked[start]:
+    start = world_to_grid(endpoints[0], world_bounds, shape)
+    if not _endpoint_clear(endpoints[0], start, world_bounds, blocked):
         return {"ok": False, "reason": "起点位于障碍或禁行区"}
-    if blocked[goal]:
-        return {"ok": False, "reason": "终点位于障碍或禁行区"}
+    reachable = None
+    reason = "未找到无碰撞路径"
+    for index, point in enumerate(endpoints[1:]):
+        if outside[index + 1]:
+            reason = "起点或终点位于栅格边界外"
+            continue
+        goal = world_to_grid(point, world_bounds, shape)
+        if not _endpoint_clear(point, goal, world_bounds, blocked):
+            reason = "终点位于障碍或禁行区"
+            continue
+        if reachable is not None and goal not in reachable:
+            continue
+        grid_path, reachable = _search_grid(blocked, start, goal, smooth)
+        if grid_path:
+            points = np.asarray([grid_to_world(idx, world_bounds, shape) for idx in grid_path])
+            length = np.linalg.norm(np.diff(points, axis=0), axis=1).sum()
+            return {"ok": True, "goal_index": index, "grid_path": grid_path, "world_path": points,
+                    "n_waypoints": len(points), "path_length_m": round(float(length), 4)}
+        reason = "未找到无碰撞路径"
+    return {"ok": False, "reason": reason}
+
+
+def _endpoint_clear(point, cell, bounds, blocked):
+    """Check every closed voxel touched by an exact world endpoint."""
+    if blocked[cell]:
+        return False
+    lower, upper = bounds
+    span = upper - lower
+    normalized = np.divide(point - lower, span, out=np.zeros(3), where=span > 0)
+    coordinates = normalized * (np.asarray(blocked.shape) - 1)
+    touching = []
+    for coordinate, index in zip(coordinates, cell):
+        lo = math.floor(coordinate)
+        # Permit a few rounding units from converting the world coordinate.
+        if abs(coordinate - lo - .5) <= 4 * math.ulp(max(1., abs(coordinate))):
+            touching.append((lo, lo + 1))
+        else:
+            touching.append((index,))
+    return not any(blocked[neighbor] for neighbor in product(*touching))
+
+
+def _search_grid(blocked, start, goal, smooth):
+    if start == goal:
+        return [start], None
+    if smooth and _line_clear(start, goal, blocked):
+        return [start, goal], None
 
     def h_fn(a: Tuple[int, int, int]) -> float:
         return math.sqrt((a[0] - goal[0]) ** 2 + (a[1] - goal[1]) ** 2 + (a[2] - goal[2]) ** 2)
@@ -194,7 +258,7 @@ def plan_3d_path(
     g_score: Dict[Tuple[int, int, int], float] = {start: 0.0}
     came_from: Dict[Tuple[int, int, int], Tuple[int, int, int]] = {}
     closed: set = set()
-    nx, ny, nz = shape
+    nx, ny, nz = blocked.shape
 
     found = False
     while open_heap:
@@ -220,7 +284,8 @@ def plan_3d_path(
                 heapq.heappush(open_heap, (ng + h_fn(nxt), ng, nxt))
 
     if not found:
-        return {"ok": False, "reason": "未找到无碰撞路径"}
+        # A failed A* has visited the entire connected component of the start.
+        return [], closed
 
     raw_path = [goal]
     cur = goal
@@ -230,12 +295,4 @@ def plan_3d_path(
     raw_path.reverse()
 
     final_grid = _shortcut_path(raw_path, blocked) if smooth else raw_path
-    world_pts = np.asarray([grid_to_world(idx, world_bounds, shape) for idx in final_grid], dtype=np.float64)
-    length = float(np.sum(np.linalg.norm(np.diff(world_pts, axis=0), axis=1))) if len(world_pts) > 1 else 0.0
-    return {
-        "ok": True,
-        "grid_path": final_grid,
-        "world_path": world_pts,
-        "n_waypoints": len(world_pts),
-        "path_length_m": round(length, 4),
-    }
+    return final_grid, None
