@@ -20,8 +20,10 @@ V2_MODEL_VERSION = "hex-region-2-c17d0d94-e4d15ad1-0ce9486e"
 MODEL_VERSION = "hex-region-3-c17d0d94-e4d15ad1-0ce9486e"
 LONGTERM_MODEL_VERSION = "hex-region-4-c17d0d94-e4d15ad1-0ce9486e"
 V5_MODEL_VERSION = "hex-region-5-c17d0d94-e4d15ad1-0ce9486e"
-VERIFIED_MODEL_VERSION = "hex-region-6-c17d0d94-e4d15ad1-0ce9486e"
-VERIFIED_MODELS = (V5_MODEL_VERSION, VERIFIED_MODEL_VERSION)
+V6_MODEL_VERSION = "hex-region-6-c17d0d94-e4d15ad1-0ce9486e"
+VERIFIED_MODEL_VERSION = "hex-region-7-c17d0d94-e4d15ad1-0ce9486e"
+MEMORY_MODELS = (V6_MODEL_VERSION, VERIFIED_MODEL_VERSION)
+VERIFIED_MODELS = (V5_MODEL_VERSION, *MEMORY_MODELS)
 LONGTERM_MODELS = (LONGTERM_MODEL_VERSION, *VERIFIED_MODELS)
 APPEARANCE_PERIOD = 4
 # The executor starts threads on demand. Share its budget across simultaneous sessions.
@@ -673,7 +675,7 @@ class NativeTracker:
         self.color_weights = (fg - bg) / (fg + bg + 0.0005)
         self.color_separation = float((fg - bg) @ self.color_weights)
         self.first_moments = _foreground_moments(self.color_weights[bins])
-        if self.model == VERIFIED_MODEL_VERSION:
+        if self.model in MEMORY_MODELS:
             samples = None
             if state is not None:
                 entries = state.get("identity_samples")
@@ -686,7 +688,9 @@ class NativeTracker:
                             (samples and entry[0] - samples[-1][0] < AppearanceMemory.SAMPLE_INTERVAL)):
                         raise ValueError("原生跟踪检查点的外观样本帧号无效")
                     samples.append((entry[0], _restore(entry[1], "u1", (16, 16, 3))))
-            self.identity_memory = AppearanceMemory(grid, samples)
+            self.identity_memory = AppearanceMemory(
+                grid, samples, use_foreground_margin=self.model == VERIFIED_MODEL_VERSION
+            )
 
     def _verified_box(self, frame, box, bins, view):
         import cv2
@@ -716,7 +720,7 @@ class NativeTracker:
             grid = _color_grid(crop)
             bins = color_bins(grid)
             measured = self._verified_box(frame, box, bins, view)
-            if self.model == VERIFIED_MODEL_VERSION:
+            if self.model in MEMORY_MODELS:
                 if not self.identity_memory.accepts(grid, bins, self.frames, measured is not None):
                     return []
             elif measured is None:
@@ -737,7 +741,7 @@ class NativeTracker:
             ),
             **({} if self.legacy else {"frames": self.frames}),
             **({"identity_samples": [[s.frame, _encode(s.tile, "u1")] for s in self.identity_memory.samples]}
-               if self.model == VERIFIED_MODEL_VERSION else {}),
+               if self.model in MEMORY_MODELS else {}),
             "misses": self.misses,
             "observers": {o.name: o.state() for o in self.observers},
             "view": _encode(self.view, "u1"),

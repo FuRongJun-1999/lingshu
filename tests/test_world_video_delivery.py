@@ -269,6 +269,24 @@ def test_appearance_memory_is_bounded_and_restores_recent_samples(video_backend)
     assert NativeTracker(roi, historical, verify_identity=True).state() == historical
 
 
+@pytest.mark.parametrize("verified", [False, True])
+def test_foreground_margin_can_recognize_a_target_against_a_changed_background(video_backend, verified):
+    from lingshu.world_video.identity import AppearanceMemory, color_bins
+
+    # The darker half of the first target shares the color of its original background.
+    anchor = np.full((40, 40, 3), 32, dtype=np.uint8)
+    anchor[12:28, 20:28] = 96
+    changed = np.full_like(anchor, 224)
+    changed[12:28, 12:28] = 32
+    similar_surround = np.full_like(anchor, 32)
+    old = AppearanceMemory(anchor)
+    new = AppearanceMemory(anchor, use_foreground_margin=True)
+
+    assert not old.accepts(changed, color_bins(changed), 2, verified)
+    assert new.accepts(changed, color_bins(changed), 2, verified)
+    assert not new.accepts(similar_surround, color_bins(similar_surround), 3, verified)
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 def test_native_updates_follow_checkpoint_policy(video_backend, monkeypatch, legacy):
     from lingshu.world_video.native_tracker import LEGACY_MODEL_VERSION, NativeTracker

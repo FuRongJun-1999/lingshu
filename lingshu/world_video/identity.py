@@ -39,7 +39,8 @@ class AppearanceMemory:
     MAX_SAMPLES = 6
     SAMPLE_INTERVAL = 4
 
-    def __init__(self, anchor, samples=None):
+    def __init__(self, anchor, samples=None, *, use_foreground_margin=False):
+        self.use_foreground_margin = use_foreground_margin
         self.anchor = _appearance(1, anchor[12:28, 12:28].copy())
         background = _histogram(color_bins(anchor)[COLOR_RING])
         self.axis = self.anchor.foreground - background
@@ -59,16 +60,22 @@ class AppearanceMemory:
             # Only the independent first-frame verifier may teach future observations.
             if frame - self.samples[-1].frame >= self.SAMPLE_INTERVAL:
                 self.samples = (self.samples + [current._replace(tile=current.tile.copy())])[-self.MAX_SAMPLES:]
-            return (self.separation <= 0.12 or (contrast >= 0.08 and identity >= -0.10)
-                    or (pattern >= 0.15 and contrast >= -0.25))
-        if (contrast > 0.27 and identity > 0.12
+            if (self.separation <= 0.12 or (contrast >= 0.08 and identity >= -0.10)
+                    or (pattern >= 0.15 and contrast >= -0.25)):
+                return True
+        elif (contrast > 0.27 and identity > 0.12
                 and (pattern > 0.12 or current.foreground @ self.anchor.foreground > 0.92)):
             return True
-        if contrast >= 0.10:
+        elif contrast >= 0.10:
             for sample in self.samples:
                 if frame - sample.frame <= 48:
                     match = current.foreground @ sample.foreground
                     if (match >= 0.80 and match - background @ sample.foreground >= 0.12
                             and np.vdot(current.pattern, sample.pattern) >= 0.36):
                         return True
+        if self.use_foreground_margin:
+            # In a different scene the original background can resemble the target.
+            # Compare the candidate and its current surroundings to the foreground alone.
+            match = current.foreground @ self.anchor.foreground
+            return match >= 0.65 and match - background @ self.anchor.foreground >= 0.30
         return False
