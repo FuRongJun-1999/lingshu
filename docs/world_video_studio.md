@@ -50,9 +50,12 @@ python -m lingshu.world_video approach --target right --target-motion patrol --s
 
 “长时框选”使用相同的六张自训图。画面明显变化后，它会用首帧目标和最近接受的外观重新寻找位置。两段新增长视频中，它在 `carchase` 多命中 1,013 帧，在 `dog` 少命中 55 帧，合计增加 54 个缺失误报。命令行使用 `--mode native-longterm`，首次分析用新的会话文件，`resume` 读取会话保存的模式。[长时模式实测](testing/world-video-native/README.md#长时框选-v4)
 
+“遮挡核验”适用于更重视目标消失期间误报的视频。选中该模式并在首帧拖框后，工作台会用目标和周围背景的颜色区别复核后续观测。证据不足的帧会记录为未观测。两段新留出长视频上，缺失误报从长时框选的 3,302 帧降至 2,267 帧；VOT2018 短视频上的可见帧命中减少了 677 帧。命令行用 `--mode native-verified` 创建会话，暂停后可通过 `resume` 或工作台的“打开会话”继续。[遮挡、短时跟踪与 CPU 实测](testing/world-video-native/README.md#遮挡核验-v5)
+
 ```sh
 python -m lingshu.world_video analyze input.mp4 native.sqlite --mode native --roi 100 80 60 50
 python -m lingshu.world_video analyze input.mp4 longterm.sqlite --mode native-longterm --roi 100 80 60 50
+python -m lingshu.world_video analyze input.mp4 verified.sqlite --mode native-verified --roi 100 80 60 50
 ```
 
 在解压目录运行。输入支持 OpenCV 随包 FFmpeg 可解码的视频。验收覆盖 AVI、WebM、Matroska 和 MP4。
