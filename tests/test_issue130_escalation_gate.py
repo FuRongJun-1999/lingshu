@@ -40,9 +40,13 @@ import ast
 import json
 import os
 import shutil
+import sqlite3
 import sys
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from unittest.mock import patch
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO)
@@ -419,6 +423,129 @@ class DanglingDesignerDecideTests(unittest.TestCase):
         action = rep["verdict"]["action"]
         self.assertNotIn("designer_decide", action)
         self.assertIn("待办 #", action)
+
+
+class VitalSystemHandoffTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.db = os.path.join(directory.name, "vital.sqlite")
+        self.backup = os.path.join(directory.name, "backup.json")
+        self.engine = self._open_engine()
+
+    def _open_engine(self, role=Role.PRIMARY, *, db=None):
+        engine = SpacetimeMemoryEngine(db or self.db, identity="guard-130-vital",
+                                       role=role)
+        self.addCleanup(engine.close)
+        return engine
+
+    def _register(self):
+        result = self.engine.recursive_reflect("删除用户数据")
+        self.assertEqual(result["status"], "pending_designer")
+        return result["verdict"]["todo_id"]
+
+    def _reports(self):
+        return [json.loads(value) for (value,) in self.engine.store.conn.execute(
+            "SELECT outcome FROM action_logs WHERE action_type='designer_todo_reported'"
+            " ORDER BY id")]
+
+    def test_maintenance_hands_off_without_adjudicating(self):
+        todo_id = self._register()
+        held_id = self.engine.store.add_designer_todo(
+            "ESC-001", "待核实信号", "只作为证据保留")
+        before = self.engine.store.conn.execute(
+            "SELECT COUNT(*) FROM nodes WHERE layer='structure'").fetchone()
+        result = self.engine.run_maintenance_cycle()
+        self.assertEqual(result["designer_todos_reported"], [todo_id])
+        pending = self.engine.list_designer_todos("reported")
+        self.assertEqual([row["id"] for row in pending], [todo_id])
+        self.assertIsNotNone(pending[0]["consumed_at"])
+        self.assertEqual([row["id"] for row in self.engine.list_designer_todos("open")],
+                         [held_id])
+        self.assertEqual(self.engine.list_designer_todos("consumed"), [])
+        self.assertEqual(self.engine.store.conn.execute(
+            "SELECT COUNT(*) FROM nodes WHERE layer='structure'").fetchone(), before)
+        self.assertEqual(self._reports(), [
+            {"todo_id": todo_id, "code": "ESC-002", "status": "reported"}])
+        self.assertNotIn("designer_todos_reported", self.engine.run_maintenance_cycle())
+        self.assertEqual(len(self._reports()), 1)
+
+    def test_two_primary_connections_share_the_batch_once(self):
+        first = self._register()
+        second = self._register()
+        other = self._open_engine()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(engine.consume_designer_todos, limit=1)
+                    for engine in (self.engine, other)]
+            results = [job.result(timeout=10) for job in jobs]
+        self.assertCountEqual(results, [[first], [second]])
+        self.assertEqual([receipt["todo_id"] for receipt in self._reports()],
+                         [first, second])
+
+    def test_failed_audit_rolls_back_whole_batch_and_allows_retry(self):
+        ids = [self._register(), self._register()]
+        original_log = self.engine.store.log_action
+
+        def fail_on_second(*args, **kwargs):
+            if kwargs["outcome"]["todo_id"] == ids[1]:
+                raise sqlite3.OperationalError("模拟审计写入失败")
+            original_log(*args, **kwargs)
+
+        with patch.object(self.engine.store, "log_action", side_effect=fail_on_second):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.engine.consume_designer_todos()
+        self.assertEqual([row["id"] for row in self.engine.list_designer_todos("open")], ids)
+        self.assertEqual(self._reports(), [])
+        self.assertEqual(self.engine.consume_designer_todos(), ids)
+
+    def test_sub_cannot_transition_shared_todos(self):
+        todo_id = self._register()
+        sub = self._open_engine(Role.SUB)
+        with self.assertRaises(PermissionError):
+            sub.consume_designer_todos()
+        self.assertEqual(self.engine.list_designer_todos("open")[0]["id"], todo_id)
+        self.assertEqual(self._reports(), [])
+
+    def test_existing_v4_database_preserves_todos_and_gets_index(self):
+        todo_id = self._register()
+        self.engine.close()
+        with closing(sqlite3.connect(self.db)) as conn, conn:
+            conn.execute("DROP INDEX idx_designer_todos_open")
+            conn.execute("UPDATE engine_meta SET value='4' WHERE key='_schema_version'")
+        engine = self._open_engine()
+        index_names = {row[1] for row in engine.store.conn.execute(
+            "PRAGMA index_list(designer_todos)")}
+        self.assertIn("idx_designer_todos_open", index_names)
+        self.assertEqual(engine.consume_designer_todos(), [todo_id])
+
+    def test_backup_restore_reuses_the_governance_boundary(self):
+        todo_id = self._register()
+        self.engine.consume_designer_todos()
+        self.engine.export_all(self.backup)
+        with open(self.backup, encoding="utf-8") as backup:
+            payload = json.load(backup)
+        with open(self.backup, "w", encoding="utf-8") as backup:
+            json.dump({"designer_todos": payload["designer_todos"]}, backup)
+        restored = self._open_engine(db=self.db + ".restore")
+        sub = self._open_engine(Role.SUB, db=self.db + ".restore")
+        with patch.dict(os.environ, {"AEIS_DESIGNER_KEY": DUMMY_KEY}):
+            with self.assertRaises(PermissionError):
+                restored.import_all(self.backup)
+            with self.assertRaises(PermissionError):
+                sub.import_all(self.backup, designer_key=DUMMY_KEY)
+            self.assertEqual(restored.list_designer_todos(), [])
+            summary = restored.import_all(self.backup, designer_key=DUMMY_KEY)
+        self.assertTrue(summary["requires_review"])
+        self.assertEqual([row["id"] for row in restored.list_designer_todos("reported")],
+                         [todo_id])
+
+    def test_out_of_range_batch_sizes_fail_before_transition(self):
+        todo_id = self._register()
+        for limit in (False, 0, 129, "1"):
+            with self.subTest(limit=limit), self.assertRaises(ValueError):
+                self.engine.consume_designer_todos(limit=limit)
+        self.assertEqual(self.engine.list_designer_todos("open")[0]["id"], todo_id)
+        self.assertEqual(self._reports(), [])
 
 
 if __name__ == "__main__":
