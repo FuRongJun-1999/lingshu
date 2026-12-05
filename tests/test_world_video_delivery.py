@@ -214,6 +214,48 @@ def test_native_recovers_relocated_target_after_an_empty_shot(video_backend):
     assert resumed.state() == tracker.state()
 
 
+def test_native_edge_search_confirms_after_resume(video_backend):
+    import cv2
+    from lingshu.world_video.geometry import iou
+    from lingshu.world_video.native_tracker import NativeTracker, V7_MODEL_VERSION
+
+    rng = np.random.default_rng(4821)
+    texture = cv2.resize(rng.integers(20, 255, (8, 6, 3), dtype=np.uint8),
+                         (24, 32), interpolation=cv2.INTER_NEAREST)
+    empty = np.full((144, 192, 3), 65, dtype=np.uint8)
+    first, returned = empty.copy(), empty.copy()
+    first[22:54, :24] = returned[85:117, 142:166] = texture
+    roi = [0, 22, 24, 32]
+    tracker = NativeTracker(roi, verify_identity=True)
+    assert tracker.observe(first)
+    assert tracker.observe(empty) == []
+    assert tracker.observe(empty) == []
+    # Two observers last saw a partially clipped target moving off the left edge.
+    for observer in tracker.observers[:2]:
+        observer.xy[0] = 1
+    historical = NativeTracker(roi, dict(tracker.state(), model=V7_MODEL_VERSION))
+    for model in (historical, tracker):
+        assert model.observe(empty) == []
+    assert "edge_search" not in historical.state()
+    assert tracker.state()["edge_search"] is None
+    assert tracker.observe(empty) == []
+    tracker.observe(returned)
+    saved = json.loads(json.dumps(tracker.state()))
+    assert iou(saved["edge_search"], [142, 85, 24, 32]) >= 0.7
+    # An intervening blank frame invalidates the proposal.
+    interrupted = NativeTracker(roi, saved)
+    assert interrupted.observe(empty) == []
+    assert interrupted.state()["edge_search"] is None
+    resumed = NativeTracker(roi, saved)
+    result = tracker.observe(returned)
+    assert result and iou(result[0]["box"], [142, 85, 24, 32]) >= 0.7
+    assert resumed.observe(returned) == result
+    assert resumed.state() == tracker.state() and "edge_search" not in tracker.state()
+    for invalid in ([], [True, 0, 24, 32], [1, 2, 0, 32]):
+        with pytest.raises(ValueError, match="出画重搜"):
+            NativeTracker(roi, dict(saved, edge_search=invalid))
+
+
 def test_longterm_color_evidence_hides_background_and_refines_a_visible_box(video_backend):
     from lingshu.world_video.geometry import center, iou
     from lingshu.world_video.native_tracker import CONTEXT, LONGTERM_MODEL_VERSION, NativeTracker, _appearance, _crop

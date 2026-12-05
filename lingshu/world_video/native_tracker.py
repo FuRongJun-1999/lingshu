@@ -21,8 +21,9 @@ MODEL_VERSION = "hex-region-3-c17d0d94-e4d15ad1-0ce9486e"
 LONGTERM_MODEL_VERSION = "hex-region-4-c17d0d94-e4d15ad1-0ce9486e"
 V5_MODEL_VERSION = "hex-region-5-c17d0d94-e4d15ad1-0ce9486e"
 V6_MODEL_VERSION = "hex-region-6-c17d0d94-e4d15ad1-0ce9486e"
-VERIFIED_MODEL_VERSION = "hex-region-7-c17d0d94-e4d15ad1-0ce9486e"
-MEMORY_MODELS = (V6_MODEL_VERSION, VERIFIED_MODEL_VERSION)
+V7_MODEL_VERSION = "hex-region-7-c17d0d94-e4d15ad1-0ce9486e"
+VERIFIED_MODEL_VERSION = "hex-region-8-c17d0d94-e4d15ad1-0ce9486e"
+MEMORY_MODELS = (V6_MODEL_VERSION, V7_MODEL_VERSION, VERIFIED_MODEL_VERSION)
 VERIFIED_MODELS = (V5_MODEL_VERSION, *MEMORY_MODELS)
 LONGTERM_MODELS = (LONGTERM_MODEL_VERSION, *VERIFIED_MODELS)
 APPEARANCE_PERIOD = 4
@@ -663,6 +664,16 @@ class NativeTracker:
             _restore(state["full_color"], "<f4", (512,)) if state else None
         )
         self.divergence = list(state["divergence"]) if state else [0, 0, 0]
+        self.search_after_exit = (
+            self.model == VERIFIED_MODEL_VERSION and state is not None and "edge_search" in state
+        )
+        self.reentry_box = state["edge_search"] if self.search_after_exit else None
+        if self.reentry_box is not None and (
+            not isinstance(self.reentry_box, list) or len(self.reentry_box) != 4
+            or any(type(v) is not int or v < 0 for v in self.reentry_box)
+            or min(self.reentry_box[2:]) < 1
+        ):
+            raise ValueError("原生跟踪检查点中的出画重搜状态无效")
         if state and self.model in VERIFIED_MODELS:
             self._prepare_identity(state)
 
@@ -689,7 +700,7 @@ class NativeTracker:
                         raise ValueError("原生跟踪检查点的外观样本帧号无效")
                     samples.append((entry[0], _restore(entry[1], "u1", (16, 16, 3))))
             self.identity_memory = AppearanceMemory(
-                grid, samples, use_foreground_margin=self.model == VERIFIED_MODEL_VERSION
+                grid, samples, use_foreground_margin=self.model in (V7_MODEL_VERSION, VERIFIED_MODEL_VERSION)
             )
 
     def _verified_box(self, frame, box, bins, view):
@@ -742,6 +753,7 @@ class NativeTracker:
             **({} if self.legacy else {"frames": self.frames}),
             **({"identity_samples": [[s.frame, _encode(s.tile, "u1")] for s in self.identity_memory.samples]}
                if self.model in MEMORY_MODELS else {}),
+            **({"edge_search": self.reentry_box} if self.search_after_exit else {}),
             "misses": self.misses,
             "observers": {o.name: o.state() for o in self.observers},
             "view": _encode(self.view, "u1"),
@@ -757,7 +769,7 @@ class NativeTracker:
                 obs.miss()
         return []
 
-    def _find_after_cut(self, frame):
+    def _find_after_cut(self, frame, *, anchor_only=False):
         """Locate a saved appearance without using the preceding shot's coordinates."""
         import cv2
 
@@ -794,7 +806,9 @@ class NativeTracker:
             and (position < dims).all()
         ):
             return position, extent, crop, view, confidence
-        references = ((key.anchor_view, first_size), (self.view, key.size))
+        references = [(key.anchor_view, first_size)]
+        if not anchor_only:
+            references.append((self.view, key.size))
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         best = None
         best_score = 0.69
@@ -849,6 +863,30 @@ class NativeTracker:
         found = self._find_after_cut(frame)
         if found is None:
             return self._miss()
+        return self._accept_recovery(frame, scene, background, found)
+
+    def _after_exit(self, frame):
+        # Keep local tracking live and confirm a distant proposal on the very next frame.
+        if self.reentry_box is None and self.frames % 6:
+            return None
+        found = self._find_after_cut(frame, anchor_only=True)
+        if found is None or found[-1] < 0.82:
+            self.reentry_box = None
+            return None
+        xy, size = found[:2]
+        box = clip_box((*(xy - size / 2), *size), frame.shape[1], frame.shape[0])
+        if self.reentry_box is None or iou(self.reentry_box, box) < 0.5:
+            self.reentry_box = box
+            return None
+        self.search_after_exit = False
+        self.reentry_box = None
+        if not self.misses:
+            tracked = [(*(o.xy - o.size / 2), *o.size) for o in self.observers]
+            if sum(iou(previous, box) >= 0.5 for previous in tracked) >= 2:
+                return None
+        return found
+
+    def _accept_recovery(self, frame, scene, background, found):
         xy, size, crop, view, score = found
         box = clip_box((*(xy - size / 2), *size), frame.shape[1], frame.shape[0])
         adaptive = _fit_filter(crop)
@@ -905,6 +943,15 @@ class NativeTracker:
             ]
 
         self.frames += 1
+        if self.model == VERIFIED_MODEL_VERSION and self.misses == 2 and not self.search_after_exit:
+            dims = np.asarray([frame.shape[1], frame.shape[0]])
+            # A clipped target can leave a confident local match on nearby scenery.
+            edges = [np.r_[o.xy / o.size, (dims - o.xy) / o.size] < 0.25 for o in self.observers]
+            self.search_after_exit = bool(np.any(np.sum(edges, axis=0) >= 2))
+        if self.search_after_exit:
+            found = self._after_exit(frame)
+            if found is not None:
+                return self._accept_recovery(frame, scene, background, found)
         brightness_change = cv2.absdiff(background, self.background).mean()
         structure = cv2.matchTemplate(
             background, self.background, cv2.TM_CCOEFF_NORMED
