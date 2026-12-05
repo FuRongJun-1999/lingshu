@@ -48,15 +48,8 @@
     self.entities.items()` 的迭代序即插入序，① `_decide` 按该序从共享 `_rng`
     取随机数；② 决策读目标 `pos` 后同循环写回 ⇒ 先动者改变后动者依据。故
     「确定性随机（可复现）」的承诺只在**同一插入顺序**下成立。
-    · 修复取向（排序 / 决策-行动分相 / 每实体 rng）属**设计裁定**（会改变既有
-      实验数值；`.tmp/待裁清单_20261010.md` #428「修复取向需设计者裁」），本件
-      **不改数值行为**——只钉住「契约如实声明」：step docstring 显式写明插入序
-      依赖、模块不再含无条件「确定性随机（可复现）」承诺，且同插入序仍逐位可
-      复现（不得为消除顺序依赖而引入 uuid4 排序这类新的不可复现源）。
-    · 判据来源：issue #428 正文（其判据即「:86 注释自称『可复现』但该确定性只
-      保证同插入顺序可复现」）+ `.tmp/待裁清单_20261010.md` 边界件 #428。
-    · 削掉的判别力：本件不主张「轨迹已顺序无关」——顺序无关化的判别力留给
-      设计裁定后的后续件。
+    · #428 裁定保留默认插入序。校验同序复现、换序时的随机数分配，以及纯确定性
+      追逐中同一 tick 内后决策实体读取更新后目标位置的语义。
 
 运行（lingshu 仓根）：
     python -X utf8 tests/test_issue193_249_347_398_424_scene_sim_guard.py
@@ -402,7 +395,7 @@ def _wander_map(order, n=1):
 
 
 def _seek_flee_traj(order, n=12):
-    """seek/flee 场景：按**插入序**返回每 tick 全部实体位置（与 eid 无关）。"""
+    """按类别对齐每 tick 的位置，便于比较同一实体的轨迹。"""
     s = SceneSimulator(size=24, ground_level=1)
     s.create_scene(trees=0, water=False)
     ids = [s.add_entity(category=c, behavior=b, pos=p, speed=1.0, goal="")
@@ -416,12 +409,25 @@ def _seek_flee_traj(order, n=12):
     out = []
     for _ in range(n):
         s.step()
-        out.append(tuple(round(x, 6) for e in ids for x in s.entities[e].pos))
+        out.append({s.entities[e].category: s.entities[e].pos for e in ids})
     return tuple(out)
 
 
+def _seek_chain_positions(order):
+    s = SceneSimulator(size=24, ground_level=1)
+    s.create_scene(trees=0, water=False)
+    positions = {"chaser": (2, 1.5, 3), "target": (8, 1.5, 3), "anchor": (8, 1.5, 10)}
+    ids = {name: s.add_entity(category=name, behavior="seek", pos=positions[name], speed=1)
+           for name in order}
+    s.entities[ids["chaser"]].goal = ids["target"]
+    s.entities[ids["target"]].goal = ids["anchor"]
+    s.entities[ids["anchor"]].goal = ids["anchor"]
+    s.step()
+    return {name: s.entities[eid].pos for name, eid in ids.items()}
+
+
 def group_428_order_contract():
-    print("\n#428：轨迹依赖实体插入顺序 —— 契约必须如实声明（不改数值行为）")
+    print("\n#428：默认步进按实体插入顺序")
     doc = SceneSimulator.step.__doc__ or ""
     ok("#428-A1 step docstring 显式声明『插入顺序』依赖（修前无此声明）",
        "插入顺序" in doc, doc.strip()[:60])
@@ -440,6 +446,15 @@ def group_428_order_contract():
     Y = _wander_map([("dog", (10.0, 1.5, 10.0)), ("cat", (6.0, 1.5, 6.0))])
     ok("#428-B2 声明如实：换插入序 wander 随机数分配确变（docstring 所述为真）",
        X != Y, (X, Y))
+    first = _seek_chain_positions(("chaser", "target", "anchor"))
+    second = _seek_chain_positions(("target", "chaser", "anchor"))
+    ok("#428-B3 纯 seek 追逐：后决策的实体读到同 tick 内目标更新后的位置",
+       first["target"] == second["target"] == (8., 1.5, 4.) and
+       first["chaser"] == (3., 1.5, 3.) and second["chaser"][2] > first["chaser"][2],
+       (first, second))
+    swapped = _seek_flee_traj(o[::-1])
+    ok("#428-B4 以类别对齐后，换序的 seek/flee 轨迹仍有差异",
+       t1 != swapped, (t1[-1], swapped[-1]))
 
 
 def run_checks():
