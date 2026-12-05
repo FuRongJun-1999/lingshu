@@ -13,7 +13,7 @@ import re
 import numpy as np
 import pytest
 
-from lingshu.nn.stcnn import frames_to_voxel
+from lingshu.nn.stcnn import extract_motion_trajectory, frames_to_voxel
 
 
 def _frames(vals):
@@ -48,3 +48,29 @@ def test_f23_18_docstring_declares_zero_tolerance():
     doc = inspect.getsource(frames_to_voxel)
     assert "#942 清单" in doc and "零容差" in doc, (
         "域判定缺「零容差精确比较」的如实声明（F23-18）")
+
+
+def test_f23_18_float_just_below_zero_uses_min_max():
+    vals = [-1e-9, 0.25, 0.5]
+    a = frames_to_voxel(_frames(vals))
+    np.testing.assert_allclose(a[:, 0, 0], [0.0, 0.5, 1.0])
+
+
+@pytest.mark.parametrize("channels", [None, 3], ids=["gray", "rgb"])
+def test_f23_19_26_dark_uint8_uses_full_scale(channels):
+    frames = np.zeros((3, 4, 5), dtype=np.uint8)
+    frames[1, 1:3, 1:3] = 1
+    if channels is not None:
+        frames = np.repeat(frames[..., None], channels, axis=-1)
+
+    voxel = frames_to_voxel(list(frames), width=4, height=3)
+    assert voxel.shape == (3, 3, 4)
+    assert voxel.dtype == np.float32
+    assert voxel.max() == pytest.approx(1.0 / 255.0)
+    assert frames_to_voxel(frames.astype(np.float32)).max() == 1.0
+
+    trajectory = extract_motion_trajectory(frames)
+    reference = extract_motion_trajectory(frames.astype(np.float32) / 255.0)
+    assert trajectory["motion_energy"] == reference["motion_energy"]
+    assert trajectory["visible_indices"] == reference["visible_indices"] == []
+    assert trajectory["primitives"]["moving"] is False

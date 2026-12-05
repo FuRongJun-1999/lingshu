@@ -12,6 +12,7 @@
 import numpy as np
 import pytest
 
+from lingshu.nn import hex_search
 from lingshu.nn.hex_cnn import image_to_grid
 from lingshu.nn.hex_hier import HexHierNet
 from lingshu.nn.hex_search import search_report
@@ -44,3 +45,27 @@ def test_f23_13_equal_lengths_pass():
     lat, metas = _data(n=2)
     out = search_report(_net(), lat, metas)
     assert "pos_hit_rate" in out
+
+
+def test_f23_13_recall_counts_distinct_truth_per_scene(monkeypatch):
+    hit = {"pos": "near", "obj": "cat"}
+    another_at_same_pos = {"pos": "near", "obj": "dog"}
+    missed = {"pos": "far", "obj": "dog"}
+    false_positive = {"pos": "other", "obj": "bird"}
+    detections = iter([[hit, dict(hit), false_positive], [hit]])
+    stats = {"visited": 1, "rejected": 0}
+    monkeypatch.setattr(hex_search, "recursive_search", lambda *args, **kwargs: (next(detections), stats))
+
+    out = search_report(None, np.zeros((2, 1)),
+                        [{"labels": [hit, dict(hit), another_at_same_pos, missed]},
+                         {"labels": [hit]}])
+    assert out["pos_hit_rate"] == 0.667
+    assert out["obj_match_rate"] == 0.5
+    assert out["pos_precision"] == out["obj_precision"] == 0.667
+    assert out["pos_false_positives"] == out["obj_false_positives"] == 1
+
+
+@pytest.mark.parametrize("meta", [{}, {"labels": None}, {"labels": [{"pos": "near"}]}])
+def test_f23_13_malformed_labels_have_scene_error(meta):
+    with pytest.raises(ValueError, match=r"metas\[0\]\['labels'\]"):
+        search_report(None, np.zeros((1, 1)), [meta])
