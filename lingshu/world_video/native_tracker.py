@@ -12,14 +12,17 @@ from lingshu.nn.hex_cnn import kernel_center_surround
 from lingshu.world.time_core import cred_blend, cred_step
 
 from .geometry import center, clip_box, iou
+from .identity import COLOR_RING, AppearanceMemory, color_bins
 
 ASSETS = Path(__file__).parent / "assets"
 LEGACY_MODEL_VERSION = "hex-region-1-c17d0d94-e4d15ad1-0ce9486e"
 V2_MODEL_VERSION = "hex-region-2-c17d0d94-e4d15ad1-0ce9486e"
 MODEL_VERSION = "hex-region-3-c17d0d94-e4d15ad1-0ce9486e"
 LONGTERM_MODEL_VERSION = "hex-region-4-c17d0d94-e4d15ad1-0ce9486e"
-VERIFIED_MODEL_VERSION = "hex-region-5-c17d0d94-e4d15ad1-0ce9486e"
-LONGTERM_MODELS = (LONGTERM_MODEL_VERSION, VERIFIED_MODEL_VERSION)
+V5_MODEL_VERSION = "hex-region-5-c17d0d94-e4d15ad1-0ce9486e"
+VERIFIED_MODEL_VERSION = "hex-region-6-c17d0d94-e4d15ad1-0ce9486e"
+VERIFIED_MODELS = (V5_MODEL_VERSION, VERIFIED_MODEL_VERSION)
+LONGTERM_MODELS = (LONGTERM_MODEL_VERSION, *VERIFIED_MODELS)
 APPEARANCE_PERIOD = 4
 # The executor starts threads on demand. Share its budget across simultaneous sessions.
 _WORKERS = ThreadPoolExecutor(max_workers=3, thread_name_prefix="native-observer")
@@ -39,8 +42,6 @@ LABEL = np.fft.rfft2(
 CELL_XY = (np.arange(128) - 63.5) / (128 / CONTEXT)
 INSIDE = (abs(CELL_XY[:, None]) < 0.50) & (abs(CELL_XY) < 0.50)
 OUTSIDE = (abs(CELL_XY[:, None]) > 0.60) | (abs(CELL_XY) > 0.60)
-COLOR_RING = np.ones((40, 40), dtype=bool)
-COLOR_RING[11:-11, 11:-11] = False
 COLOR_AXIS = (np.arange(10, 30) - 19.5) * (CONTEXT / 40)
 COLOR_WINDOW = np.exp(-2 * (COLOR_AXIS[:, None] ** 2 + COLOR_AXIS**2))
 
@@ -161,11 +162,10 @@ def _signature(pixels):
     return np.sqrt(hist / hist.sum())
 
 
-def _color_bins(crop):
+def _color_grid(crop):
     import cv2
 
-    grid = (cv2.resize(crop, (40, 40), interpolation=cv2.INTER_AREA) >> 5).astype(np.int32)
-    return grid[:, :, 0] * 64 + grid[:, :, 1] * 8 + grid[:, :, 2]
+    return cv2.resize(crop, (40, 40), interpolation=cv2.INTER_AREA)
 
 
 def _foreground_moments(evidence):
@@ -661,30 +661,44 @@ class NativeTracker:
             _restore(state["full_color"], "<f4", (512,)) if state else None
         )
         self.divergence = list(state["divergence"]) if state else [0, 0, 0]
-        if state and self.model == VERIFIED_MODEL_VERSION:
-            self._prepare_identity()
+        if state and self.model in VERIFIED_MODELS:
+            self._prepare_identity(state)
 
-    def _prepare_identity(self):
-        bins = _color_bins(self.observers[0].anchor_crop)
+    def _prepare_identity(self, state=None):
+        grid = _color_grid(self.observers[0].anchor_crop)
+        bins = color_bins(grid)
         target, surround = bins[14:26, 14:26], bins[COLOR_RING]
         fg = np.bincount(target.ravel(), minlength=512) / target.size
         bg = np.bincount(surround, minlength=512) / surround.size
         self.color_weights = (fg - bg) / (fg + bg + 0.0005)
         self.color_separation = float((fg - bg) @ self.color_weights)
         self.first_moments = _foreground_moments(self.color_weights[bins])
+        if self.model == VERIFIED_MODEL_VERSION:
+            samples = None
+            if state is not None:
+                entries = state.get("identity_samples")
+                if not isinstance(entries, list) or not 1 <= len(entries) <= AppearanceMemory.MAX_SAMPLES:
+                    raise ValueError("原生跟踪检查点的外观样本数量无效")
+                samples = []
+                for entry in entries:
+                    if (not isinstance(entry, list) or len(entry) != 2 or type(entry[0]) is not int
+                            or not 1 <= entry[0] <= self.frames or
+                            (samples and entry[0] - samples[-1][0] < AppearanceMemory.SAMPLE_INTERVAL)):
+                        raise ValueError("原生跟踪检查点的外观样本帧号无效")
+                    samples.append((entry[0], _restore(entry[1], "u1", (16, 16, 3))))
+            self.identity_memory = AppearanceMemory(grid, samples)
 
-    def _observation(self, frame, box, score, crop, view):
-        """Refine the reported measurement without feeding it back into the search."""
+    def _verified_box(self, frame, box, bins, view):
         import cv2
 
-        if self.model == VERIFIED_MODEL_VERSION and self.color_separation >= 0.50:
-            evidence = self.color_weights[_color_bins(crop)]
+        if self.color_separation >= 0.50:
+            evidence = self.color_weights[bins]
             separation = self.color_separation
             contrast = evidence[14:26, 14:26].mean() - evidence[COLOR_RING].mean()
             if contrast < 0.55 * (separation - 0.50):
                 pattern = cv2.matchTemplate(view, self.observers[0].anchor_view, cv2.TM_CCOEFF_NORMED).item()
                 if pattern < min(0.35, 0.15 + 0.25 * (separation - 0.50)):
-                    return []
+                    return None
             if separation >= 1.0 and contrast > 0 and self.first_moments is not None:
                 current = _foreground_moments(evidence)
                 initial_center, initial_spread, initial_area = self.first_moments
@@ -694,6 +708,21 @@ class NativeTracker:
                     extent = np.sqrt(np.clip(current[1] / initial_spread, 0.75, 1.30)) * size
                     origin = center(box) + offset - extent / 2
                     box = clip_box((*origin, *extent), frame.shape[1], frame.shape[0])
+        return box
+
+    def _observation(self, frame, box, score, crop, view):
+        """Refine only the reported observation. Search state keeps its own trajectory."""
+        if self.model in VERIFIED_MODELS:
+            grid = _color_grid(crop)
+            bins = color_bins(grid)
+            measured = self._verified_box(frame, box, bins, view)
+            if self.model == VERIFIED_MODEL_VERSION:
+                if not self.identity_memory.accepts(grid, bins, self.frames, measured is not None):
+                    return []
+            elif measured is None:
+                return []
+            if measured is not None:
+                box = measured
         return [{"label": "target", "box": box, "score": score, "template_id": "T00001"}]
 
     def state(self):
@@ -707,6 +736,8 @@ class NativeTracker:
                 else {}
             ),
             **({} if self.legacy else {"frames": self.frames}),
+            **({"identity_samples": [[s.frame, _encode(s.tile, "u1")] for s in self.identity_memory.samples]}
+               if self.model == VERIFIED_MODEL_VERSION else {}),
             "misses": self.misses,
             "observers": {o.name: o.state() for o in self.observers},
             "view": _encode(self.view, "u1"),
@@ -828,7 +859,7 @@ class NativeTracker:
         self.misses = 0
         self.divergence = [0, 0, 0]
         self.view, self.background, self.full_color = view, background, scene
-        if self.model == VERIFIED_MODEL_VERSION:
+        if self.model in VERIFIED_MODELS:
             crop = _crop(frame, center(box), np.asarray(box[2:]) * (CONTEXT / 128), 128)
             view = _appearance(crop)
         return self._observation(frame, box, score, crop, view)
@@ -860,7 +891,7 @@ class NativeTracker:
             ]
             initial_boxes = [future.result() for future in futures]
             box = initial_boxes[0]
-            if self.model == VERIFIED_MODEL_VERSION:
+            if self.model in VERIFIED_MODELS:
                 self._prepare_identity()
             self.view = _appearance(self.observers[0].anchor_crop)
             self.background, self.full_color = background, scene

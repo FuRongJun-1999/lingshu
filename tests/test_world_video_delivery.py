@@ -246,6 +246,29 @@ def test_longterm_color_evidence_hides_background_and_refines_a_visible_box(vide
     assert tracker.state() == saved
 
 
+def test_appearance_memory_is_bounded_and_restores_recent_samples(video_backend):
+    from lingshu.world_video.native_tracker import NativeTracker, V5_MODEL_VERSION
+
+    roi = [20, 16, 32, 28]
+    image = np.random.default_rng(43).integers(0, 255, (64, 80, 3), dtype=np.uint8)
+    tracker = NativeTracker(roi, verify_identity=True)
+    for _ in range(29):
+        assert tracker.observe(image)
+    saved = tracker.state()
+    assert [sample[0] for sample in saved["identity_samples"]] == [9, 13, 17, 21, 25, 29]
+    resumed = NativeTracker(roi, json.loads(json.dumps(saved)))
+    for _ in range(6):
+        assert tracker.observe(image) == resumed.observe(image)
+    assert tracker.state() == resumed.state()
+    for invalid in ([], saved["identity_samples"] * 2, [[30, saved["identity_samples"][0][1]]],
+                    [[9, "bad"]], list(reversed(saved["identity_samples"]))):
+        with pytest.raises(ValueError):
+            NativeTracker(roi, dict(saved, identity_samples=invalid))
+    historical = dict(saved, model=V5_MODEL_VERSION)
+    del historical["identity_samples"]
+    assert NativeTracker(roi, historical, verify_identity=True).state() == historical
+
+
 @pytest.mark.parametrize("legacy", [False, True])
 def test_native_updates_follow_checkpoint_policy(video_backend, monkeypatch, legacy):
     from lingshu.world_video.native_tracker import LEGACY_MODEL_VERSION, NativeTracker
