@@ -126,13 +126,17 @@ def test_d_不再回落_MDCG_ROOT(monkeypatch):
     # 子腿：显式根位于真源之内 ⇒ 拒（与 flush 侧同判据）
     inner = os.path.join(lib, "out_root")
     os.makedirs(inner, exist_ok=True)
+    eng.close()
     monkeypatch.setenv(ENV, inner)
+    eng = SpacetimeMemoryEngine(":memory:")
     r3 = eng.world3d("render", {"path": os.path.join(inner, "a.png"),
                                 "screen_w": 64, "screen_h": 64})
     assert r3["status"] == "error", "D 真源内输出根未被拒：%r" % (r3,)
 
     # 子腿：显式根＝真源父目录 ⇒ 目标落回真源内，须拒
+    eng.close()
     monkeypatch.setenv(ENV, td)
+    eng = SpacetimeMemoryEngine(":memory:")
     r4 = eng.world3d("render", {"path": os.path.join(lib, "backdoor.png"),
                                 "screen_w": 64, "screen_h": 64})
     assert r4["status"] == "error", "D 父目录根绕回真源未被拒：%r" % (r4,)

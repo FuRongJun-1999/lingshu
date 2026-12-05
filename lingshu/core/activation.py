@@ -178,8 +178,8 @@ class ActivationEngine:
           · 只给 `db_path=":memory:"` → 显式 `ValueError`（不再静默拿空库）；
           · 文件路径 → 父目录不存在时自动创建（旧实现在干净目录下构造即
             `unable to open database file`）。
-        相对 `db_path` 仍以构造时 cwd 选择原位置，实例随后固定该文件；进程 chdir
-        不得让同一实例的后续重连改写另一同名库。不改默认数据根的选择。
+        相对 `audit_path` 以构造时的工作目录解析。独立文件库的 `db_path` 同样固定。
+        借用连接时，数据库由调用方选定的连接绑定。
         判据来源：本件 #293（分诊表 `triage_lingshu_ALL.md` 行 293 判定成立）。
         """
         if store is not None:
@@ -198,7 +198,7 @@ class ActivationEngine:
             parent = os.path.dirname(os.path.abspath(db_path))
             if parent:
                 os.makedirs(parent, exist_ok=True)
-        self.audit_path = audit_path
+        self.audit_path = os.path.realpath(audit_path)
         self._ensure_tables()
         self._warn_if_content_tables_absent()
         self._adj = None            # 本轮稀疏邻接(node_idx 矩阵,仅兴奋边)
