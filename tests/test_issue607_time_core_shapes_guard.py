@@ -359,7 +359,9 @@ def test_g4_baseline_documents_607_retest():
     assert len(r3_lines) == 11, r3_lines
     entries, errors = T.parse_baseline(text)
     assert errors == []
-    assert len(entries) == 23
+    tracker_entries = {entry for entry in entries if entry[0] == "lingshu/world_video/native_tracker.py"}
+    assert len(entries - tracker_entries) == 23
+    assert len(tracker_entries) == 9
     # 每条登记都要有性质注释（与既有守卫 test_time_core_lint.py 同一口径）
     for raw in text.split("\n"):
         if raw.lstrip().startswith("lingshu/"):
