@@ -22,7 +22,7 @@
 
 最终 `native-verified` 入口复跑 83 段、54,574 帧。此前已有冻结候选会话的 67 段，逐帧记录和最终检查点的 SHA-256 均一致。其余 16 段保留本次输出指纹。Windows 桌面选「遮挡核验」、拖框、暂停并重新打开 `bag` 后，196 条记录和最终检查点与命令行连续运行一致。`sitcom` 使用 v4 安装版处理前 148 帧，在连续漏检 8 帧后暂停，经新版命令行恢复，3,898 条记录及最终检查点与 v4 完整运行一致。
 
-同机 Ryzen 9 7945HX CPU 上，对 `bag`、`frisbee`、`shaking` 共 809 帧各预热一次，随后两种模式轮换先后顺序各跑四轮。每次启动独立进程，逐段新建数据库，从调用 `analyze` 计到最终提交。v4 端到端中位数为 14.63 秒，v5 为 14.58 秒。此轮以两种自研模式为计时对象，两个外部实现的较早计时见下一节。
+对照计时使用 `b7999a6` 的跟踪器代码。在同机 Ryzen 9 7945HX CPU 上，对 `bag`、`frisbee`、`shaking` 共 809 帧各预热一次，随后两种模式轮换先后顺序各跑四轮。每次启动独立进程，逐段新建数据库，从调用 `analyze` 计到最终提交。v4 端到端中位数为 14.63 秒，v5 为 14.58 秒。此轮以两种自研模式为计时对象，两个外部实现的较早计时见下一节。
 
 ```sh
 python tools/world_video/acceptance.py tracking-longterm --mode native-verified --video nissan.avi --truth nissan.txt --db nissan-v5.sqlite --out nissan-v5.json

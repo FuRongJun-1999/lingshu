@@ -9,6 +9,7 @@ from typing import NamedTuple
 import numpy as np
 
 from lingshu.nn.hex_cnn import kernel_center_surround
+from lingshu.world.time_core import cred_blend, cred_step
 
 from .geometry import center, clip_box, iou
 
@@ -432,13 +433,8 @@ class _Observer:
             cv2.INTER_LINEAR,
         )
         log_size = raw[3:5] - np.log(self.size_bias)[:, None, None]
-        penalty = np.exp(
-            -0.26
-            * np.abs(
-                log_size
-                + np.log(units / (extent if anchor else self.size))[:, None, None]
-            ).sum(0)
-        )
+        log_size_delta = log_size + np.log(units / (extent if anchor else self.size))[:, None, None]
+        penalty = np.exp(-0.26 * np.abs(log_size_delta).sum(0))
         rank = (
             (confidence + 0.65 * np.clip(support, 0, 0.7))
             * penalty
@@ -568,14 +564,19 @@ class _Observer:
         can_learn = score > 0.50 and (peak > 0.07 or score > 0.76)
         return _Candidate(box, score, xy, size, patch, crop if can_learn else None)
 
+    def damp_velocity(self, decay):
+        self.velocity[:] = [cred_step(v, decay) for v in self.velocity]
+
     def miss(self):
         self.misses += 1
-        self.velocity *= 0.55
+        self.damp_velocity(0.45)
 
     def accept(self, candidate, scene):
-        self.velocity = 0.5 * self.velocity + 0.5 * (candidate.xy - self.xy) / (
-            1 + self.misses
-        )
+        incoming = 0.5 * (candidate.xy - self.xy) / (1 + self.misses)
+        self.velocity[:] = [
+            cred_blend(previous, step, retain=0.5)
+            for previous, step in zip(self.velocity, incoming, strict=True)
+        ]
         self.xy, self.size = candidate.xy, candidate.size
         self.previous_patch, self.scene = candidate.patch, scene
         self.misses = 0
@@ -945,7 +946,7 @@ class NativeTracker:
                         observer.size = np.sqrt(
                             extent * np.clip(measured, 0.58 * extent, 1.7 * extent)
                         )
-                        observer.velocity *= 0.0
+                        observer.damp_velocity(1.0)
                         observer.misses = 0
                         observer.scene = scene
                         observer.previous_patch = view.copy()
