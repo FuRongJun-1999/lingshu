@@ -7721,6 +7721,12 @@ class SpacetimeMemoryEngine:
     FLYWHEEL_REUSE_MAX_ROWS = 20000
 
     def __init__(self, db_path: str = ":memory:", identity: str = "协议实例", role: Role = Role.PRIMARY):
+        self._render_output_roots = self._snapshot_output_roots(self.WORLD3D_OUT_ROOT_ENV)
+        self._simloop_output_roots = self._snapshot_output_roots(self.SIMLOOP_OUT_ROOT_ENV)
+        mdcg_root = os.environ.get("MDCG_ROOT", "").strip()
+        self._protected_mdcg_root = os.path.normcase(os.path.realpath(mdcg_root)) if mdcg_root else ""
+        self._simloop_default_wal = os.path.realpath(os.path.join(
+            os.environ.get("LINGSHU_DATA_ROOT", "data"), "wm_simloop_wal.jsonl"))
         self.store = LayeredStore(db_path, role=role)
         self.role = role
         self.self_model = SelfModel(identity=identity)
@@ -10424,14 +10430,14 @@ class SpacetimeMemoryEngine:
 
     WORLD3D_OUT_ROOT_ENV = "LINGSHU_WORLD3D_OUT_ROOT"
 
-    @classmethod
-    def _world3d_out_roots(cls) -> List[str]:
-        """`render` 输出白名单根（**仅显式配置面**；#480 起不再回落 MDCG_ROOT）。"""
-        raw = os.environ.get(cls.WORLD3D_OUT_ROOT_ENV, "")
-        return [p for p in str(raw).split(os.pathsep) if p.strip()] if raw else []
+    @staticmethod
+    def _snapshot_output_roots(env_name: str) -> Tuple[str, ...]:
+        """引擎初始化时把部署方的输出根固定为实际绝对路径。"""
+        raw = os.environ.get(env_name, "")
+        return tuple(os.path.normcase(os.path.realpath(p))
+                     for p in raw.split(os.pathsep) if p.strip())
 
-    @classmethod
-    def _confine_world3d_out_path(cls, out_path: str) -> str:
+    def _confine_world3d_out_path(self, out_path: str) -> str:
         """把 `render` 的 `path` 收进白名单根；越界/未配置/根在真源内 ⇒ `ValueError`。
 
         归一用 `realpath + normcase`（与 `_confine_simloop_out_path` 同口径）——
@@ -10444,26 +10450,24 @@ class SpacetimeMemoryEngine:
         fail-closed（不再回落 `MDCG_ROOT`）；②配置的根位于 `MDCG_ROOT` 之内 ⇒ 拒；
         ③目标路径本身位于 `MDCG_ROOT` 之内 ⇒ 拒（堵「根＝真源父目录」绕过腿）。
         """
-        roots = cls._world3d_out_roots()
+        roots = self._render_output_roots
         if not roots:
             raise ValueError(
                 "#277 render 拒绝：未配置输出根（LINGSHU_WORLD3D_OUT_ROOT 缺）"
                 "⇒ fail-closed，不做任意路径写入（#480：不再回落 MDCG_ROOT）")
-        md = str(os.environ.get("MDCG_ROOT", "") or "").strip()
-        md_norm = os.path.normcase(os.path.realpath(md)) if md else ""
-        for r in roots:
-            root = os.path.normcase(os.path.realpath(r))
+        md_norm = self._protected_mdcg_root
+        for root in roots:
             if md_norm and (root == md_norm or root.startswith(md_norm + os.sep)):
                 raise ValueError(
                     "#480 render 拒绝：输出根位于认知图真源 MDCG_ROOT 之内"
-                    "（%s 在 %s 之下）⇒ fail-closed，不写真源" % (r, md))
-        target = os.path.normcase(os.path.realpath(out_path))
+                    "（%s 在 %s 之下）⇒ fail-closed，不写真源" % (root, md_norm))
+        resolved = os.path.realpath(out_path)
+        target = os.path.normcase(resolved)
         if md_norm and (target == md_norm or target.startswith(md_norm + os.sep)):
             raise ValueError(
                 "#480 render 拒绝：目标路径位于认知图真源 MDCG_ROOT 之内"
-                "（%s 在 %s 之下）⇒ fail-closed，不写真源" % (out_path, md))
-        for r in roots:
-            root = os.path.normcase(os.path.realpath(r))
+                "（%s 在 %s 之下）⇒ fail-closed，不写真源" % (out_path, md_norm))
+        for root in roots:
             if target == root or target.startswith(root + os.sep):
                 # #2566（安全 P0）：`realpath` **不解析硬链接**——攻击者在白名单根里
                 # 放一个硬链接指向受保护文件，别名路径看起来仍在根内 ⇒ 围栏放行，
@@ -10471,7 +10475,7 @@ class SpacetimeMemoryEngine:
                 # （实测：受保护 .md 从 67 字节被覆盖成 2868 字节 PNG、frontmatter
                 # 不可恢复）。写前拒绝 nlink > 1。
                 try:
-                    _st = os.stat(out_path)
+                    _st = os.stat(resolved)
                 except OSError:
                     _st = None
                 if _st is not None and _st.st_nlink > 1:
@@ -10479,7 +10483,7 @@ class SpacetimeMemoryEngine:
                         "#2566 render 拒绝：输出路径是硬链接（nlink=%d）——"
                         "就地写会改写到共享 inode 上的真源，fail-closed"
                         % _st.st_nlink)
-                return out_path
+                return resolved
         raise ValueError(
             "#277 render 拒绝：path 越出白名单根（%s 不在 %r 之下）"
             % (out_path, roots))
@@ -11071,14 +11075,7 @@ class SpacetimeMemoryEngine:
     #: 动作限 `Role.PRIMARY`、目标文件 `O_EXCL`（拒覆盖已存在文件）。
     SIMLOOP_OUT_ROOT_ENV = "LINGSHU_SIMLOOP_OUT_ROOT"
 
-    @classmethod
-    def _simloop_out_roots(cls) -> List[str]:
-        """`flush` 输出白名单根（**仅显式配置面**；#480 起不再回落 MDCG_ROOT）。"""
-        raw = os.environ.get(cls.SIMLOOP_OUT_ROOT_ENV, "")
-        return [p for p in str(raw).split(os.pathsep) if p.strip()] if raw else []
-
-    @classmethod
-    def _confine_simloop_out_path(cls, out_path: str) -> str:
+    def _confine_simloop_out_path(self, out_path: str) -> str:
         """把 `flush` 的 `out_path` 收进白名单根；越界/未配置/根在真源内 ⇒ `ValueError`。
 
         归一用 `realpath + normcase`（与 `lingshu/_pathguard._norm` 同口径）——
@@ -11092,34 +11089,33 @@ class SpacetimeMemoryEngine:
         把输出根指回认知图真源，绕过 #324 的「不写真源」承诺）；
         ③**目标路径本身**位于 `MDCG_ROOT` 之内 ⇒ fail-closed（堵住「显式根＝
         真源父目录」这条绕过腿：根在真源之外，但目标仍落回真源）。"""
-        roots = cls._simloop_out_roots()
+        roots = self._simloop_output_roots
         if not roots:
             raise ValueError(
                 "#324 flush 拒绝：未配置输出根（LINGSHU_SIMLOOP_OUT_ROOT 缺）"
                 "⇒ fail-closed，不做任意路径写入（#480：不再回落 MDCG_ROOT）")
-        md = str(os.environ.get("MDCG_ROOT", "") or "").strip()
-        md_norm = os.path.normcase(os.path.realpath(md)) if md else ""
-        for r in roots:
-            root = os.path.normcase(os.path.realpath(r))
+        md_norm = self._protected_mdcg_root
+        for root in roots:
             if md_norm and (root == md_norm or root.startswith(md_norm + os.sep)):
                 raise ValueError(
                     "#480 flush 拒绝：输出根位于认知图真源 MDCG_ROOT 之内"
-                    "（%s 在 %s 之下）⇒ fail-closed，不写真源" % (r, md))
-        target = os.path.normcase(os.path.realpath(out_path))
+                    "（%s 在 %s 之下）⇒ fail-closed，不写真源" % (root, md_norm))
+        parent, name = os.path.split(out_path)
+        # 固定父目录，保留文件名本身，由写入端的 O_EXCL 检查该目录项。
+        resolved = os.path.join(os.path.realpath(parent or "."), name)
+        target = os.path.normcase(os.path.realpath(resolved))
         if md_norm and (target == md_norm or target.startswith(md_norm + os.sep)):
             raise ValueError(
                 "#480 flush 拒绝：目标路径位于认知图真源 MDCG_ROOT 之内"
-                "（%s 在 %s 之下）⇒ fail-closed，不写真源" % (out_path, md))
-        for r in roots:
-            root = os.path.normcase(os.path.realpath(r))
+                "（%s 在 %s 之下）⇒ fail-closed，不写真源" % (out_path, md_norm))
+        for root in roots:
             if target == root or target.startswith(root + os.sep):
-                return out_path
+                return resolved
         raise ValueError(
             "#324 flush 拒绝：out_path 越出白名单根（%s 不在 %r 之下）"
             % (out_path, roots))
 
-    @classmethod
-    def _confine_simloop_wal_path(cls, wal_path: str) -> str:
+    def _confine_simloop_wal_path(self, wal_path: str) -> str:
         """把 `setup`/`attach` 的 WAL 路径挡在认知图真源之外（#480 续）。
 
         为什么必须挡：`SimulationLoop._wal` 每个 tick 以 `"a"` **追加**写该路径
@@ -11134,16 +11130,14 @@ class SpacetimeMemoryEngine:
         #324 的「任意路径写入」面，且收口它须先定 WAL 默认根口径（涉及部署默认值，
         非纯技术题），故本件只做与 flush 同一条「不写真源」的判据。
         """
-        md = str(os.environ.get("MDCG_ROOT", "") or "").strip()
-        if not md:
-            return wal_path
-        md_norm = os.path.normcase(os.path.realpath(md))
-        target = os.path.normcase(os.path.realpath(wal_path))
-        if target == md_norm or target.startswith(md_norm + os.sep):
+        md_norm = self._protected_mdcg_root
+        resolved = os.path.realpath(wal_path)
+        target = os.path.normcase(resolved)
+        if md_norm and (target == md_norm or target.startswith(md_norm + os.sep)):
             raise ValueError(
                 "#480 wm_simloop 拒绝：wal_path 位于认知图真源 MDCG_ROOT 之内"
-                "（%s 在 %s 之下）⇒ fail-closed，不向真源追加写" % (wal_path, md))
-        return wal_path
+                "（%s 在 %s 之下）⇒ fail-closed，不向真源追加写" % (wal_path, md_norm))
+        return resolved
 
     #: `wm_simloop("load")` 的 `mdcg_root` 白名单**读根**来源（issue #744）。
     #: `os.pathsep` 多根；与写向 `SIMLOOP_OUT_ROOT_ENV` 对称。
@@ -11234,9 +11228,7 @@ class SpacetimeMemoryEngine:
             # 数据根约定（同 `activation.py:62`：环境变量优先、缺省 "data"），
             # 并可经参数显式覆盖；单调性由 `SimulationLoop` 侧续编号保证
             # （见 wm_simloop.py `_resume_seq_from_wal`）。
-            wal = p.get("wal_path") or os.path.join(
-                os.environ.get("LINGSHU_DATA_ROOT", "data"),
-                "wm_simloop_wal.jsonl")
+            wal = p.get("wal_path") or self._simloop_default_wal
             try:
                 # #480 续：显式 wal_path 不得落在认知图真源之内（追加写面）
                 wal = self._confine_simloop_wal_path(str(wal))

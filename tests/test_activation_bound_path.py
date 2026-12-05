@@ -1,4 +1,5 @@
 """同一个激活实例跨 chdir 后仍须读写构造时选中的文件。"""
+import json
 from pathlib import Path
 
 import pytest
@@ -88,3 +89,15 @@ def test_initial_relative_path_still_selects_the_construction_directory(pair):
     assert Path(active.db_path).resolve() == (root / "a/graph.db").resolve()
     assert active.carry_vector("session") == {ids["a"]: 0.8}
     assert _members(engines["b"]) == {ids["b"]: 0.25}
+
+
+def test_relative_audit_path_keeps_the_construction_directory(pair):
+    _, engines, _, root, monkeypatch = pair
+    active = ActivationEngine(store=engines["a"].store, audit_path="activation.jsonl")
+    active.activate("shared token", hops=0)
+    monkeypatch.chdir(root / "b")
+    active.activate("another token", hops=0)
+
+    records = (root / "a/activation.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(records) == 2 and all(json.loads(line) for line in records)
+    assert not (root / "b/activation.jsonl").exists()

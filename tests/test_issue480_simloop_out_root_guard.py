@@ -134,7 +134,9 @@ def test_g3_显式根位于真源之内被拒(monkeypatch):
     # 子腿：显式根 = 真源父目录 ⇒ 目标落回真源内，须拒。
     # 目标用**尚不存在**的新档，避免 O_EXCL 腿（G4）把本腿的判别力掩盖掉。
     node = os.path.join(lib, "structural", "inject_target.md")
+    eng.close()
     monkeypatch.setenv(ENV, td)
+    eng = _engine_with_loop(td)
     r2 = eng.wm_simloop("flush", {"out_path": node})
     assert r2["status"] == "error", "G3b 父目录根绕回真源未被拒：%r" % (r2,)
     assert not os.path.exists(node), "G3b 被拒后仍落盘真源"
