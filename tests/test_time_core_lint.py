@@ -150,7 +150,6 @@ _TRACKER_SPATIAL_SPECS = (
     ("angle *= 6 / np.pi", "R3"),
     ("magnitude * (1 - fraction), magnitude * fraction", "R2"),
     ("channels *= WINDOW", "R3"),
-    ("hist = 0.5 * hist + 0.25 * (lo + hi)", "R3"),
     ("confidence * np.exp(-0.22 * abs(log_size).sum(0))", "R1"),
     ("penalty = np.exp(-0.26 * np.abs(log_size_delta).sum(0))", "R1"),
 )

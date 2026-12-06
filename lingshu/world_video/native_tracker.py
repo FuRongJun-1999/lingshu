@@ -24,8 +24,10 @@ V6_MODEL_VERSION = "hex-region-6-c17d0d94-e4d15ad1-0ce9486e"
 V7_MODEL_VERSION = "hex-region-7-c17d0d94-e4d15ad1-0ce9486e"
 V8_MODEL_VERSION = "hex-region-8-c17d0d94-e4d15ad1-0ce9486e"
 V9_MODEL_VERSION = "hex-region-9-c17d0d94-e4d15ad1-0ce9486e"
-VERIFIED_MODEL_VERSION = "hex-region-10-c17d0d94-e4d15ad1-0ce9486e"
-FOREGROUND_MODELS = (V9_MODEL_VERSION, VERIFIED_MODEL_VERSION)
+V10_MODEL_VERSION = "hex-region-10-c17d0d94-e4d15ad1-0ce9486e"
+VERIFIED_MODEL_VERSION = "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
+CONTRAST_MODELS = (V10_MODEL_VERSION, VERIFIED_MODEL_VERSION)
+FOREGROUND_MODELS = (V9_MODEL_VERSION, *CONTRAST_MODELS)
 EDGE_MODELS = (V8_MODEL_VERSION, *FOREGROUND_MODELS)
 MEMORY_MODELS = (V6_MODEL_VERSION, V7_MODEL_VERSION, *EDGE_MODELS)
 VERIFIED_MODELS = (V5_MODEL_VERSION, *MEMORY_MODELS)
@@ -49,6 +51,10 @@ LABEL = np.fft.rfft2(
 CELL_XY = (np.arange(128) - 63.5) / (128 / CONTEXT)
 INSIDE = (abs(CELL_XY[:, None]) < 0.50) & (abs(CELL_XY) < 0.50)
 OUTSIDE = (abs(CELL_XY[:, None]) > 0.60) | (abs(CELL_XY) > 0.60)
+INSIDE_MASK = INSIDE.astype(np.uint8)
+OUTSIDE_MASK = OUTSIDE.astype(np.uint8)
+INSIDE_SUPPORT = INSIDE.astype(np.float32)
+COLOR_SMOOTH = np.array([0.25, 0.50, 0.25], dtype=np.float32)
 COLOR_AXIS = (np.arange(10, 30) - 19.5) * (CONTEXT / 40)
 COLOR_WINDOW = np.exp(-2 * (COLOR_AXIS[:, None] ** 2 + COLOR_AXIS**2))
 
@@ -129,21 +135,21 @@ def _fit_filter(patch):
     bins = rgb[:, :, 0] * 256 + rgb[:, :, 1] * 16 + rgb[:, :, 2]
 
     def density(mask):
-        hist = (
-            np.bincount(bins[mask], minlength=4096)
-            .reshape(16, 16, 16)
-            .astype(np.float32)
+        hist = cv2.calcHist([patch], [0, 1, 2], mask, [16] * 3, [0, 256] * 3)
+        # Smooth the first two axes as a 16-channel image, then the last axis
+        # as rows. These small integer counts and dyadic weights are exact in float32.
+        hist = cv2.sepFilter2D(
+            hist, -1, COLOR_SMOOTH, COLOR_SMOOTH, borderType=cv2.BORDER_REPLICATE,
         )
-        for axis in range(3):
-            lo = np.take(hist, np.maximum(np.arange(16) - 1, 0), axis)
-            hi = np.take(hist, np.minimum(np.arange(16) + 1, 15), axis)
-            hist = 0.5 * hist + 0.25 * (lo + hi)
+        hist = cv2.filter2D(
+            hist.reshape(-1, 16), -1, COLOR_SMOOTH[None, :], borderType=cv2.BORDER_REPLICATE,
+        )
         return hist.ravel() / hist.sum()
 
-    fg, bg = density(INSIDE), density(OUTSIDE)
+    fg, bg = density(INSIDE_MASK), density(OUTSIDE_MASK)
     probability = (fg / (fg + bg + 0.00006))[bins]
     support = cv2.resize(
-        INSIDE.astype(np.float32) * (0.35 + 0.65 * probability),
+        INSIDE_SUPPORT * (0.35 + 0.65 * probability),
         (GRID, GRID),
         interpolation=cv2.INTER_AREA,
     )
@@ -674,7 +680,7 @@ class NativeTracker:
         self.reentry_box = state["edge_search"] if self.search_after_exit else None
         self.unobserved = 0
         self.contrast_box = None
-        if state is not None and self.model == VERIFIED_MODEL_VERSION:
+        if state is not None and self.model in CONTRAST_MODELS:
             self.unobserved = state.get("unobserved", 0)
             self.contrast_box = state.get("contrast_box")
             if type(self.unobserved) is not int or not 0 <= self.unobserved < self.frames:
@@ -695,7 +701,7 @@ class NativeTracker:
 
     def _prepare_identity(self, state=None):
         grid = _color_grid(self.observers[0].anchor_crop)
-        if self.model == VERIFIED_MODEL_VERSION:
+        if self.model in CONTRAST_MODELS:
             import cv2
             gray = cv2.cvtColor(grid, cv2.COLOR_BGR2GRAY)
             self.anchor_contrast = gray[14:26, 14:26].mean() - gray[COLOR_RING].mean()
@@ -775,7 +781,7 @@ class NativeTracker:
                if self.model in MEMORY_MODELS else {}),
             **({"edge_search": self.reentry_box} if self.search_after_exit else {}),
             **({"unobserved": self.unobserved, "contrast_box": self.contrast_box}
-               if self.model == VERIFIED_MODEL_VERSION and self.unobserved else {}),
+               if self.model in CONTRAST_MODELS and self.unobserved else {}),
             "misses": self.misses,
             "observers": {o.name: o.state() for o in self.observers},
             "view": _encode(self.view, "u1"),
@@ -1023,7 +1029,7 @@ class NativeTracker:
     def observe(self, frame, *, features=None):
         scene, background = scene_features(frame) if features is None else features
         observed = self._observe_local(frame, scene, background)
-        if self.model != VERIFIED_MODEL_VERSION:
+        if self.model not in CONTRAST_MODELS:
             return observed
         if observed:
             self.unobserved = 0
@@ -1045,6 +1051,10 @@ class NativeTracker:
             return []
         self.contrast_box = measured
         if previous is None or iou(previous, measured) < 0.5:
+            return []
+        # Retain the next-frame search for weak proposals, and require visible
+        # texture before reporting a match based on coarse luminance and color.
+        if self.model == VERIFIED_MODEL_VERSION and _detail(view) < 0.5 * self.observers[0].anchor_detail:
             return []
         return [{"label": "target", "box": measured, "score": score, "template_id": "T00001"}]
 

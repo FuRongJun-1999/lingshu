@@ -289,9 +289,10 @@ def test_foreground_reentry_waits_for_local_loss_and_survives_resume(video_backe
     assert resumed.state() == tracker.state() and "edge_search" not in tracker.state()
 
 
-def test_small_target_recheck_confirms_stationary_candidates_across_resume(video_backend, monkeypatch):
+@pytest.mark.parametrize("historical", [False, True], ids=["current", "v10"])
+def test_small_target_recheck_confirms_stationary_candidates_across_resume(video_backend, monkeypatch, historical):
     import cv2
-    from lingshu.world_video.native_tracker import NativeTracker
+    from lingshu.world_video.native_tracker import NativeTracker, V10_MODEL_VERSION
 
     roi = [24, 24, 24, 24]
     background = np.full((144, 192, 3), 100, dtype=np.uint8)
@@ -303,7 +304,10 @@ def test_small_target_recheck_confirms_stationary_candidates_across_resume(video
     first[24:48, 24:48] = target
     tracker = NativeTracker(roi, verify_identity=True)
     assert tracker.observe(first)
+    if historical:
+        tracker = NativeTracker(roi, dict(tracker.state(), model=V10_MODEL_VERSION))
     original_positions = [observer.xy.copy() for observer in tracker.observers]
+    anchor_view = tracker.observers[0].anchor_view
     monkeypatch.setattr(NativeTracker, "_observe_local", lambda *args: [])
     monkeypatch.setattr(NativeTracker, "_verified_box", lambda self, frame, box, bins, view: box)
 
@@ -312,15 +316,17 @@ def test_small_target_recheck_confirms_stationary_candidates_across_resume(video
         13: [96, 72, 24, 24],
         14: [120, 72, 24, 24],
         15: [120, 72, 24, 24],
+        16: [120, 72, 24, 24],
     }
 
     def recovery(self, frame):
-        x, y, width, height = positions[int(frame[0, 0, 0])]
+        number = int(frame[0, 0, 0])
+        x, y, width, height = positions[number]
         return (
             np.asarray([x + width / 2, y + height / 2]),
             np.asarray([width, height]),
             np.zeros((128, 128, 3), dtype=np.uint8),
-            np.zeros((32, 32, 3), dtype=np.uint8),
+            np.zeros_like(anchor_view) if number == 15 else anchor_view,
             0.9,
         )
 
@@ -336,13 +342,15 @@ def test_small_target_recheck_confirms_stationary_candidates_across_resume(video
     assert tracker.state()["contrast_box"] == [72, 72, 24, 24]
     resumed = NativeTracker(roi, json.loads(json.dumps(tracker.state())))
 
-    for frame_number, expected in ((13, None), (14, None), (15, [120, 72, 24, 24])):
+    reacquired = positions[16]
+    for frame_number, expected in ((13, None), (14, None), (15, reacquired if historical else None), (16, reacquired)):
         frame = np.full_like(background, frame_number)
         tracker.frames = resumed.frames = frame_number - 1
         live = tracker.observe(frame, features=features)
         restored = resumed.observe(frame, features=features)
         assert live == restored
         assert live == [] if expected is None else live[0]["box"] == expected
+        assert tracker.state()["contrast_box"] == positions[frame_number]
         assert tracker.state() == resumed.state()
 
     assert all(

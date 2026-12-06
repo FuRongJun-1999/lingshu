@@ -47,12 +47,11 @@ lingshu/world/shade_paint.py:215:R1    # 既有：由 --update-baseline 机械�
 lingshu/world/stable_lease.py:302:R1    # 既有：由 --update-baseline 机械登记，性质待人工复核
 
 # 自研框选的单帧空间计算，坐标、颜色和方向格点均无时间维。逐式锚点见 test_time_core_lint。
-lingshu/world_video/native_tracker.py:40:R1    # 根据候选位置到裁剪中心的距离加权
-lingshu/world_video/native_tracker.py:47:R1    # 为相关滤波器生成固定的二维高斯响应目标
-lingshu/world_video/native_tracker.py:53:R1    # 首帧颜色核验的局部空间窗口
-lingshu/world_video/native_tracker.py:96:R3    # 将梯度方向由弧度换算到六个方向区间
-lingshu/world_video/native_tracker.py:99:R2    # 在相邻方向区间之间线性分配单个像素的投票
-lingshu/world_video/native_tracker.py:121:R3   # 给当前图块的特征通道乘二维 Hann 窗
-lingshu/world_video/native_tracker.py:140:R3   # 平滑相邻 RGB 颜色格点的直方图
-lingshu/world_video/native_tracker.py:413:R1   # 首帧校准时按候选框尺寸偏差降低空间响应
-lingshu/world_video/native_tracker.py:444:R1   # 对同一帧中的候选尺度按对数尺寸差加权
+lingshu/world_video/native_tracker.py:42:R1    # 根据候选位置到裁剪中心的距离加权
+lingshu/world_video/native_tracker.py:49:R1    # 为相关滤波器生成固定的二维高斯响应目标
+lingshu/world_video/native_tracker.py:59:R1    # 首帧颜色核验的局部空间窗口
+lingshu/world_video/native_tracker.py:102:R3   # 将梯度方向由弧度换算到六个方向区间
+lingshu/world_video/native_tracker.py:105:R2   # 在相邻方向区间之间线性分配单个像素的投票
+lingshu/world_video/native_tracker.py:127:R3   # 给当前图块的特征通道乘二维 Hann 窗
+lingshu/world_video/native_tracker.py:419:R1   # 首帧校准时按候选框尺寸偏差降低空间响应
+lingshu/world_video/native_tracker.py:450:R1   # 对同一帧中的候选尺度按对数尺寸差加权
