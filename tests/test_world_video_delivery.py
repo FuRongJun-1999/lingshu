@@ -10,6 +10,7 @@ import sys
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import pytest
 
@@ -29,6 +30,28 @@ def video_backend():
 def rows(db):
     with sqlite3.connect(db) as con:
         return list(con.execute("select n,record from frames order by n"))
+
+
+@pytest.mark.parametrize(
+    "split_text,error",
+    [
+        ("alpha\ninvalid.name\n", "Invalid DAVIS sequence identifier"),
+        ("alpha\nAUX\n", "Invalid DAVIS sequence identifier"),
+        ("clip-one\nClip-One\n", "unique sequence identifiers"),
+        ("", "unique sequence identifiers"),
+    ],
+)
+def test_davis_rejects_invalid_sequence_ids_before_creating_outputs(tmp_path, split_text, error):
+    tool = Path(__file__).resolve().parents[1] / "tools/world_video/prepare_davis_tracking.py"
+    prepare = runpy.run_path(str(tool))["prepare"]
+    archive = tmp_path / "davis.zip"
+    with ZipFile(archive, "w") as pack:
+        pack.writestr("DAVIS/ImageSets/2017/val.txt", split_text)
+
+    destination = tmp_path / "result"
+    with pytest.raises(ValueError, match=error):
+        prepare(archive, destination)
+    assert not destination.exists()
 
 
 @pytest.mark.parametrize("polygon", [False, True])
