@@ -51,7 +51,7 @@
 自研视频跟踪器的 v10 小目标重现、VOT2018/VOT2019/VOT2021 与 DAVIS 2017 复核见[评测报告](docs/testing/world-video-native/verified-v10.md)。
 
 身体侧模块化导出 v0.1 已入仓——**`lingshu` Python 包**（core 存算一体 15 件 ·
-world 世界模型 112 件（含子包） · nn 自研神经网络 15 件 · gen 图像生成 7 件 · vision 视觉/音频感知 5 件 · world_video 视频工作台 9 件）：
+world 世界模型 112 件（含子包） · nn 自研神经网络 15 件 · gen 图像生成 7 件 · vision 视觉/音频感知 5 件 · world_video 视频工作台 10 件）：
 
 ```bash
 pip install -e .             # 轻核：core 纯标准库，零依赖可跑

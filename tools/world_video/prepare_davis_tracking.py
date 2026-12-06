@@ -66,7 +66,7 @@ def prepare(archive, destination):
                         raise RuntimeError(f"Cannot mux {name}")
                 summary = subprocess.check_output(
                     ["ffmpeg", "-v", "error", "-i", str(video), "-c:v", "copy", "-f", "framehash",
-                     "-hash", "sha256", "-"], text=True,
+                     "-hash", "sha256", "-"], text=True, encoding="utf-8", errors="replace",
                 )
                 if [line.rsplit(",", 1)[-1].strip() for line in summary.splitlines() if line and not line.startswith("#")] != hashes:
                     raise ValueError(f"JPEG packet mismatch for {name}")
