@@ -12,7 +12,7 @@ from lingshu.nn.hex_cnn import kernel_center_surround
 from lingshu.world.time_core import cred_blend, cred_step
 
 from .geometry import center, clip_box, iou
-from .identity import COLOR_RING, AppearanceMemory, color_bins, foreground_regions
+from .identity import COLOR_RING, AppearanceMemory, color_bins, contrast_regions, foreground_regions
 
 ASSETS = Path(__file__).parent / "assets"
 LEGACY_MODEL_VERSION = "hex-region-1-c17d0d94-e4d15ad1-0ce9486e"
@@ -23,8 +23,10 @@ V5_MODEL_VERSION = "hex-region-5-c17d0d94-e4d15ad1-0ce9486e"
 V6_MODEL_VERSION = "hex-region-6-c17d0d94-e4d15ad1-0ce9486e"
 V7_MODEL_VERSION = "hex-region-7-c17d0d94-e4d15ad1-0ce9486e"
 V8_MODEL_VERSION = "hex-region-8-c17d0d94-e4d15ad1-0ce9486e"
-VERIFIED_MODEL_VERSION = "hex-region-9-c17d0d94-e4d15ad1-0ce9486e"
-EDGE_MODELS = (V8_MODEL_VERSION, VERIFIED_MODEL_VERSION)
+V9_MODEL_VERSION = "hex-region-9-c17d0d94-e4d15ad1-0ce9486e"
+VERIFIED_MODEL_VERSION = "hex-region-10-c17d0d94-e4d15ad1-0ce9486e"
+FOREGROUND_MODELS = (V9_MODEL_VERSION, VERIFIED_MODEL_VERSION)
+EDGE_MODELS = (V8_MODEL_VERSION, *FOREGROUND_MODELS)
 MEMORY_MODELS = (V6_MODEL_VERSION, V7_MODEL_VERSION, *EDGE_MODELS)
 VERIFIED_MODELS = (V5_MODEL_VERSION, *MEMORY_MODELS)
 LONGTERM_MODELS = (LONGTERM_MODEL_VERSION, *VERIFIED_MODELS)
@@ -670,6 +672,18 @@ class NativeTracker:
             self.model in EDGE_MODELS and state is not None and "edge_search" in state
         )
         self.reentry_box = state["edge_search"] if self.search_after_exit else None
+        self.unobserved = 0
+        self.contrast_box = None
+        if state is not None and self.model == VERIFIED_MODEL_VERSION:
+            self.unobserved = state.get("unobserved", 0)
+            self.contrast_box = state.get("contrast_box")
+            if type(self.unobserved) is not int or not 0 <= self.unobserved < self.frames:
+                raise ValueError("小目标重搜的缺失计数无效")
+            if self.contrast_box is not None and (
+                self.unobserved <= 6 or not isinstance(self.contrast_box, list) or len(self.contrast_box) != 4
+                or any(type(v) is not int or v < 0 for v in self.contrast_box) or min(self.contrast_box[2:]) < 1
+            ):
+                raise ValueError("小目标重搜的候选框无效")
         if self.reentry_box is not None and (
             not isinstance(self.reentry_box, list) or len(self.reentry_box) != 4
             or any(type(v) is not int or v < 0 for v in self.reentry_box)
@@ -681,6 +695,10 @@ class NativeTracker:
 
     def _prepare_identity(self, state=None):
         grid = _color_grid(self.observers[0].anchor_crop)
+        if self.model == VERIFIED_MODEL_VERSION:
+            import cv2
+            gray = cv2.cvtColor(grid, cv2.COLOR_BGR2GRAY)
+            self.anchor_contrast = gray[14:26, 14:26].mean() - gray[COLOR_RING].mean()
         bins = color_bins(grid)
         target, surround = bins[14:26, 14:26], bins[COLOR_RING]
         fg = np.bincount(target.ravel(), minlength=512) / target.size
@@ -756,6 +774,8 @@ class NativeTracker:
             **({"identity_samples": [[s.frame, _encode(s.tile, "u1")] for s in self.identity_memory.samples]}
                if self.model in MEMORY_MODELS else {}),
             **({"edge_search": self.reentry_box} if self.search_after_exit else {}),
+            **({"unobserved": self.unobserved, "contrast_box": self.contrast_box}
+               if self.model == VERIFIED_MODEL_VERSION and self.unobserved else {}),
             "misses": self.misses,
             "observers": {o.name: o.state() for o in self.observers},
             "view": _encode(self.view, "u1"),
@@ -874,7 +894,7 @@ class NativeTracker:
         found = self._find_after_cut(frame, anchor_only=True)
         if found is None or found[-1] < 0.82:
             found = None
-            if self.model == VERIFIED_MODEL_VERSION and (self.misses >= 2 or self.reentry_box is not None):
+            if self.model in FOREGROUND_MODELS and (self.misses >= 2 or self.reentry_box is not None):
                 found = self._foreground_recovery(frame)
         if found is None:
             self.reentry_box = None
@@ -928,6 +948,41 @@ class NativeTracker:
                 best = pos, size, crop, view, conf
         return best
 
+    def _contrast_recovery(self, frame):
+        import cv2
+
+        key = self.observers[0]
+        dims = frame.shape[1::-1]
+        first_size = np.asarray(clip_box(key.roi, *dims)[2:])
+        if first_size.prod() > 0.012 * dims[0] * dims[1] or abs(self.anchor_contrast) < 15:
+            return None
+        candidates = []
+        for strength, box, xy, extent in contrast_regions(frame, first_size, np.sign(self.anchor_contrast)):
+            view = _appearance(_crop(frame, xy, extent * (CONTEXT / 128), 128))
+            pattern = cv2.matchTemplate(view, key.anchor_view, cv2.TM_CCOEFF_NORMED).item()
+            color = float(_signature(view) @ key.anchor_signature)
+            rank = 0.35 * strength + 0.4 * max(0, pattern) + 0.25 * color
+            candidates.append((rank, box, xy, extent))
+        checked = []
+        best, best_rank = None, 0.0
+        for rank, box, xy, extent in sorted(candidates, key=lambda c: c[0], reverse=True):
+            if any(iou(box, previous) > 0.4 for previous in checked):
+                continue
+            checked.append(box)
+            score, pos, measured, peak, contrast = key._locate(frame, xy, extent, anchor=True)
+            if score >= 0.45 and peak >= 0.25 and contrast >= 4.5 and (pos >= 0).all() and (pos < dims).all():
+                size = np.sqrt(extent * np.clip(measured, 0.55 * extent, 1.8 * extent))
+                crop = _crop(frame, pos, size * (CONTEXT / 128), 128)
+                view = _appearance(crop)
+                pattern = cv2.matchTemplate(view, key.anchor_view, cv2.TM_CCOEFF_NORMED).item()
+                color = float(_signature(view) @ key.anchor_signature)
+                quality = 0.3 * (pattern + color) + 0.15 * rank + 0.25 * score
+                if pattern >= 0.28 and color >= 0.63 and quality > best_rank:
+                    best, best_rank = (pos, size, crop, view, score), quality
+            if len(checked) == 4:
+                break
+        return best
+
     def _accept_recovery(self, frame, scene, background, found):
         xy, size, crop, view, score = found
         box = clip_box((*(xy - size / 2), *size), frame.shape[1], frame.shape[0])
@@ -966,9 +1021,36 @@ class NativeTracker:
             future.result()
 
     def observe(self, frame, *, features=None):
+        scene, background = scene_features(frame) if features is None else features
+        observed = self._observe_local(frame, scene, background)
+        if self.model != VERIFIED_MODEL_VERSION:
+            return observed
+        if observed:
+            self.unobserved = 0
+            self.contrast_box = None
+            return observed
+        self.unobserved += 1
+        if self.unobserved <= 6 or (self.contrast_box is None and self.frames % 6):
+            return []
+        # Recheck the immutable anchor on every supplementary observation. A
+        # distant lookalike must never move or train the three local observers.
+        previous, self.contrast_box = self.contrast_box, None
+        found = self._contrast_recovery(frame)
+        if found is None:
+            return []
+        xy, size, crop, view, score = found
+        box = clip_box((*(xy - size / 2), *size), *frame.shape[1::-1])
+        measured = self._verified_box(frame, box, color_bins(_color_grid(crop)), view)
+        if measured is None:
+            return []
+        self.contrast_box = measured
+        if previous is None or iou(previous, measured) < 0.5:
+            return []
+        return [{"label": "target", "box": measured, "score": score, "template_id": "T00001"}]
+
+    def _observe_local(self, frame, scene, background):
         import cv2
 
-        scene, background = scene_features(frame) if features is None else features
         if self.view is None:
             futures = [
                 _WORKERS.submit(obs._initialize, frame, scene) for obs in self.observers

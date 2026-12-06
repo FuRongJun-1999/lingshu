@@ -1,5 +1,7 @@
 # 原生框选跟踪实验
 
+[v10 多数据集复核与小目标重现](verified-v10.md)
+
 [v9 前景重搜、94 段视频的结果与误接管回放](foreground-recovery-v9.md)
 
 [v8 出画后重新定位实验、首次评测的三段长视频及历史断点验证](edge-recovery-v8.md)

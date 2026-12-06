@@ -289,6 +289,76 @@ def test_foreground_reentry_waits_for_local_loss_and_survives_resume(video_backe
     assert resumed.state() == tracker.state() and "edge_search" not in tracker.state()
 
 
+def test_small_target_recheck_confirms_stationary_candidates_across_resume(video_backend, monkeypatch):
+    import cv2
+    from lingshu.world_video.native_tracker import NativeTracker
+
+    roi = [24, 24, 24, 24]
+    background = np.full((144, 192, 3), 100, dtype=np.uint8)
+    target = cv2.resize(
+        np.random.default_rng(1503).integers(0, 255, (8, 8, 3), dtype=np.uint8),
+        (24, 24), interpolation=cv2.INTER_NEAREST,
+    )
+    first = background.copy()
+    first[24:48, 24:48] = target
+    tracker = NativeTracker(roi, verify_identity=True)
+    assert tracker.observe(first)
+    original_positions = [observer.xy.copy() for observer in tracker.observers]
+    monkeypatch.setattr(NativeTracker, "_observe_local", lambda *args: [])
+    monkeypatch.setattr(NativeTracker, "_verified_box", lambda self, frame, box, bins, view: box)
+
+    positions = {
+        12: [72, 72, 24, 24],
+        13: [96, 72, 24, 24],
+        14: [120, 72, 24, 24],
+        15: [120, 72, 24, 24],
+    }
+
+    def recovery(self, frame):
+        x, y, width, height = positions[int(frame[0, 0, 0])]
+        return (
+            np.asarray([x + width / 2, y + height / 2]),
+            np.asarray([width, height]),
+            np.zeros((128, 128, 3), dtype=np.uint8),
+            np.zeros((32, 32, 3), dtype=np.uint8),
+            0.9,
+        )
+
+    monkeypatch.setattr(NativeTracker, "_contrast_recovery", recovery)
+    features = (tracker.full_color, tracker.background)
+    for _ in range(6):
+        tracker.frames += 1
+        assert tracker.observe(background, features=features) == []
+    tracker.frames = 11
+    assert tracker.observe(background, features=features) == []
+    tracker.frames = 12
+    assert tracker.observe(np.full_like(background, 12), features=features) == []
+    assert tracker.state()["contrast_box"] == [72, 72, 24, 24]
+    resumed = NativeTracker(roi, json.loads(json.dumps(tracker.state())))
+
+    for frame_number, expected in ((13, None), (14, None), (15, [120, 72, 24, 24])):
+        frame = np.full_like(background, frame_number)
+        tracker.frames = resumed.frames = frame_number - 1
+        live = tracker.observe(frame, features=features)
+        restored = resumed.observe(frame, features=features)
+        assert live == restored
+        assert live == [] if expected is None else live[0]["box"] == expected
+        assert tracker.state() == resumed.state()
+
+    assert all(
+        np.array_equal(before, after.xy)
+        for before, after in zip(original_positions, tracker.observers, strict=True)
+    )
+    state = tracker.state()
+    for invalid in (
+        dict(state, unobserved=True),
+        dict(state, unobserved=state["frames"]),
+        dict(state, contrast_box=[72, 72, 0, 24]),
+    ):
+        with pytest.raises(ValueError, match="重搜|缺失计数"):
+            NativeTracker(roi, invalid)
+
+
 def test_longterm_color_evidence_hides_background_and_refines_a_visible_box(video_backend):
     from lingshu.world_video.geometry import center, iou
     from lingshu.world_video.native_tracker import CONTEXT, LONGTERM_MODEL_VERSION, NativeTracker, _appearance, _crop
