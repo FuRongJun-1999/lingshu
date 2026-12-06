@@ -5,8 +5,9 @@
   · 受控面不由**判定时**的 cwd 现算——相对条目的目标目录由 cwd 决定
     （import 之后的合法 chdir 即可翻转加载源），与快照条目**同口径剔除**；
   · 部署方声明的**绝对**组件根始终可达（正对照，防过度收紧）；
-  · `configured_roots()` 是原始配置读数，不做过滤（过滤面在 `safe_search_path()`）。
+  · `configured_roots()` 返回初始化时固定的绝对目录。
 """
+import json
 import os
 import subprocess
 import sys
@@ -21,45 +22,61 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # ---------------- 单元面：safe_search_path 的相对根剔除（纯函数，不 install） ----------------
 
-@pytest.fixture
-def clean_env(monkeypatch):
-    monkeypatch.delenv(CR.COMPONENT_ROOT_ENV, raising=False)
-    return monkeypatch
+def _root_snapshot(root_env, later_root=""):
+    probe = """
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+from lingshu.core import component_resolver as resolver
+os.environ[resolver.COMPONENT_ROOT_ENV] = sys.argv[2]
+print(json.dumps([resolver.configured_roots(), resolver.safe_search_path()]))
+"""
+    env = dict(os.environ)
+    env[CR.COMPONENT_ROOT_ENV] = root_env
+    child = subprocess.run(
+        [sys.executable, "-I", "-B", "-X", "utf8", "-c", probe, REPO, later_root],
+        env=env, capture_output=True, text=True, encoding="utf-8", check=True, timeout=20,
+    )
+    return json.loads(child.stdout)
 
 
-def test_relative_root_excluded(clean_env):
-    clean_env.setenv(CR.COMPONENT_ROOT_ENV, "components")
-    sp = CR.safe_search_path()
+def test_relative_root_excluded():
+    roots, sp = _root_snapshot("components")
+    assert roots == []
     assert not any(CR._is_relative_entry(p) for p in sp), (
         "相对配置根不得入受控面（其目标由判定时 cwd 决定）：%r" % (sp,))
 
 
 @pytest.mark.parametrize("rel", [".", "./", ".\\", "", "  "])
-def test_dot_forms_excluded(clean_env, rel):
-    clean_env.setenv(CR.COMPONENT_ROOT_ENV, rel)
-    assert not any(CR._is_relative_entry(p) for p in CR.safe_search_path())
+def test_dot_forms_excluded(rel):
+    roots, sp = _root_snapshot(rel)
+    assert roots == []
+    assert not any(CR._is_relative_entry(p) for p in sp)
 
 
-def test_absolute_root_still_included(clean_env):
+def test_absolute_root_still_included(tmp_path):
     # 正对照：部署方声明的绝对组件根始终可达（防过度收紧）。
-    root = tempfile.mkdtemp(prefix="c1094_abs_")
-    clean_env.setenv(CR.COMPONENT_ROOT_ENV, root)
-    assert CR._norm(root) in [CR._norm(p) for p in CR.safe_search_path()]
+    root = str(tmp_path / "components")
+    _, sp = _root_snapshot(root)
+    assert CR._norm(root) in [CR._norm(p) for p in sp]
 
 
-def test_mixed_entries_only_absolute_kept(clean_env):
-    abs_root = tempfile.mkdtemp(prefix="c1094_mix_")
-    clean_env.setenv(CR.COMPONENT_ROOT_ENV,
-                     os.pathsep.join(["rel-comp", abs_root, "."]))
-    sp = CR.safe_search_path()
+def test_mixed_entries_only_absolute_kept(tmp_path):
+    abs_root = str(tmp_path / "components")
+    roots, sp = _root_snapshot(os.pathsep.join(["rel-comp", abs_root, "."]))
+    assert roots == [os.path.realpath(abs_root)]
     assert not any(CR._is_relative_entry(p) for p in sp), sp
     assert CR._norm(abs_root) in [CR._norm(p) for p in sp]
 
 
-def test_configured_roots_keeps_raw_reading(clean_env):
-    # configured_roots() 是原始配置读数：不过滤（诊断面需要看到部署方写了什么）。
-    clean_env.setenv(CR.COMPONENT_ROOT_ENV, "components")
-    assert CR.configured_roots() == ["components"]
+def test_configured_roots_keeps_initial_deployment_directory(tmp_path):
+    initial = tmp_path / "initial"
+    later = tmp_path / "later"
+    initial.mkdir()
+    later.mkdir()
+    roots, sp = _root_snapshot(str(initial), str(later))
+    assert roots == [os.path.realpath(initial)]
+    assert CR._norm(sp[0]) == CR._norm(str(initial))
+    assert CR._norm(str(later)) not in [CR._norm(p) for p in sp]
 
 
 # ---------------- 端到端（子进程，#275 模式）：相对根 + import 后 chdir ----------------

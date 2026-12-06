@@ -141,6 +141,8 @@ _SNAPSHOT_DONE = False
 _STARTUP_CWD = None          # 启动时刻的 cwd（归一；供分类，不外泄）
 _STARTUP_SCRIPT_DIR = None   # 启动时刻的脚本目录（原始路径，供分类）
 _CONTROLLED_ENTRIES = ()     # 启动时刻判定的受控面条目（绝对、非 cwd、非脚本目录、非相对）
+COMPONENT_ROOT_ENV = "LINGSHU_COMPONENT_ROOT"
+_CONFIGURED_COMPONENT_ROOTS = ()
 
 
 # ---- 启动期 `sys.path` 快照（#273 裁定 · 拒绝面 ⊋ 删除面的收口 · 本件 150A）----
@@ -723,9 +725,16 @@ def startup_cwd():
     return _STARTUP_CWD
 
 
+def startup_component_roots() -> tuple:
+    """返回首次导入 lingshu 时部署方声明的规范化组件根。"""
+    _capture_controlled_surface()
+    return _CONFIGURED_COMPONENT_ROOTS
+
+
 def _capture_controlled_surface() -> None:
     """在进程启动期（本模块 import 时）一次性判定并冻结受控面。幂等。"""
     global _SNAPSHOT_DONE, _STARTUP_CWD, _STARTUP_SCRIPT_DIR, _CONTROLLED_ENTRIES
+    global _CONFIGURED_COMPONENT_ROOTS
     if _SNAPSHOT_DONE:
         return
     _SNAPSHOT_DONE = True
@@ -737,6 +746,13 @@ def _capture_controlled_surface() -> None:
     except Exception:  # pragma: no cover - cwd 不可用
         _STARTUP_CWD = None
     _STARTUP_SCRIPT_DIR = main_script_dir()
+    raw_roots = _os.environ.get(COMPONENT_ROOT_ENV, "")
+    deployment_roots = {}
+    for root in raw_roots.split(_os.pathsep):
+        if _os.path.isabs(root):
+            resolved = _os.path.realpath(root)
+            deployment_roots.setdefault(_os.path.normcase(resolved), resolved)
+    _CONFIGURED_COMPONENT_ROOTS = tuple(deployment_roots.values())
     out = []
     for e in list(_sys.path):
         if not isinstance(e, str) or e == "":

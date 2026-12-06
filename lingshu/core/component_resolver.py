@@ -83,8 +83,10 @@ import sys
 import warnings
 
 from .._pathguard import (
+    COMPONENT_ROOT_ENV,
     main_script_dir as _main_script_dir,
     pathguard_report as _pathguard_report,
+    startup_component_roots as _startup_component_roots,
     startup_controlled_entries as _startup_controlled_entries,
 )
 _log = logging.getLogger(__name__)
@@ -111,10 +113,6 @@ COMPONENT_NAMES = frozenset({
     "spacetime_memory_core",
     "game_web",
 })
-
-# 显式配置根（部署方声明组件所在目录；os.pathsep 分隔可多目录）
-COMPONENT_ROOT_ENV = "LINGSHU_COMPONENT_ROOT"
-
 
 class ComponentDiscoveryWarning(UserWarning):
     """组件未在受控解析面找到（装配失败）告警。
@@ -174,9 +172,8 @@ def _is_script_dir_entry(entry) -> bool:
 
 
 def configured_roots() -> list:
-    """显式配置的组件根（`LINGSHU_COMPONENT_ROOT`，按顺序去空项）。"""
-    raw = os.environ.get(COMPONENT_ROOT_ENV, "")
-    return [p for p in raw.split(os.pathsep) if p.strip()]
+    """首次导入 lingshu 时固定的组件目录，按部署方指定的顺序返回。"""
+    return list(_startup_component_roots())
 
 
 def _is_relative_entry(entry) -> bool:
@@ -203,13 +200,11 @@ def safe_search_path() -> list:
     快照只含**绝对路径**条目且已排除 cwd / 脚本目录；**相对路径条目一律不计入**
     （其目标由 cwd 决定，属 #273/#275 的核心面）。
 
-    另注意：显式配置根（`LINGSHU_COMPONENT_ROOT`）**先加且永不受** cwd/脚本目录
-    判定影响 ⇒ 部署方声明的组件位置始终可达（正对照，防过度收紧）；但**相对根**
-    例外（#1094）——相对条目按 `_is_relative_entry` 与快照同口径剔除，其解析目标
-    由判定时的 cwd 决定，属本模块要关闭的「按当前目录解析」隐式面。
+    首次导入 lingshu 时解析 `LINGSHU_COMPONENT_ROOT` 中的绝对目录。部署方显式
+    声明的目录排在前面，运行中的环境变量修改和工作目录变化不改变这份快照。
     """
-    roots: list = []
-    seen: set = set()
+    roots = configured_roots()
+    seen = {os.path.normcase(root) for root in roots}
 
     def _add(p: str):
         key = _norm(p)
@@ -217,13 +212,6 @@ def safe_search_path() -> list:
             seen.add(key)
             roots.append(p)
 
-    for p in configured_roots():
-        if _is_relative_entry(p):
-            # #1094：相对配置根与快照条目同口径剔除——import 之后的合法 chdir
-            # 即可翻转加载源（构造进程内任意代码执行），docstring 的「受控面
-            # 不由 cwd 现算」承诺对配置根同样成立。
-            continue
-        _add(p)
     for entry in _startup_controlled_entries():
         if not isinstance(entry, str) or entry == "":
             continue

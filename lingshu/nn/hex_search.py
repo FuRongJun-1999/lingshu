@@ -228,10 +228,11 @@ def search_report(net: HexHierNet, lat: np.ndarray, metas: List[Dict],
     ——「到处报物体」的退化检测器（把 9 个象限全报一遍）能拿满分。现**增补**
     `pos_precision` / `obj_precision`（`|truth ∩ det| / |det|`）与
     `pos_false_positives` / `obj_false_positives`（跨场景合计误报数）；
-    既有 `pos_hit_rate` / `obj_match_rate` 的语义与数值**一字未动**（向后兼容）。
+    `pos_hit_rate` / `obj_match_rate` 分别以场景内唯一位置、唯一 (位置, 物体) 对为分母。
     检出集合为空时分母取 max(1,·) ⇒ 精确率记 0.0（不伪造成「满分」）。
     """
     pos_hit = obj_hit = 0
+    truth_pos_total = truth_obj_total = 0
     det_pos_total = det_obj_total = 0
     total_nodes = total_rej = 0
     n = len(lat)
@@ -248,19 +249,24 @@ def search_report(net: HexHierNet, lat: np.ndarray, metas: List[Dict],
         # if False else recursive_search(net, lat[i:i+1], max_depth=max_depth)`——
         # 恒假 IfExp：死分支永不求值（其第三位置实参 list 还落在签名
         # `max_depth: int` 的位置上），属调用口径变更后的残骸，移除。
+        try:
+            truth_obj = {(label["pos"], label["obj"]) for label in metas[i]["labels"]}
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ValueError(f"search_report：metas[{i}]['labels'] 须提供含 pos 和 obj 的标签") from exc
+        truth_pos = {pos for pos, _ in truth_obj}
+        truth_pos_total += len(truth_pos)
+        truth_obj_total += len(truth_obj)
         found, stats = recursive_search(net, lat[i:i + 1], max_depth=max_depth)
-        truth_pos = {lb["pos"] for lb in metas[i]["labels"]}
         det_pos = {f["pos"] for f in found}
         pos_hit += len(truth_pos & det_pos)
-        truth_obj = {(lb["pos"], lb["obj"]) for lb in metas[i]["labels"]}
         det_obj = {(f["pos"], f["obj"]) for f in found}
         obj_hit += len(truth_obj & det_obj)
         det_pos_total += len(det_pos)
         det_obj_total += len(det_obj)
         total_nodes += stats["visited"]
         total_rej += stats["rejected"]
-    return {"pos_hit_rate": round(pos_hit / max(1, sum(len(m["labels"]) for m in metas)), 3),
-            "obj_match_rate": round(obj_hit / max(1, sum(len(m["labels"]) for m in metas)), 3),
+    return {"pos_hit_rate": round(pos_hit / max(1, truth_pos_total), 3),
+            "obj_match_rate": round(obj_hit / max(1, truth_obj_total), 3),
             # #394：精确率与误报数——与上面的召回口径并列上报，供判「到处报」的退化。
             "pos_precision": round(pos_hit / max(1, det_pos_total), 3),
             "obj_precision": round(obj_hit / max(1, det_obj_total), 3),
