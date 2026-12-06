@@ -386,16 +386,17 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
         world = VideoWorld(w, h, data.get("world"))
         target = RegionTracker(roi, data.get("region")) if mode == "target" else None
         if native:
-            from .native_tracker import NativeTracker, scene_features
+            from .native_tracker import NativeTracker, scene_features, scene_features_fast
 
             target = NativeTracker(
                 roi, data.get("region"),
                 longterm=mode == "native-longterm", verify_identity=mode == "native-verified",
             )
+            extract_scene = scene_features_fast if target._v15 else scene_features
 
             def read_native():
                 ok, frame = cap.read()
-                return ok, frame, scene_features(frame) if ok else None
+                return ok, frame, extract_scene(frame) if ok else None
 
         detector = ObjectDetector() if mode == "objects" else None
         if last >= 0:
