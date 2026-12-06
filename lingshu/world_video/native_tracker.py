@@ -11,7 +11,13 @@ import numpy as np
 from lingshu.nn.hex_cnn import kernel_center_surround
 from lingshu.world.time_core import cred_blend, cred_step
 
-from .geometry import center, clip_box, iou
+from .geometry import (
+    MIN_TARGET_SIDE,
+    MIN_VERIFIED_TARGET_SIDE,
+    center,
+    clip_box,
+    iou,
+)
 from .identity import COLOR_RING, AppearanceMemory, color_bins, contrast_regions, foreground_regions
 
 ASSETS = Path(__file__).parent / "assets"
@@ -25,8 +31,10 @@ V7_MODEL_VERSION = "hex-region-7-c17d0d94-e4d15ad1-0ce9486e"
 V8_MODEL_VERSION = "hex-region-8-c17d0d94-e4d15ad1-0ce9486e"
 V9_MODEL_VERSION = "hex-region-9-c17d0d94-e4d15ad1-0ce9486e"
 V10_MODEL_VERSION = "hex-region-10-c17d0d94-e4d15ad1-0ce9486e"
-VERIFIED_MODEL_VERSION = "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
-CONTRAST_MODELS = (V10_MODEL_VERSION, VERIFIED_MODEL_VERSION)
+V11_MODEL_VERSION = "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
+VERIFIED_MODEL_VERSION = "hex-region-12-c17d0d94-e4d15ad1-0ce9486e"
+TEXTURE_MODELS = (V11_MODEL_VERSION, VERIFIED_MODEL_VERSION)
+CONTRAST_MODELS = (V10_MODEL_VERSION, *TEXTURE_MODELS)
 FOREGROUND_MODELS = (V9_MODEL_VERSION, *CONTRAST_MODELS)
 EDGE_MODELS = (V8_MODEL_VERSION, *FOREGROUND_MODELS)
 MEMORY_MODELS = (V6_MODEL_VERSION, V7_MODEL_VERSION, *EDGE_MODELS)
@@ -81,14 +89,15 @@ def _center_surround(lattice):
 
     h, w = lattice.shape[:2]
     padded = cv2.copyMakeBorder(lattice, 1, 1, 1, 1, cv2.BORDER_REPLICATE)
+    weighted = SURROUND_WEIGHT * padded
     result = lattice.copy()
     # Preserve hex_conv's float32 accumulation order, including its odd-row correction.
     for y, x, odd_x in ((1, 0, 0), (1, 2, 2), (0, 0, 1), (0, 1, 2), (2, 0, 1), (2, 1, 2)):
-        even = padded[y : y + h, x : x + w]
-        result += SURROUND_WEIGHT * even
+        result += weighted[y : y + h, x : x + w]
         if odd_x != x:
+            even = padded[y + 1 : y + h : 2, x : x + w]
             odd = padded[y + 1 : y + h : 2, odd_x : odd_x + w]
-            result[1::2] += SURROUND_WEIGHT * (odd - even[1::2])
+            result[1::2] += SURROUND_WEIGHT * (odd - even)
     return result
 
 
@@ -169,10 +178,11 @@ def _fit_filter(patch):
 
 
 def _signature(pixels):
-    bins = (pixels >> 5).astype(np.int32)
-    indices = bins[:, :, 0] * 64 + bins[:, :, 1] * 8 + bins[:, :, 2]
-    hist = np.bincount(indices.ravel(), minlength=512).astype(np.float32)
-    return np.sqrt(hist / hist.sum())
+    import cv2
+
+    # BGR bins have the same order as (blue * 64 + green * 8 + red).
+    hist = cv2.calcHist([pixels], [0, 1, 2], None, [8] * 3, [0, 256] * 3)
+    return np.sqrt(hist.ravel() / hist.sum())
 
 
 def _color_grid(crop):
@@ -239,6 +249,11 @@ def _detail(patch):
     gray = cv2.cvtColor(patch, cv2.COLOR_BGR2GRAY).astype(np.float32)
     edges = gray - cv2.GaussianBlur(gray, (0, 0), 1.3)
     return float(np.sqrt(np.square(edges).mean()))
+
+
+def _minimum_extent(initial_size):
+    # The six-pixel floor must not enlarge a smaller first-frame target.
+    return np.maximum(np.minimum(6, initial_size), initial_size * 0.25)
 
 
 def _encode(array, dtype):
@@ -390,11 +405,11 @@ class _Observer:
         blob = cv2.dnn.blobFromImage(pixels, 1 / 127.5, mean=(127.5,) * 3)
         return self.search_net({"search": blob, "keys": keys})[0]
 
-    def _initialize(self, frame, scene):
+    def _initialize(self, frame, scene, minimum_side):
         h, w = frame.shape[:2]
         box = clip_box(self.roi, w, h)
-        if min(box[2:]) < 8:
-            raise ValueError("目标框需要位于画面内，宽高至少 8 像素")
+        if min(box[2:]) < minimum_side:
+            raise ValueError(f"目标框需要位于画面内，宽高至少 {minimum_side} 像素")
         self.xy, self.size = np.array(center(box)), np.array(box[2:], dtype=float)
         self.anchor_crop = _crop(frame, self.xy, self.size * (CONTEXT / 128), 128)
         if self.anchor_crop.std(axis=(0, 1)).max() < 2:
@@ -551,7 +566,7 @@ class _Observer:
         )
         size = np.clip(
             self.size * np.exp(adjustment),
-            np.maximum(6, original * 0.25),
+            _minimum_extent(original),
             np.minimum((w, h), original * 4),
         )
         crop = _crop(frame, xy, size * (CONTEXT / 128), 128)
@@ -840,13 +855,14 @@ class NativeTracker:
         gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
         best = None
         best_score = 0.69
+        minimum = _minimum_extent(first_size)
         for view, extent in references:
             if _detail(view) < 1.0:
                 continue
             reference_color = _signature(view)
             for zoom in (0.72, 1.0, 1.42, 2.0):
                 size = extent * zoom
-                if (size < np.maximum(6, first_size * 0.25)).any() or (
+                if (size < minimum).any() or (
                     size > np.minimum(dims, first_size * 4)
                 ).any():
                     continue
@@ -1054,7 +1070,7 @@ class NativeTracker:
             return []
         # Retain the next-frame search for weak proposals, and require visible
         # texture before reporting a match based on coarse luminance and color.
-        if self.model == VERIFIED_MODEL_VERSION and _detail(view) < 0.5 * self.observers[0].anchor_detail:
+        if self.model in TEXTURE_MODELS and _detail(view) < 0.5 * self.observers[0].anchor_detail:
             return []
         return [{"label": "target", "box": measured, "score": score, "template_id": "T00001"}]
 
@@ -1062,8 +1078,11 @@ class NativeTracker:
         import cv2
 
         if self.view is None:
+            minimum_side = (
+                MIN_VERIFIED_TARGET_SIDE if self.model == VERIFIED_MODEL_VERSION else MIN_TARGET_SIDE
+            )
             futures = [
-                _WORKERS.submit(obs._initialize, frame, scene) for obs in self.observers
+                _WORKERS.submit(obs._initialize, frame, scene, minimum_side) for obs in self.observers
             ]
             initial_boxes = [future.result() for future in futures]
             box = initial_boxes[0]

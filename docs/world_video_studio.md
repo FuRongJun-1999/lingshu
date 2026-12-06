@@ -52,6 +52,8 @@ python -m lingshu.world_video approach --target right --target-motion patrol --s
 
 “遮挡核验”适用于更重视目标消失期间误报的视频。选中该模式并在首帧拖框后，工作台会用目标和周围背景的颜色区别复核后续观测。证据不足的帧会记录为未观测。两段新留出长视频上，缺失误报从长时框选的 3,302 帧降至 2,267 帧；VOT2018 短视频上的可见帧命中减少了 677 帧。命令行用 `--mode native-verified` 创建会话，暂停后可通过 `resume` 或工作台的“打开会话”继续。[遮挡、短时跟踪与 CPU 实测](testing/world-video-native/README.md#遮挡核验-v5)
 
+“遮挡核验”新会话允许宽、高均至少 5 像素的目标框，其他框选模式仍要求至少 8 像素。这里按源视频像素计量；框选区域超出画面时，按裁剪后的尺寸检查。框太小时，工作台会显示该模式的尺寸要求。已有会话继续沿用其保存的跟踪版本。[小目标与历史会话复测](testing/world-video-native/verified-v12.md)
+
 ```sh
 python -m lingshu.world_video analyze input.mp4 native.sqlite --mode native --roi 100 80 60 50
 python -m lingshu.world_video analyze input.mp4 longterm.sqlite --mode native-longterm --roi 100 80 60 50

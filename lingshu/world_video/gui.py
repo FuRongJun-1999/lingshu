@@ -15,6 +15,7 @@ except ModuleNotFoundError as exc:
         raise
     tk = None
 
+from .geometry import MIN_TARGET_SIDE, MIN_VERIFIED_TARGET_SIDE, clip_box
 from .perception import ASSETS
 from .session import REGION_MODES, analyze, export, get_frames, review_tracks, session_info, simulate, summary, video_reader
 
@@ -418,8 +419,6 @@ class Studio:
         a, b = self.anchor
         self.anchor = None
         ox, oy, s = self.mapping
-        from .perception import clip_box
-
         box = clip_box(
             (
                 (min(a, e.x) - ox) / s,
@@ -430,13 +429,18 @@ class Studio:
             self.frame.shape[1],
             self.frame.shape[0],
         )
-        if min(box[2:]) >= 8:
+        minimum_side = (
+            MIN_VERIFIED_TARGET_SIDE if MODES[self.mode.get()] == "native-verified" else MIN_TARGET_SIDE
+        )
+        if min(box[2:]) >= minimum_side:
             self.close_panel()
             self.roi = box
             self.db = None
             self.complete = False
             self.reset_controls()
             self.status.set(f"目标框已选定  ·  {box[2]} × {box[3]} px")
+        else:
+            self.status.set(f"目标框宽高至少需要 {minimum_side} 像素，请重新框选")
         self.paint()
 
     def run_or_pause(self):

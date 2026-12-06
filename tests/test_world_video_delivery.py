@@ -120,6 +120,27 @@ def test_crash_rolls_back_partial_batch(tmp_path, video_backend):
         assert con.execute("pragma integrity_check").fetchone() == ("ok",)
 
 
+def test_verified_small_roi_initializes_and_resumes(tmp_path, video_backend):
+    from lingshu.world_video.native_tracker import VERIFIED_MODEL_VERSION
+
+    video = make_demo(tmp_path / "small.avi", 18, 8, True)
+    roi = [43, 25, 8, 5]
+    with pytest.raises(ValueError, match="至少 8 像素"):
+        session.analyze(video, tmp_path / "longterm.sqlite", "native-longterm", roi)
+    with pytest.raises(ValueError, match="至少 5 像素"):
+        session.analyze(video, tmp_path / "too-small.sqlite", "native-verified", [43, 25, 8, 4])
+    whole, resumed = tmp_path / "whole.sqlite", tmp_path / "resumed.sqlite"
+    assert session.analyze(video, whole, "native-verified", roi)["complete"]
+    paused = session.analyze(video, resumed, "native-verified", roi, limit=4)
+    assert paused["last_frame"] == 3 and not paused["complete"]
+    assert session.get_frame(resumed, 0)["objects"][0]["box"] == roi
+    with closing(session.connect(resumed, True)) as connection:
+        checkpoint = json.loads(connection.execute("SELECT checkpoint FROM session").fetchone()[0])
+    assert checkpoint["region"]["model"] == VERIFIED_MODEL_VERSION
+    assert session.analyze(video, resumed, "native-verified", roi)["complete"]
+    assert rows(whole) == rows(resumed)
+
+
 def test_native_resume_in_observation_gap(tmp_path, video_backend):
     import cv2
     from lingshu.world_video.native_tracker import NativeTracker
@@ -312,10 +333,10 @@ def test_foreground_reentry_waits_for_local_loss_and_survives_resume(video_backe
     assert resumed.state() == tracker.state() and "edge_search" not in tracker.state()
 
 
-@pytest.mark.parametrize("historical", [False, True], ids=["current", "v10"])
-def test_small_target_recheck_confirms_stationary_candidates_across_resume(video_backend, monkeypatch, historical):
+@pytest.mark.parametrize("version", ["current", "v11", "v10"])
+def test_small_target_recheck_confirms_stationary_candidates_across_resume(video_backend, monkeypatch, version):
     import cv2
-    from lingshu.world_video.native_tracker import NativeTracker, V10_MODEL_VERSION
+    from lingshu.world_video.native_tracker import NativeTracker, V10_MODEL_VERSION, V11_MODEL_VERSION
 
     roi = [24, 24, 24, 24]
     background = np.full((144, 192, 3), 100, dtype=np.uint8)
@@ -327,8 +348,9 @@ def test_small_target_recheck_confirms_stationary_candidates_across_resume(video
     first[24:48, 24:48] = target
     tracker = NativeTracker(roi, verify_identity=True)
     assert tracker.observe(first)
-    if historical:
-        tracker = NativeTracker(roi, dict(tracker.state(), model=V10_MODEL_VERSION))
+    historical = {"v10": V10_MODEL_VERSION, "v11": V11_MODEL_VERSION}
+    if version in historical:
+        tracker = NativeTracker(roi, dict(tracker.state(), model=historical[version]))
     original_positions = [observer.xy.copy() for observer in tracker.observers]
     anchor_view = tracker.observers[0].anchor_view
     monkeypatch.setattr(NativeTracker, "_observe_local", lambda *args: [])
@@ -366,7 +388,7 @@ def test_small_target_recheck_confirms_stationary_candidates_across_resume(video
     resumed = NativeTracker(roi, json.loads(json.dumps(tracker.state())))
 
     reacquired = positions[16]
-    for frame_number, expected in ((13, None), (14, None), (15, reacquired if historical else None), (16, reacquired)):
+    for frame_number, expected in ((13, None), (14, None), (15, reacquired if version == "v10" else None), (16, reacquired)):
         frame = np.full_like(background, frame_number)
         tracker.frames = resumed.frames = frame_number - 1
         live = tracker.observe(frame, features=features)
@@ -1168,5 +1190,16 @@ def test_desktop_opens_demo_and_shows_analysis_panels(video_backend):
         assert studio.number == track["peak_error"]["frame"] and studio.panel is panel
         buttons["返回观察"].invoke()
         assert studio.panel is None and studio.review_id is None
+
+        origin = (43, 25)
+        cursor = SimpleNamespace(x=51, y=30)
+        for label, expected in (("长时框选", None), ("遮挡核验", [43, 25, 8, 5])):
+            studio.mode.set(label)
+            studio.pick_roi()
+            assert studio.number == 0
+            studio.mapping = (0, 0, 1)
+            studio.anchor = origin
+            studio.end_box(cursor)
+            assert studio.roi == expected
     finally:
         root.destroy()

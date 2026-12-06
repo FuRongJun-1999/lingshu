@@ -25,6 +25,7 @@ def foreground_regions(frame, weights, first_size):
     from .geometry import clip_box
 
     dims = np.array(frame.shape[1::-1])
+    minimum_side = min(6, min(first_size))
     small = np.maximum(1, np.rint(np.minimum(24 / first_size, 400 / dims) * dims)).astype(int)
     ratio = small / dims
     image = cv2.resize(frame, tuple(small), interpolation=cv2.INTER_AREA)
@@ -45,7 +46,7 @@ def foreground_regions(frame, weights, first_size):
             response[max(0, y - dy):y + dy + 1, max(0, x - dx):x + dx + 1] = -2
             xy = (np.array([x, y]) + 0.5) / ratio
             box = clip_box((*(xy - extent / 2), *extent), *dims)
-            if min(box[2:]) < 6:
+            if min(box[2:]) < minimum_side:
                 continue
             yield strength, box, xy, extent
 
@@ -56,6 +57,7 @@ def contrast_regions(frame, first_size, polarity):
     from .geometry import clip_box
 
     dims = np.asarray(frame.shape[1::-1])
+    minimum_side = min(6, min(first_size))
     small = np.maximum(1, np.rint(dims * min(1.0, 640 / max(dims)))).astype(int)
     ratio = small / dims
     image = cv2.resize(frame, tuple(small), interpolation=cv2.INTER_AREA)
@@ -77,7 +79,7 @@ def contrast_regions(frame, first_size, polarity):
             contrast[max(0, y - dy):y + dy + 1, max(0, x - dx):x + dx + 1] = -2
             xy = (np.asarray([x, y]) + 0.5) / ratio
             box = clip_box((*(xy - extent / 2), *extent), *dims)
-            if min(box[2:]) >= 6:
+            if min(box[2:]) >= minimum_side:
                 yield strength, box, xy, extent
 
 
