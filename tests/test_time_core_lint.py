@@ -142,6 +142,19 @@ _PHYSICS_DEEPENING_R3_SPECS = (
 )
 
 
+_TRACKER_FILE = "lingshu/world_video/native_tracker.py"
+_TRACKER_SPATIAL_SPECS = (
+    ("POSITION = np.exp(-(AXIS[:, None] ** 2 + AXIS**2)", "R1"),
+    ("np.exp(-(FREQUENCY[:, None] ** 2 + FREQUENCY**2)", "R1"),
+    ("COLOR_WINDOW = np.exp(-2 * (COLOR_AXIS[:, None] ** 2 + COLOR_AXIS**2))", "R1"),
+    ("angle *= 6 / np.pi", "R3"),
+    ("magnitude * (1 - fraction), magnitude * fraction", "R2"),
+    ("channels *= WINDOW", "R3"),
+    ("confidence * np.exp(-0.22 * abs(log_size).sum(0))", "R1"),
+    ("penalty = np.exp(-0.26 * np.abs(log_size_delta).sum(0))", "R1"),
+)
+
+
 def _anchor(spec):
     rel, marker, nth = spec
     return (rel, _marker_line(rel, marker, nth))
@@ -643,6 +656,7 @@ def test_real_repo_current_hit_set_is_exactly_stable_lease(empty_baseline):
         | {_anchor(sp) + ("R3",) for sp in _PHYSICS_TAU_SPECS}
         | {_anchor(sp) + ("R1",) for sp in _PHYSICS_DEEPENING_R1_SPECS}
         | {_anchor(sp) + ("R3",) for sp in _PHYSICS_DEEPENING_R3_SPECS}
+        | {_anchor((_TRACKER_FILE, marker, 1)) + (rule,) for marker, rule in _TRACKER_SPATIAL_SPECS}
     )
 
 

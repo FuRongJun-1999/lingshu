@@ -1,0 +1,942 @@
+{
+  "model": "hex-region-3-c17d0d94-e4d15ad1-0ce9486e",
+  "previous_revision": "5185116",
+  "model_sha256": {
+    "native-motion-search.onnx": "f2851b4ec7689695bd326492b200a446b2677a79ac48fa2d6caaedd05d8cad68",
+    "native-motion-template.onnx": "06e89f3d6d78e2b9856674b6aef779ca42f674a1859b5ada8d81b56a7ba229a1",
+    "native-search.onnx": "4ff649d9e0b651a669f3194d38389d6fb72b3b6dc86e77c092042dcd3d30f77c",
+    "native-shape-search.onnx": "b2875d49a646952ba8d97c0b3e4e08b964105fd582da86f49e5480d091776b7c",
+    "native-shape-template.onnx": "f0ce3897a2253f224ab77f290bc5ff3f103b68561ae69957517ef858e024be16",
+    "native-template.onnx": "8dc7a844b67089bf69328d656bab4150b0bcb51d529acebed375c7d22fbe92b2"
+  },
+  "implementation_sha256": "5fc4451db03e4e1681f8b5dd0da83fa6e7cf160d29544680660a20f2a0d09399",
+  "runtime": {
+    "python": "3.12.10",
+    "opencv": "4.14.0",
+    "numpy": "2.5.5",
+    "onnxruntime": "1.32.0",
+    "provider": "CPUExecutionProvider"
+  },
+  "by_dataset": {
+    "2018": {
+      "clips": 60,
+      "scored": 21296,
+      "box_hits": {
+        "native": 11390,
+        "native-v2": 10606,
+        "vittrack": 11392,
+        "nanotrack-v3": 12105,
+        "native-v1": 9695
+      },
+      "polygon_hits": {
+        "native": 10132,
+        "native-v2": 9356,
+        "vittrack": 9229,
+        "nanotrack-v3": 9579,
+        "native-v1": 8182
+      },
+      "paired": {
+        "count": 19319,
+        "mean_error_px": {
+          "native": 76.05462966132653,
+          "vittrack": 66.89224729291365,
+          "nanotrack-v3": 75.63051935550978
+        }
+      },
+      "paired_hit": {
+        "count": 7224,
+        "mean_error_px": {
+          "native": 9.161815991178196,
+          "vittrack": 8.698980406834089,
+          "nanotrack-v3": 8.610659075889208
+        }
+      }
+    },
+    "2019": {
+      "clips": 12,
+      "scored": 1350,
+      "box_hits": {
+        "native": 623,
+        "native-v2": 597,
+        "vittrack": 699,
+        "nanotrack-v3": 738,
+        "native-v1": 523
+      },
+      "polygon_hits": {
+        "native": 510,
+        "native-v2": 489,
+        "vittrack": 549,
+        "nanotrack-v3": 588,
+        "native-v1": 445
+      },
+      "paired": {
+        "count": 1200,
+        "mean_error_px": {
+          "native": 66.35784807768111,
+          "vittrack": 56.59919639267013,
+          "nanotrack-v3": 63.60681964506434
+        }
+      },
+      "paired_hit": {
+        "count": 454,
+        "mean_error_px": {
+          "native": 11.435090174195116,
+          "vittrack": 11.695380692311131,
+          "nanotrack-v3": 10.641074342362087
+        }
+      }
+    },
+    "2021": {
+      "clips": 4,
+      "scored": 523,
+      "box_hits": {
+        "native": 91,
+        "native-v2": 98,
+        "vittrack": 172,
+        "nanotrack-v3": 201,
+        "native-v1": 111
+      },
+      "mask_hits": {
+        "native": 15,
+        "native-v2": 13,
+        "vittrack": 10,
+        "nanotrack-v3": 52,
+        "native-v1": 26
+      },
+      "absent": 2,
+      "absent_false_positives": {
+        "native": 2,
+        "native-v2": 2,
+        "vittrack": 2,
+        "nanotrack-v3": 0,
+        "native-v1": 2
+      }
+    },
+    "LT2021": {
+      "visible": 6099,
+      "scored": 7191,
+      "absent": 1092,
+      "reappearances": 22,
+      "clips": 3,
+      "box_hits": {
+        "native": 1198,
+        "native-v2": 1234,
+        "vittrack": 3418,
+        "nanotrack-v3": 3409
+      },
+      "observed_visible": {
+        "native": 5573,
+        "native-v2": 5534,
+        "vittrack": 5200,
+        "nanotrack-v3": 5831
+      },
+      "false_positives": {
+        "native": 972,
+        "native-v2": 948,
+        "vittrack": 802,
+        "nanotrack-v3": 952
+      },
+      "hits_on_first_reappearing_frame": {
+        "native": 1,
+        "native-v2": 2,
+        "vittrack": 2,
+        "nanotrack-v3": 6
+      }
+    }
+  },
+  "clip_changes_vs_v2": {
+    "2018": {
+      "improved": 29,
+      "tied": 14,
+      "regressed": 17
+    },
+    "2019": {
+      "improved": 5,
+      "tied": 3,
+      "regressed": 4
+    },
+    "2021": {
+      "improved": 2,
+      "tied": 1,
+      "regressed": 1
+    }
+  },
+  "four_way_forecast": {
+    "2018": {
+      "all_present": {
+        "count": 19253,
+        "mean_error_px": {
+          "native": 74.67798309714965,
+          "native-v2": 77.30552943172187,
+          "vittrack": 65.66913226763545,
+          "nanotrack-v3": 75.20427564310855
+        }
+      },
+      "all_hits": {
+        "count": 6625,
+        "mean_error_px": {
+          "native": 8.978721411583663,
+          "native-v2": 9.032980151453556,
+          "vittrack": 8.706387872648866,
+          "nanotrack-v3": 8.528264998161418
+        }
+      }
+    },
+    "2019": {
+      "all_present": {
+        "count": 1200,
+        "mean_error_px": {
+          "native": 66.35784807768113,
+          "native-v2": 66.79551677028512,
+          "vittrack": 56.59919639267015,
+          "nanotrack-v3": 63.60681964506451
+        }
+      },
+      "all_hits": {
+        "count": 432,
+        "mean_error_px": {
+          "native": 11.202856517257333,
+          "native-v2": 11.025186718634252,
+          "vittrack": 11.611889703186147,
+          "nanotrack-v3": 10.582723685004684
+        }
+      }
+    }
+  },
+  "development_13": {
+    "scored": 7662,
+    "baseline_v2": 4373,
+    "candidates": {
+      "preserve-13": 4370,
+      "freeze-13": 4285,
+      "parts13": 2948,
+      "geom13b": 4187,
+      "mask13": 3485,
+      "gated13": 4734,
+      "votes13": 4645,
+      "cpu13": 4872
+    }
+  },
+  "occlusion_trace_v2": {
+    "sequence": "kangaroo",
+    "index_origin": 0,
+    "first_sustained_box_miss": 22,
+    "first_zero_overlap": 50,
+    "absent_frames": [
+      53,
+      54
+    ],
+    "samples": [
+      {
+        "frame": 21,
+        "truth": [
+          313,
+          0,
+          967,
+          587
+        ],
+        "output": [
+          394,
+          111,
+          821,
+          524
+        ],
+        "box_iou": 0.64377624428165,
+        "branches": {
+          "native": {
+            "peak": 0.17237,
+            "psr": 3.79295,
+            "score": 0.73708,
+            "box": [
+              411,
+              131,
+              843,
+              532
+            ],
+            "anchor_color": 0.94267,
+            "recent_color": 0.98093,
+            "anchor_ncc": 0.06281,
+            "recent_ncc": 0.15822
+          },
+          "native-motion": {
+            "peak": 0.18334,
+            "psr": 4.0659,
+            "score": 0.74133,
+            "box": [
+              287,
+              92,
+              874,
+              536
+            ],
+            "anchor_color": 0.93497,
+            "recent_color": 0.98028,
+            "anchor_ncc": 0.05878,
+            "recent_ncc": 0.16523
+          },
+          "native-shape": {
+            "peak": 0.18191,
+            "psr": 3.99165,
+            "score": 0.74391,
+            "box": [
+              437,
+              108,
+              780,
+              512
+            ],
+            "anchor_color": 0.94303,
+            "recent_color": 0.98275,
+            "anchor_ncc": 0.04923,
+            "recent_ncc": 0.21056
+          }
+        },
+        "pairwise_iou": {
+          "native / native-motion": 0.68496,
+          "native / native-shape": 0.81777,
+          "native-motion / native-shape": 0.74565
+        }
+      },
+      {
+        "frame": 22,
+        "truth": [
+          277,
+          0,
+          960,
+          435
+        ],
+        "output": [
+          387,
+          130,
+          854,
+          532
+        ],
+        "box_iou": 0.4231423357783371,
+        "branches": {
+          "native": {
+            "peak": 0.19813,
+            "psr": 4.5952,
+            "score": 0.73816,
+            "box": [
+              373,
+              135,
+              855,
+              539
+            ],
+            "anchor_color": 0.92974,
+            "recent_color": 0.9857,
+            "anchor_ncc": 0.07621,
+            "recent_ncc": 0.1636
+          },
+          "native-motion": {
+            "peak": 0.19174,
+            "psr": 4.54968,
+            "score": 0.78006,
+            "box": [
+              329,
+              116,
+              916,
+              541
+            ],
+            "anchor_color": 0.92153,
+            "recent_color": 0.98044,
+            "anchor_ncc": 0.01836,
+            "recent_ncc": 0.53085
+          },
+          "native-shape": {
+            "peak": 0.16661,
+            "psr": 3.93191,
+            "score": 0.76318,
+            "box": [
+              483,
+              137,
+              774,
+              512
+            ],
+            "anchor_color": 0.92968,
+            "recent_color": 0.97546,
+            "anchor_ncc": 0.02724,
+            "recent_ncc": 0.49823
+          }
+        },
+        "pairwise_iou": {
+          "native / native-motion": 0.87496,
+          "native / native-shape": 0.80186,
+          "native-motion / native-shape": 0.77764
+        }
+      },
+      {
+        "frame": 50,
+        "truth": [
+          523,
+          149,
+          35,
+          42
+        ],
+        "output": [
+          0,
+          206,
+          737,
+          420
+        ],
+        "box_iou": 0.0,
+        "branches": {
+          "native": {
+            "peak": 0.20934,
+            "psr": 5.0313,
+            "score": 0.76536,
+            "box": [
+              0,
+              257,
+              720,
+              378
+            ],
+            "anchor_color": 0.8099,
+            "recent_color": 0.99176,
+            "anchor_ncc": -0.06355,
+            "recent_ncc": 0.92037
+          },
+          "native-motion": {
+            "peak": 0.23123,
+            "psr": 5.00497,
+            "score": 0.7692,
+            "box": [
+              0,
+              178,
+              747,
+              443
+            ],
+            "anchor_color": 0.81269,
+            "recent_color": 0.9922,
+            "anchor_ncc": -0.15259,
+            "recent_ncc": 0.72726
+          },
+          "native-shape": {
+            "peak": 0.1487,
+            "psr": 3.41344,
+            "score": 0.58595,
+            "box": [
+              266,
+              32,
+              390,
+              277
+            ],
+            "anchor_color": 0.87437,
+            "recent_color": 0.99179,
+            "anchor_ncc": 0.13605,
+            "recent_ncc": 0.86292
+          }
+        },
+        "pairwise_iou": {
+          "native / native-motion": 0.76856,
+          "native / native-shape": 0.05635,
+          "native-motion / native-shape": 0.13172
+        }
+      },
+      {
+        "frame": 52,
+        "truth": [
+          551,
+          300,
+          52,
+          14
+        ],
+        "output": [
+          6,
+          320,
+          780,
+          400
+        ],
+        "box_iou": 0.0,
+        "branches": {
+          "native": {
+            "peak": 0.23642,
+            "psr": 5.66446,
+            "score": 0.81049,
+            "box": [
+              16,
+              387,
+              771,
+              333
+            ],
+            "anchor_color": 0.79416,
+            "recent_color": 0.99519,
+            "anchor_ncc": -0.10657,
+            "recent_ncc": 0.77817
+          },
+          "native-motion": {
+            "peak": 0.22442,
+            "psr": 5.91975,
+            "score": 0.73418,
+            "box": [
+              0,
+              286,
+              785,
+              434
+            ],
+            "anchor_color": 0.809,
+            "recent_color": 0.99185,
+            "anchor_ncc": -0.17334,
+            "recent_ncc": 0.85645
+          },
+          "native-shape": {
+            "peak": 0.13345,
+            "psr": 2.99079,
+            "score": 0.48508,
+            "box": [
+              226,
+              129,
+              462,
+              303
+            ],
+            "anchor_color": 0.87794,
+            "recent_color": 0.9879,
+            "anchor_ncc": 0.17051,
+            "recent_ncc": 0.71358
+          }
+        },
+        "pairwise_iou": {
+          "native / native-motion": 0.75018,
+          "native / native-shape": 0.0553,
+          "native-motion / native-shape": 0.16323
+        }
+      },
+      {
+        "frame": 53,
+        "truth": null,
+        "output": [
+          24,
+          333,
+          787,
+          385
+        ],
+        "box_iou": null,
+        "branches": {
+          "native": {
+            "peak": 0.21208,
+            "psr": 4.92164,
+            "score": 0.63398,
+            "box": [
+              66,
+              388,
+              771,
+              332
+            ],
+            "anchor_color": 0.80006,
+            "recent_color": 0.98422,
+            "anchor_ncc": -0.07192,
+            "recent_ncc": 0.4341
+          },
+          "native-motion": {
+            "peak": 0.22136,
+            "psr": 5.1502,
+            "score": 0.62638,
+            "box": [
+              3,
+              310,
+              798,
+              410
+            ],
+            "anchor_color": 0.82204,
+            "recent_color": 0.988,
+            "anchor_ncc": -0.11009,
+            "recent_ncc": 0.58637
+          },
+          "native-shape": {
+            "peak": 0.13733,
+            "psr": 3.31006,
+            "score": 0.49788,
+            "box": [
+              190,
+              156,
+              500,
+              326
+            ],
+            "anchor_color": 0.89021,
+            "recent_color": 0.99309,
+            "anchor_ncc": 0.16777,
+            "recent_ncc": 0.81642
+          }
+        },
+        "pairwise_iou": {
+          "native / native-motion": 0.71954,
+          "native / native-shape": 0.12635,
+          "native-motion / native-shape": 0.21278
+        }
+      },
+      {
+        "frame": 54,
+        "truth": null,
+        "output": [
+          30,
+          155,
+          662,
+          405
+        ],
+        "box_iou": null,
+        "branches": {
+          "native": {
+            "peak": 0.17055,
+            "psr": 3.82748,
+            "score": 0.74702,
+            "box": [
+              0,
+              153,
+              679,
+              383
+            ],
+            "anchor_color": 0.88961,
+            "recent_color": 0.89623,
+            "anchor_ncc": 0.18011,
+            "recent_ncc": -0.10603
+          },
+          "native-motion": {
+            "peak": 0.16736,
+            "psr": 3.8608,
+            "score": 0.78914,
+            "box": [
+              0,
+              141,
+              700,
+              463
+            ],
+            "anchor_color": 0.88413,
+            "recent_color": 0.94559,
+            "anchor_ncc": 0.15346,
+            "recent_ncc": -0.25468
+          },
+          "native-shape": {
+            "peak": 0.11755,
+            "psr": 2.87942,
+            "score": 0.49134,
+            "box": [
+              204,
+              192,
+              517,
+              357
+            ],
+            "anchor_color": 0.89145,
+            "recent_color": 0.97821,
+            "anchor_ncc": 0.16239,
+            "recent_ncc": 0.7487
+          }
+        },
+        "pairwise_iou": {
+          "native / native-motion": 0.8024,
+          "native / native-shape": 0.58103,
+          "native-motion / native-shape": 0.534
+        }
+      },
+      {
+        "frame": 55,
+        "truth": [
+          476,
+          159,
+          40,
+          67
+        ],
+        "output": [
+          15,
+          135,
+          664,
+          453
+        ],
+        "box_iou": 0.008909811431155084,
+        "branches": {
+          "native": {
+            "peak": 0.11905,
+            "psr": 3.889,
+            "score": 0.75027,
+            "box": [
+              0,
+              125,
+              645,
+              405
+            ],
+            "anchor_color": 0.86216,
+            "recent_color": 0.98381,
+            "anchor_ncc": 0.03215,
+            "recent_ncc": 0.51211
+          },
+          "native-motion": {
+            "peak": 0.1183,
+            "psr": 3.8164,
+            "score": 0.78614,
+            "box": [
+              0,
+              125,
+              689,
+              490
+            ],
+            "anchor_color": 0.88772,
+            "recent_color": 0.9947,
+            "anchor_ncc": 0.12371,
+            "recent_ncc": 0.63866
+          },
+          "native-shape": {
+            "peak": 0.13853,
+            "psr": 3.37359,
+            "score": 0.51129,
+            "box": [
+              235,
+              282,
+              525,
+              362
+            ],
+            "anchor_color": 0.90067,
+            "recent_color": 0.97457,
+            "anchor_ncc": 0.18624,
+            "recent_ncc": 0.57616
+          }
+        },
+        "pairwise_iou": {
+          "native / native-motion": 0.77375,
+          "native / native-shape": 0.29085,
+          "native-motion / native-shape": 0.40157
+        }
+      }
+    ]
+  },
+  "disappearance_controls": {
+    "by_sequence": {
+      "leaves": {
+        "dark": 0,
+        "noise": 0,
+        "texture": 0,
+        "scene_cut": 0
+      },
+      "marching": {
+        "dark": 0,
+        "noise": 0,
+        "texture": 0,
+        "scene_cut": 0
+      },
+      "fish1": {
+        "dark": 0,
+        "noise": 0,
+        "texture": 0,
+        "scene_cut": 0
+      },
+      "book": {
+        "dark": 0,
+        "noise": 0,
+        "texture": 0,
+        "scene_cut": 0
+      },
+      "basketball": {
+        "dark": 0,
+        "noise": 0,
+        "texture": 0,
+        "scene_cut": 0
+      },
+      "traffic": {
+        "dark": 0,
+        "noise": 0,
+        "texture": 0,
+        "scene_cut": 0
+      },
+      "bag": {
+        "dark": 0,
+        "noise": 0,
+        "texture": 0,
+        "scene_cut": 0
+      },
+      "matrix": {
+        "dark": 0,
+        "noise": 0,
+        "texture": 0,
+        "scene_cut": 0
+      }
+    },
+    "sum": {
+      "dark": 0,
+      "noise": 0,
+      "texture": 0,
+      "scene_cut": 0
+    }
+  },
+  "desktop": {
+    "roi": [
+      292,
+      128,
+      145,
+      132
+    ],
+    "paused_at": 12,
+    "frames": 196,
+    "prior_loaded": true
+  },
+  "legacy_resume": {
+    "v1": {
+      "sequence": "girl",
+      "prefix_frames": 127,
+      "identical_records": 1500,
+      "identical_final_region": true,
+      "model": "hex-region-1-c17d0d94-e4d15ad1-0ce9486e"
+    },
+    "v2": {
+      "sequence": "girl",
+      "prefix_frames": 127,
+      "identical_records": 1500,
+      "identical_final_region": true,
+      "model": "hex-region-2-c17d0d94-e4d15ad1-0ce9486e"
+    }
+  },
+  "final_wheel_parity": {
+    "sequences": 79,
+    "identical_records": 30441,
+    "identical_final_checkpoints": 79
+  },
+  "cpu_time_s": {
+    "rounds": [
+      {
+        "model": "native",
+        "seconds": 21.60619040000165,
+        "frames": 809,
+        "round": 0
+      },
+      {
+        "model": "native-v2",
+        "seconds": 21.46647199999279,
+        "frames": 809,
+        "round": 0
+      },
+      {
+        "model": "vittrack",
+        "seconds": 11.039405700001225,
+        "frames": 809,
+        "round": 0
+      },
+      {
+        "model": "nanotrack-v3",
+        "seconds": 9.815493699992658,
+        "frames": 809,
+        "round": 0
+      },
+      {
+        "model": "native-v2",
+        "seconds": 23.191821200009144,
+        "frames": 809,
+        "round": 1
+      },
+      {
+        "model": "vittrack",
+        "seconds": 11.415677400014829,
+        "frames": 809,
+        "round": 1
+      },
+      {
+        "model": "nanotrack-v3",
+        "seconds": 10.41278980000061,
+        "frames": 809,
+        "round": 1
+      },
+      {
+        "model": "native",
+        "seconds": 22.50826610000513,
+        "frames": 809,
+        "round": 1
+      },
+      {
+        "model": "vittrack",
+        "seconds": 13.047199999986333,
+        "frames": 809,
+        "round": 2
+      },
+      {
+        "model": "nanotrack-v3",
+        "seconds": 10.645291499997256,
+        "frames": 809,
+        "round": 2
+      },
+      {
+        "model": "native",
+        "seconds": 20.696811500005424,
+        "frames": 809,
+        "round": 2
+      },
+      {
+        "model": "native-v2",
+        "seconds": 22.777890500001376,
+        "frames": 809,
+        "round": 2
+      },
+      {
+        "model": "nanotrack-v3",
+        "seconds": 10.687390800005232,
+        "frames": 809,
+        "round": 3
+      },
+      {
+        "model": "native",
+        "seconds": 22.3253532000017,
+        "frames": 809,
+        "round": 3
+      },
+      {
+        "model": "native-v2",
+        "seconds": 23.73950739999418,
+        "frames": 809,
+        "round": 3
+      },
+      {
+        "model": "vittrack",
+        "seconds": 12.975349899999856,
+        "frames": 809,
+        "round": 3
+      },
+      {
+        "model": "native",
+        "seconds": 21.432743700002902,
+        "frames": 809,
+        "round": 4
+      },
+      {
+        "model": "native-v2",
+        "seconds": 23.13269030000083,
+        "frames": 809,
+        "round": 4
+      },
+      {
+        "model": "vittrack",
+        "seconds": 11.139841900003375,
+        "frames": 809,
+        "round": 4
+      },
+      {
+        "model": "nanotrack-v3",
+        "seconds": 9.869733500003349,
+        "frames": 809,
+        "round": 4
+      },
+      {
+        "model": "native-v2",
+        "seconds": 22.182119400000374,
+        "frames": 809,
+        "round": 5
+      },
+      {
+        "model": "vittrack",
+        "seconds": 12.51910429999407,
+        "frames": 809,
+        "round": 5
+      },
+      {
+        "model": "nanotrack-v3",
+        "seconds": 9.65999020000163,
+        "frames": 809,
+        "round": 5
+      },
+      {
+        "model": "native",
+        "seconds": 19.28098950000276,
+        "frames": 809,
+        "round": 5
+      }
+    ],
+    "median": {
+      "native": 21.432743700002902,
+      "native-v2": 23.13269030000083,
+      "vittrack": 12.51910429999407,
+      "nanotrack-v3": 10.41278980000061
+    }
+  }
+}

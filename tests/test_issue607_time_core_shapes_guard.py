@@ -335,7 +335,8 @@ def test_g4_repo_full_run_exit_zero_locks_baseline():
     assert res.returncode == 0
     data = payload(res)
     assert data["new_violations"] == []
-    assert data["summary"]["total"] == 23, data["summary"]
+    # 既有 23 处加原生跟踪器的 8 个单帧空间公式，各公式由 test_time_core_lint 的源码锚守护。
+    assert data["summary"]["total"] == 31, data["summary"]
     assert data["stale_baseline_entries"] == []
     #: ★改为**形态锚**（照本件 docstring 的声明"锚的是登记存在性而非物理行号本身"）：
     #: 行号会随 physics.py 的插入/删除漂移，钉死行号会让守卫在**合法重编号**时误报。
@@ -358,7 +359,9 @@ def test_g4_baseline_documents_607_retest():
     assert len(r3_lines) == 11, r3_lines
     entries, errors = T.parse_baseline(text)
     assert errors == []
-    assert len(entries) == 23
+    tracker_entries = {entry for entry in entries if entry[0] == "lingshu/world_video/native_tracker.py"}
+    assert len(entries - tracker_entries) == 23
+    assert len(tracker_entries) == 8
     # 每条登记都要有性质注释（与既有守卫 test_time_core_lint.py 同一口径）
     for raw in text.split("\n"):
         if raw.lstrip().startswith("lingshu/"):

@@ -48,8 +48,10 @@
 
 视频世界模型工作台（初版 Demo）支持导入本地视频、框选跟踪、回看和关系推演。“视觉行动”可在标定的模拟场景中选中目标轨迹，向它走一步，用下一帧核验距离。首次运行请按说明准备模型和实拍示例会话。[工作台使用说明](docs/world_video_studio.md)
 
+自研视频跟踪器的 v11 遮挡核验、断点续跑和 VOT、DAVIS 2017 复测见[评测报告](docs/testing/world-video-native/verified-v11.md)。
+
 身体侧模块化导出 v0.1 已入仓——**`lingshu` Python 包**（core 存算一体 15 件 ·
-world 世界模型 112 件（含子包） · nn 自研神经网络 15 件 · gen 图像生成 7 件 · vision 视觉/音频感知 5 件 · world_video 视频工作台 8 件）：
+world 世界模型 112 件（含子包） · nn 自研神经网络 15 件 · gen 图像生成 7 件 · vision 视觉/音频感知 5 件 · world_video 视频工作台 10 件）：
 
 ```bash
 pip install -e .             # 轻核：core 纯标准库，零依赖可跑

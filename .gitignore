@@ -17,6 +17,12 @@ assets/baked/
 *.pt
 *.pth
 *.onnx
+!lingshu/world_video/assets/native-template.onnx
+!lingshu/world_video/assets/native-search.onnx
+!lingshu/world_video/assets/native-motion-template.onnx
+!lingshu/world_video/assets/native-motion-search.onnx
+!lingshu/world_video/assets/native-shape-template.onnx
+!lingshu/world_video/assets/native-shape-search.onnx
 *.safetensors
 *.ckpt
 *.bin
