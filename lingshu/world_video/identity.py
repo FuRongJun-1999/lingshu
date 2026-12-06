@@ -19,6 +19,37 @@ def _histogram(bins):
     return np.sqrt(counts / bins.size)
 
 
+def foreground_regions(frame, weights, first_size):
+    """Find separated peaks of foreground evidence at three target scales."""
+    import cv2
+    from .geometry import clip_box
+
+    dims = np.array(frame.shape[1::-1])
+    small = np.maximum(1, np.rint(np.minimum(24 / first_size, 400 / dims) * dims)).astype(int)
+    ratio = small / dims
+    image = cv2.resize(frame, tuple(small), interpolation=cv2.INTER_AREA)
+    evidence = weights[color_bins(image)].astype(np.float32)
+    for scale in (0.60, 1.0, 1.67):
+        extent = first_size * scale
+        pixels = np.rint(extent * ratio).astype(int)
+        if min(pixels) < 5 or (pixels > small).any():
+            continue
+        inner = tuple(np.maximum(3, np.rint(0.68 * pixels).astype(int)))
+        outer = tuple(np.maximum(5, np.rint(1.70 * pixels).astype(int)))
+        response = cv2.boxFilter(evidence, -1, inner) - 0.70 * cv2.boxFilter(evidence, -1, outer)
+        dx, dy = np.maximum(1, pixels // 2)
+        for _ in range(4):
+            _, strength, _, (x, y) = cv2.minMaxLoc(response)
+            if strength <= 0:
+                break
+            response[max(0, y - dy):y + dy + 1, max(0, x - dx):x + dx + 1] = -2
+            xy = (np.array([x, y]) + 0.5) / ratio
+            box = clip_box((*(xy - extent / 2), *extent), *dims)
+            if min(box[2:]) < 6:
+                continue
+            yield strength, box, xy, extent
+
+
 class _Appearance(NamedTuple):
     frame: int
     tile: np.ndarray

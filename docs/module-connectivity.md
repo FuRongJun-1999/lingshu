@@ -198,9 +198,9 @@
 | `lingshu/world_video/approach.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world_video/__main__.py`, `lingshu/world_video/gui.py`） | 7 |
 | `lingshu/world_video/demo.py` | `world_video` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |
 | `lingshu/world_video/engine.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world_video/approach.py`, `lingshu/world_video/session.py`） | 4 |
-| `lingshu/world_video/geometry.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 5（`lingshu/world_video/approach.py`, `lingshu/world_video/engine.py`, `lingshu/world_video/native_tracker.py`, `lingshu/world_video/perception.py` 等 5 处） | 0 |
+| `lingshu/world_video/geometry.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 6（`lingshu/world_video/approach.py`, `lingshu/world_video/engine.py`, `lingshu/world_video/identity.py`, `lingshu/world_video/native_tracker.py` 等 6 处） | 0 |
 | `lingshu/world_video/gui.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world_video/__main__.py`） | 3 |
-| `lingshu/world_video/identity.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world_video/native_tracker.py`） | 0 |
+| `lingshu/world_video/identity.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world_video/native_tracker.py`） | 1 |
 | `lingshu/world_video/native_tracker.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world_video/session.py`） | 4 |
 | `lingshu/world_video/perception.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world_video/gui.py`, `lingshu/world_video/session.py`） | 3 |
 | `lingshu/world_video/session.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world_video/__main__.py`, `lingshu/world_video/gui.py`） | 5 |

@@ -256,6 +256,39 @@ def test_native_edge_search_confirms_after_resume(video_backend):
             NativeTracker(roi, dict(saved, edge_search=invalid))
 
 
+def test_foreground_reentry_waits_for_local_loss_and_survives_resume(video_backend, monkeypatch):
+    import cv2
+    from lingshu.world_video.geometry import iou
+    from lingshu.world_video.native_tracker import NativeTracker, V8_MODEL_VERSION
+
+    roi = [16, 18, 28, 32]
+    target_box = [111, 78, 28, 32]
+    rng = np.random.default_rng(13)
+    texture = rng.integers(0, 80, (8, 7, 3), dtype=np.uint8) + np.uint8([12, 40, 155])
+    texture = cv2.resize(texture, (28, 32), interpolation=cv2.INTER_NEAREST)
+    empty = np.full((144, 192, 3), 110, dtype=np.uint8)
+    first, returned = empty.copy(), empty.copy()
+    first[18:50, 16:44] = returned[78:110, 111:139] = texture
+    tracker = NativeTracker(roi, verify_identity=True)
+    tracker.observe(first)
+    # Exercise the fallback independently of the original template search.
+    monkeypatch.setattr(NativeTracker, "_find_after_cut", lambda *args, **kwargs: None)
+    tracker.search_after_exit = True
+    tracker.frames = 6
+    assert tracker._after_exit(returned) is None and tracker.reentry_box is None
+    tracker.misses = 2
+    old = NativeTracker(roi, dict(tracker.state(), model=V8_MODEL_VERSION))
+    assert old._after_exit(returned) is None and old.reentry_box is None
+    assert tracker._after_exit(empty) is None and tracker.reentry_box is None
+    assert tracker._after_exit(returned) is None
+    assert iou(tracker.reentry_box, target_box) >= 0.5
+    resumed = NativeTracker(roi, json.loads(json.dumps(tracker.state())))
+    observed = tracker.observe(returned)
+    assert observed and iou(observed[0]["box"], target_box) >= 0.5
+    assert resumed.observe(returned) == observed
+    assert resumed.state() == tracker.state() and "edge_search" not in tracker.state()
+
+
 def test_longterm_color_evidence_hides_background_and_refines_a_visible_box(video_backend):
     from lingshu.world_video.geometry import center, iou
     from lingshu.world_video.native_tracker import CONTEXT, LONGTERM_MODEL_VERSION, NativeTracker, _appearance, _crop

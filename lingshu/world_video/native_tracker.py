@@ -12,7 +12,7 @@ from lingshu.nn.hex_cnn import kernel_center_surround
 from lingshu.world.time_core import cred_blend, cred_step
 
 from .geometry import center, clip_box, iou
-from .identity import COLOR_RING, AppearanceMemory, color_bins
+from .identity import COLOR_RING, AppearanceMemory, color_bins, foreground_regions
 
 ASSETS = Path(__file__).parent / "assets"
 LEGACY_MODEL_VERSION = "hex-region-1-c17d0d94-e4d15ad1-0ce9486e"
@@ -22,8 +22,10 @@ LONGTERM_MODEL_VERSION = "hex-region-4-c17d0d94-e4d15ad1-0ce9486e"
 V5_MODEL_VERSION = "hex-region-5-c17d0d94-e4d15ad1-0ce9486e"
 V6_MODEL_VERSION = "hex-region-6-c17d0d94-e4d15ad1-0ce9486e"
 V7_MODEL_VERSION = "hex-region-7-c17d0d94-e4d15ad1-0ce9486e"
-VERIFIED_MODEL_VERSION = "hex-region-8-c17d0d94-e4d15ad1-0ce9486e"
-MEMORY_MODELS = (V6_MODEL_VERSION, V7_MODEL_VERSION, VERIFIED_MODEL_VERSION)
+V8_MODEL_VERSION = "hex-region-8-c17d0d94-e4d15ad1-0ce9486e"
+VERIFIED_MODEL_VERSION = "hex-region-9-c17d0d94-e4d15ad1-0ce9486e"
+EDGE_MODELS = (V8_MODEL_VERSION, VERIFIED_MODEL_VERSION)
+MEMORY_MODELS = (V6_MODEL_VERSION, V7_MODEL_VERSION, *EDGE_MODELS)
 VERIFIED_MODELS = (V5_MODEL_VERSION, *MEMORY_MODELS)
 LONGTERM_MODELS = (LONGTERM_MODEL_VERSION, *VERIFIED_MODELS)
 APPEARANCE_PERIOD = 4
@@ -665,7 +667,7 @@ class NativeTracker:
         )
         self.divergence = list(state["divergence"]) if state else [0, 0, 0]
         self.search_after_exit = (
-            self.model == VERIFIED_MODEL_VERSION and state is not None and "edge_search" in state
+            self.model in EDGE_MODELS and state is not None and "edge_search" in state
         )
         self.reentry_box = state["edge_search"] if self.search_after_exit else None
         if self.reentry_box is not None and (
@@ -700,7 +702,7 @@ class NativeTracker:
                         raise ValueError("原生跟踪检查点的外观样本帧号无效")
                     samples.append((entry[0], _restore(entry[1], "u1", (16, 16, 3))))
             self.identity_memory = AppearanceMemory(
-                grid, samples, use_foreground_margin=self.model in (V7_MODEL_VERSION, VERIFIED_MODEL_VERSION)
+                grid, samples, use_foreground_margin=self.model in (V7_MODEL_VERSION, *EDGE_MODELS)
             )
 
     def _verified_box(self, frame, box, bins, view):
@@ -871,6 +873,10 @@ class NativeTracker:
             return None
         found = self._find_after_cut(frame, anchor_only=True)
         if found is None or found[-1] < 0.82:
+            found = None
+            if self.model == VERIFIED_MODEL_VERSION and (self.misses >= 2 or self.reentry_box is not None):
+                found = self._foreground_recovery(frame)
+        if found is None:
             self.reentry_box = None
             return None
         xy, size = found[:2]
@@ -885,6 +891,42 @@ class NativeTracker:
             if sum(iou(previous, box) >= 0.5 for previous in tracked) >= 2:
                 return None
         return found
+
+    def _foreground_recovery(self, frame):
+        import cv2
+
+        key = self.observers[0]
+        dims = frame.shape[1::-1]
+        first_size = np.array(clip_box(key.roi, *dims)[2:])
+        regions = []
+        for strength, box, xy, extent in foreground_regions(frame, self.color_weights, first_size):
+            view = _appearance(_crop(frame, xy, extent * (CONTEXT / 128), 128))
+            color = float(_signature(view) @ key.anchor_signature)
+            pattern = cv2.matchTemplate(view, key.anchor_view, cv2.TM_CCOEFF_NORMED).item()
+            rank = 0.40 * strength + 0.35 * color + 0.25 * max(0, pattern)
+            regions.append((rank, box, xy, extent))
+        checked = []
+        best = None
+        best_rank = 0.0
+        for _, box, xy, extent in sorted(regions, key=lambda region: region[0], reverse=True):
+            if any(iou(box, previous) > 0.45 for previous in checked):
+                continue
+            if len(checked) == 3:
+                break
+            checked.append(box)
+            conf, pos, measured, peak, contrast = key._locate(frame, xy, extent, anchor=True)
+            if (conf < 0.65 or peak <= 0.12 or contrast < 5 or
+                    np.linalg.norm((pos - xy) / extent) > 0.50 or (pos < 0).any() or (pos >= dims).any()):
+                continue
+            size = np.sqrt(extent * np.clip(measured, 0.55 * extent, 1.8 * extent))
+            crop = _crop(frame, pos, size * (CONTEXT / 128), 128)
+            view = _appearance(crop)
+            pattern = cv2.matchTemplate(view, key.anchor_view, cv2.TM_CCOEFF_NORMED).item()
+            rank = conf * (0.5 + 0.5 * pattern)
+            if pattern >= 0.22 and rank > best_rank:
+                best_rank = rank
+                best = pos, size, crop, view, conf
+        return best
 
     def _accept_recovery(self, frame, scene, background, found):
         xy, size, crop, view, score = found
@@ -943,7 +985,7 @@ class NativeTracker:
             ]
 
         self.frames += 1
-        if self.model == VERIFIED_MODEL_VERSION and self.misses == 2 and not self.search_after_exit:
+        if self.model in EDGE_MODELS and self.misses == 2 and not self.search_after_exit:
             dims = np.asarray([frame.shape[1], frame.shape[0]])
             # A clipped target can leave a confident local match on nearby scenery.
             edges = [np.r_[o.xy / o.size, (dims - o.xy) / o.size] < 0.25 for o in self.observers]
