@@ -18,8 +18,9 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from model_hexv2 import HexTrackV2, export_onnx
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from tools.world_video.training.model_hexv2 import HexTrackV2, export_onnx
 
 CROP_SIDE = 224
 CACHE_CONTEXT = 2.4
