@@ -18,8 +18,12 @@ def main(argv=None):
         "--mode", choices=("objects", "target", "native", "native-longterm", "native-verified", "shapes"), default="objects",
         help="native 为自研框选，native-longterm 支持切镜重定位，native-verified 还核验目标与背景的外观",
     )
-    run.add_argument("--roi", nargs=4, type=int, metavar=("X", "Y", "WIDTH", "HEIGHT"))
+    run.add_argument(
+        "--roi", nargs=4, type=int, action="append", metavar=("X", "Y", "WIDTH", "HEIGHT"),
+        help="目标框（可重复多次以同时跟踪多个目标）",
+    )
     run.add_argument("--limit", type=int, help="处理指定帧数后暂停")
+    run.add_argument("--memory", type=Path, help="从时空记忆库读取校准先验（完成后不自动覆写，需显式 sync-memory）")
     resume = sub.add_parser("resume", help="从已提交帧继续")
     resume.add_argument("session", type=Path)
     resume.add_argument("--source", type=Path, required=True, help="与会话对应的源视频")
@@ -38,6 +42,9 @@ def main(argv=None):
     exp = sub.add_parser("export", help="导出 CSV 或 JSONL")
     exp.add_argument("session", type=Path)
     exp.add_argument("destination", type=Path)
+    mem = sub.add_parser("sync-memory", help="将已提交视频核验残差与因果遮挡同步到时空记忆库")
+    mem.add_argument("session", type=Path)
+    mem.add_argument("memory", type=Path)
     what = sub.add_parser("simulate", help="从已观测的两目标开始进行关系推演")
     what.add_argument("session", type=Path)
     what.add_argument("frame", type=int)
@@ -68,14 +75,21 @@ def main(argv=None):
         elif args.command == "analyze":
             if args.limit is not None and args.limit < 1:
                 p.error("--limit 至少为 1")
-            result = analyze(
-                args.source, args.session, args.mode, args.roi, limit=args.limit
-            )
+            roi_arg = None
+            if args.roi is not None:
+                roi_arg = args.roi[0] if len(args.roi) == 1 else args.roi
+            analyze_kw = {"limit": args.limit}
+            if args.memory is not None:
+                analyze_kw["memory"] = args.memory
+            result = analyze(args.source, args.session, args.mode, roi_arg, **analyze_kw)
         elif args.command == "resume":
             meta = session_info(args.session)
-            result = analyze(
-                args.source, args.session, meta["mode"], meta["roi"]
-            )
+            resume_kw = {"priors": meta["priors"]} if "priors" in meta else {}
+            result = analyze(args.source, args.session, meta["mode"], meta["roi"], **resume_kw)
+        elif args.command == "sync-memory":
+            from .session import sync_memory
+
+            result = sync_memory(args.session, args.memory)
         elif args.command == "inspect":
             if args.summary:
                 from .session import summary

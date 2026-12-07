@@ -314,28 +314,306 @@ def writer_lock(db):
         yield
 
 
-def analyze(source, db, mode="objects", roi=None, stop=None, progress=None, limit=None):
+def _valid_box(box):
+    if isinstance(box, (str, bytes)) or not hasattr(box, "__len__") or len(box) != 4:
+        return False
+    return all(
+        isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v))
+        for v in box
+    )
+
+
+def _normalize_rois(roi):
+    """Normalize a single [x,y,w,h] box or a sequence of boxes for multi-target tracking."""
+    if roi is None:
+        return None, None, False
+    if _valid_box(roi):
+        box = list(roi)
+        return [box], box, False
+    if isinstance(roi, (list, tuple)) and roi and all(_valid_box(b) for b in roi):
+        boxes = [list(b) for b in roi]
+        if len(boxes) == 1:
+            return boxes, boxes[0], False
+        return boxes, boxes, True
+    raise ValueError("框选模式需要 x,y,宽,高")
+
+
+def _resolve_memory_engine(memory):
+    """Accept an active SpacetimeMemoryEngine or open a SQLite path cleanly."""
+    if isinstance(memory, (str, Path)):
+        from lingshu.core.core import SpacetimeMemoryEngine
+
+        return SpacetimeMemoryEngine(str(Path(memory).resolve())), True
+    if hasattr(memory, "add_perception") and hasattr(memory, "store"):
+        return memory, False
+    raise TypeError("memory 必须是 SpacetimeMemoryEngine 实例或数据库路径")
+
+
+def load_memory_priors(memory, *, mode=None):
+    """Read verified forecast calibration priors from SpacetimeMemoryEngine."""
+    engine, owned = _resolve_memory_engine(memory)
+    try:
+        nodes = engine.store.get_nodes_by_tag("forecast_calibration", limit=50)
+        if not nodes:
+            return None
+        if mode:
+            mode_tag = f"mode:{mode}"
+            matched = [n for n in nodes if mode_tag in (n.tags or [])]
+            if matched:
+                nodes = matched
+        mode_weighted = {}
+        mode_counts = {}
+        cov_sum = 0.0
+        cov_weight = 0.0
+        used = 0
+        for node in nodes:
+            coords = node.spatial_coordinates if isinstance(node.spatial_coordinates, dict) else None
+            if not coords:
+                continue
+            verified = coords.get("verified", 0)
+            if not isinstance(verified, (int, float)) or verified <= 0:
+                continue
+            used += 1
+            m_err = coords.get("mode_errors")
+            if isinstance(m_err, dict):
+                for m_name, val in m_err.items():
+                    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)) and float(val) >= 0:
+                        mode_weighted[m_name] = mode_weighted.get(m_name, 0.0) + float(val) * verified
+                        mode_counts[m_name] = mode_counts.get(m_name, 0.0) + verified
+            cov = coords.get("empirical_coverage")
+            if isinstance(cov, (int, float)) and not isinstance(cov, bool) and math.isfinite(float(cov)):
+                cov_sum += float(cov) * verified
+                cov_weight += verified
+        if used == 0:
+            return None
+        mode_errors = {
+            k: round(mode_weighted[k] / mode_counts[k], 5)
+            for k in sorted(mode_weighted)
+            if mode_counts.get(k, 0) > 0
+        }
+        radius_scale = 1.0
+        if cov_weight > 0:
+            avg_cov = cov_sum / cov_weight
+            radius_scale = round(max(0.80, min(1.45, 1.0 + 0.5 * (0.85 - avg_cov))), 4)
+        recommended = "hold"
+        if "hold" in mode_errors:
+            motion = {k: v for k, v in mode_errors.items() if k not in ("hold", "ensemble")}
+            if motion:
+                best = min(motion, key=motion.get)
+                if motion[best] + 0.15 < 0.92 * mode_errors["hold"]:
+                    recommended = best
+        return {
+            "mode_errors": mode_errors,
+            "recommended_mode": recommended,
+            "radius_scale": radius_scale,
+            "sessions_used": used,
+            "source": "spacetime_memory",
+        }
+    finally:
+        if owned and hasattr(engine, "close"):
+            engine.close()
+
+
+def sync_memory(db, memory, *, source="world_video"):
+    """Commit verified video forecast residuals, causal occlusions, and surprise gap into SpacetimeMemoryEngine."""
+    from lingshu.core.core import ConditionSpace
+
+    db_path = Path(db).resolve()
+    info = session_info(db_path)
+    fc = review_forecasts(db_path)
+    trk = review_tracks(db_path)
+
+    verified = covered = 0
+    surprises = []
+    occlusions = []
+    overlaps = []
+    seen_occ_pairs = set()
+    seen_ov_pairs = set()
+    with closing(connect(db_path, True)) as con:
+        for n, line in con.execute("SELECT n, record FROM frames ORDER BY n"):
+            row = json.loads(line)
+            for obj in row.get("objects", []):
+                v = obj.get("verified")
+                if v:
+                    verified += 1
+                    covered += int(bool(v.get("inside")))
+                    if not v.get("inside"):
+                        surprises.append((float(v["error_px"]), n, obj["id"], obj["label"], obj.get("radius_px")))
+            for eid, lat in (row.get("latent") or {}).items():
+                occ_by = lat.get("occluded_by")
+                if occ_by and (occ_by, eid) not in seen_occ_pairs:
+                    seen_occ_pairs.add((occ_by, eid))
+                    occlusions.append((n, occ_by, eid, lat.get("gap_frames", 1)))
+            for inter in row.get("interactions") or []:
+                if inter.get("relation") == "overlapping" and inter.get("front_id"):
+                    key = (inter["front_id"], inter["back_id"])
+                    if key not in seen_ov_pairs:
+                        seen_ov_pairs.add(key)
+                        overlaps.append((n, inter["front_id"], inter["back_id"], inter.get("overlap_iou", 0.0)))
+
+    overall = fc["overall"]
+    coverage = (covered / verified) if verified else None
+    mode_errors = {
+        m: round(stats["mean_error"], 5)
+        for m, stats in fc["by_group"].items()
+        if stats["verified"] > 0 and stats["mean_error"] is not None
+    }
+    if "hold" not in mode_errors and overall["mean_hold_error"] is not None:
+        mode_errors["hold"] = round(overall["mean_hold_error"], 5)
+    recommended = "hold"
+    if "hold" in mode_errors:
+        motion = {k: v for k, v in mode_errors.items() if k not in ("hold", "ensemble")}
+        if motion:
+            best = min(motion, key=motion.get)
+            if motion[best] + 0.15 < 0.92 * mode_errors["hold"]:
+                recommended = best
+    radius_scale = (
+        round(max(0.80, min(1.45, 1.0 + 0.5 * (0.85 - coverage))), 4)
+        if coverage is not None
+        else 1.0
+    )
+
+    session_key = f"wv:{info['sha256'][:16]}:{info['mode']}:{info['last_frame']}"
+    engine, owned = _resolve_memory_engine(memory)
+    try:
+        existing = engine.store.get_nodes_by_tag(session_key, limit=1)
+        if existing:
+            return {
+                "session_key": session_key,
+                "skipped_duplicate": True,
+                "calibration_node_id": existing[0].id,
+                "episode_nodes": [],
+                "info_gap_recorded": None,
+                "empirical_coverage": coverage,
+                "recommended_mode": recommended,
+                "radius_scale": radius_scale,
+            }
+        t_end = float(info["last_frame"]) / max(1.0, float(info.get("fps", 25.0)))
+        cs = ConditionSpace(
+            observation_position="world_video",
+            observation_tool=f"world_video:{info['mode']}",
+            time_window=(0.0, max(1.0, t_end)),
+            existence_constraint=f"committed_frames<=0..{info['last_frame']}",
+        )
+        cal_coords = {
+            "session_key": session_key,
+            "mode": info["mode"],
+            "frames": info["last_frame"] + 1,
+            "tracks": len(trk["tracks"]),
+            "verified": verified,
+            "mean_error_px": overall["mean_error"],
+            "mean_hold_error_px": overall["mean_hold_error"],
+            "skill_vs_hold": overall["skill_vs_hold"],
+            "empirical_coverage": coverage,
+            "mode_errors": mode_errors,
+            "recommended_mode": recommended,
+            "radius_scale": radius_scale,
+        }
+        cal_text = (
+            f"视频世界模型核验校准({info['mode']}, 帧数={info['last_frame'] + 1}, "
+            f"已核验={verified}, 均误差={overall['mean_error']}, "
+            f"覆盖率={coverage}, 推荐模式={recommended})"
+        )
+        cal_node = engine.add_perception(
+            content=cal_text,
+            modality="text",
+            spatial_coordinates=cal_coords,
+            condition_space=cs,
+            importance=0.8,
+            tags=["world_video", "forecast_calibration", f"mode:{info['mode']}", session_key],
+            entities=sorted(trk["tracks"])[:12] or None,
+            skip_dedup=True,
+            source=source,
+        )
+        episode_ids = []
+        for n, front_id, back_id, gap_n in occlusions[:3]:
+            ep = engine.add_perception(
+                content=f"视频因果遮挡: 帧{n} {front_id} 遮挡 {back_id} (缺测={gap_n}帧)",
+                modality="text",
+                spatial_coordinates={"frame": n, "front_id": front_id, "back_id": back_id, "gap_frames": gap_n},
+                condition_space=cs,
+                importance=0.75,
+                tags=["world_video", "video_episode", "occlusion", f"mode:{info['mode']}", session_key],
+                entities=[front_id, back_id],
+                skip_dedup=True,
+                source=source,
+            )
+            episode_ids.append(ep.id)
+        for n, front_id, back_id, ov_iou in overlaps[:2]:
+            ep = engine.add_perception(
+                content=f"视频前后遮挡序: 帧{n} {front_id} 位于 {back_id} 之前 (IoU={ov_iou:.3f}, uncalibrated)",
+                modality="text",
+                spatial_coordinates={"frame": n, "front_id": front_id, "back_id": back_id, "overlap_iou": ov_iou, "calibrated": False},
+                condition_space=cs,
+                importance=0.65,
+                tags=["world_video", "video_episode", "depth_order", f"mode:{info['mode']}", session_key],
+                entities=[front_id, back_id],
+                skip_dedup=True,
+                source=source,
+            )
+            episode_ids.append(ep.id)
+        surprises.sort(reverse=True)
+        for err_px, n, eid, label, rad_px in surprises[:2]:
+            ep = engine.add_perception(
+                content=f"视频预测越界异常: 帧{n} 目标{eid}({label}) 误差={err_px:.2f}px > 半径={rad_px}px",
+                modality="text",
+                spatial_coordinates={"frame": n, "track_id": eid, "error_px": round(err_px, 4), "radius_px": rad_px},
+                condition_space=cs,
+                importance=0.7,
+                tags=["world_video", "video_episode", "forecast_surprise", f"mode:{info['mode']}", session_key],
+                entities=[eid],
+                skip_dedup=True,
+                source=source,
+            )
+            episode_ids.append(ep.id)
+
+        gap_recorded = None
+        if verified > 0 and coverage is not None:
+            surprise_rate = max(0.0, min(1.0, 1.0 - coverage))
+            gap_recorded = engine.record_info_gap(d_norm=round(surprise_rate, 6))
+        return {
+            "session_key": session_key,
+            "skipped_duplicate": False,
+            "calibration_node_id": cal_node.id,
+            "episode_nodes": episode_ids,
+            "info_gap_recorded": gap_recorded,
+            "empirical_coverage": coverage,
+            "recommended_mode": recommended,
+            "radius_scale": radius_scale,
+        }
+    finally:
+        if owned and hasattr(engine, "close"):
+            engine.close()
+
+
+def analyze(source, db, mode="objects", roi=None, stop=None, progress=None, limit=None, *, priors=None, memory=None):
     with writer_lock(db):
-        return _analyze(source, db, mode, roi, stop, progress, limit)
+        return _analyze(source, db, mode, roi, stop, progress, limit, priors=priors, memory=memory)
 
 
-def _analyze(source, db, mode, roi, stop, progress, limit):
+def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memory=None):
     import cv2
     from .perception import ObjectDetector, RegionTracker, shape_observations
 
     source, db = Path(source).resolve(), Path(db).resolve()
     if mode not in ("objects", "shapes", *REGION_MODES) or source == db:
         raise ValueError("无效的分析模式或会话路径")
-    if mode in REGION_MODES and (
-        roi is None or len(roi) != 4 or any(not math.isfinite(float(v)) for v in roi)
-    ):
-        raise ValueError("框选模式需要 x,y,宽,高")
+    if mode in REGION_MODES:
+        roi_boxes, stored_roi, is_multi = _normalize_rois(roi)
+        if not roi_boxes:
+            raise ValueError("框选模式需要 x,y,宽,高")
+    else:
+        roi_boxes, stored_roi, is_multi = None, (list(roi) if roi is not None else None), False
+    if memory is not None and priors is None:
+        priors = load_memory_priors(memory, mode=mode)
     settings = {
         "schema": SCHEMA,
         "sha256": file_hash(source),
         "mode": mode,
-        "roi": list(roi) if roi is not None else None,
+        "roi": stored_roi,
     }
+    if priors is not None:
+        settings["priors"] = priors
     cv2.setNumThreads(1)
     native = mode in NATIVE_MODES
     with ExitStack() as resources:
@@ -383,15 +661,47 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
             raise ValueError("视频内容或分析设置与此会话不符，请选择新会话")
         if done:
             return session_info(db)
-        world = VideoWorld(w, h, data.get("world"))
-        target = RegionTracker(roi, data.get("region")) if mode == "target" else None
+        world = VideoWorld(w, h, data.get("world"), priors=stored.get("priors"))
+        target = None
+        targets = None
+        if mode == "target":
+            if is_multi:
+                saved_regions = data.get("regions")
+                if saved_regions is not None and (
+                    not isinstance(saved_regions, list) or len(saved_regions) != len(roi_boxes)
+                ):
+                    raise ValueError("多目标框选检查点与目标数量不符")
+                targets = [
+                    RegionTracker(box, saved_regions[idx] if saved_regions else None)
+                    for idx, box in enumerate(roi_boxes)
+                ]
+            else:
+                target = RegionTracker(roi_boxes[0], data.get("region"))
         if native:
             from .native_tracker import NativeTracker, scene_features
 
-            target = NativeTracker(
-                roi, data.get("region"),
-                longterm=mode == "native-longterm", verify_identity=mode == "native-verified",
-            )
+            if is_multi:
+                saved_regions = data.get("regions")
+                if saved_regions is not None and (
+                    not isinstance(saved_regions, list) or len(saved_regions) != len(roi_boxes)
+                ):
+                    raise ValueError("多目标原生跟踪检查点与目标数量不符")
+                targets = [
+                    NativeTracker(
+                        box,
+                        saved_regions[idx] if saved_regions else None,
+                        longterm=mode == "native-longterm",
+                        verify_identity=mode == "native-verified",
+                    )
+                    for idx, box in enumerate(roi_boxes)
+                ]
+            else:
+                target = NativeTracker(
+                    roi_boxes[0],
+                    data.get("region"),
+                    longterm=mode == "native-longterm",
+                    verify_identity=mode == "native-verified",
+                )
 
             def read_native():
                 ok, frame = cap.read()
@@ -433,6 +743,8 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
                 "region": target.state() if target else None,
                 "time": previous,
             }
+            if targets is not None:
+                state["regions"] = [tracker.state() for tracker in targets]
             if resume_frame is not None:
                 state["resume_frame_sha256"] = hashlib.sha256(resume_frame).hexdigest()
             changed = con.execute(
@@ -473,7 +785,21 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
             if decoder is not None and (limit is None or count + 1 < limit):
                 upcoming = decoder.submit(read_native)
             if native:
-                readings = target.observe(frame, features=features)
+                if targets is not None:
+                    shared_features = features if features is not None else scene_features(frame)
+                    readings = []
+                    for idx, tracker in enumerate(targets):
+                        tid = f"T{idx + 1:05d}"
+                        for item in tracker.observe(frame, features=shared_features):
+                            readings.append(dict(item, template_id=tid))
+                else:
+                    readings = target.observe(frame, features=features)
+            elif targets is not None:
+                readings = []
+                for idx, tracker in enumerate(targets):
+                    tid = f"T{idx + 1:05d}"
+                    for item in tracker.observe(frame):
+                        readings.append(dict(item, template_id=tid))
             elif target:
                 readings = target.observe(frame)
             elif detector:
