@@ -16,7 +16,19 @@ except ModuleNotFoundError as exc:
     tk = None
 
 from .perception import ASSETS
-from .session import REGION_MODES, analyze, export, get_frames, review_tracks, session_info, simulate, summary, video_reader
+from .session import (
+    MIN_TARGET_SIDE,
+    MIN_VERIFIED_TARGET_SIDE,
+    REGION_MODES,
+    analyze,
+    export,
+    get_frames,
+    review_tracks,
+    session_info,
+    simulate,
+    summary,
+    video_reader,
+)
 
 MODES = {"常见物体": "objects", "框选跟踪": "target", "几何图形": "shapes",
          "原生框选": "native", "长时框选": "native-longterm", "遮挡核验": "native-verified"}
@@ -430,7 +442,12 @@ class Studio:
             self.frame.shape[1],
             self.frame.shape[0],
         )
-        if min(box[2:]) >= 8:
+        minimum = (
+            MIN_VERIFIED_TARGET_SIDE
+            if MODES[self.mode.get()] == "native-verified"
+            else MIN_TARGET_SIDE
+        )
+        if min(box[2:]) >= minimum:
             self.close_panel()
             self.roi = box
             self.db = None

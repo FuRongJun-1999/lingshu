@@ -25,8 +25,8 @@ V7_MODEL_VERSION = "hex-region-7-c17d0d94-e4d15ad1-0ce9486e"
 V8_MODEL_VERSION = "hex-region-8-c17d0d94-e4d15ad1-0ce9486e"
 V9_MODEL_VERSION = "hex-region-9-c17d0d94-e4d15ad1-0ce9486e"
 V10_MODEL_VERSION = "hex-region-10-c17d0d94-e4d15ad1-0ce9486e"
-VERIFIED_MODEL_VERSION = "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
-CONTRAST_MODELS = (V10_MODEL_VERSION, VERIFIED_MODEL_VERSION)
+V11_MODEL_VERSION = "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
+CONTRAST_MODELS = (V10_MODEL_VERSION, V11_MODEL_VERSION)
 FOREGROUND_MODELS = (V9_MODEL_VERSION, *CONTRAST_MODELS)
 EDGE_MODELS = (V8_MODEL_VERSION, *FOREGROUND_MODELS)
 MEMORY_MODELS = (V6_MODEL_VERSION, V7_MODEL_VERSION, *EDGE_MODELS)
@@ -607,7 +607,33 @@ class _Observer:
 class NativeTracker:
     """Follow a single ROI using appearance, video-pair and aspect-preserving observers."""
 
-    def __init__(self, roi, state=None, *, longterm=False, verify_identity=False):
+    def __init__(self, roi, state=None, *, longterm=False, verify_identity=False, model=None):
+        self._v2 = None
+        if state is not None and isinstance(state, dict) and state.get("model") == VERIFIED_MODEL_VERSION:
+            self.model = VERIFIED_MODEL_VERSION
+            self.legacy = False
+            self.backend = state.get("backend")
+            if self.backend != "onnxruntime":
+                raise ValueError("原生跟踪检查点的推理引擎无效")
+            if find_spec("onnxruntime") is None:
+                raise ValueError("此会话需要 ONNX Runtime CPU，请安装 lingshu[video]")
+            self._v2 = _HexTrackV2(roi, state)
+            self.frames = self._v2.frames
+            self.misses = self._v2.misses
+            return
+        if state is None and (
+            model == VERIFIED_MODEL_VERSION
+            or (model is None and verify_identity and find_spec("onnxruntime") is not None)
+        ):
+            if find_spec("onnxruntime") is None:
+                raise ValueError("此会话需要 ONNX Runtime CPU，请安装 lingshu[video]")
+            self.model = VERIFIED_MODEL_VERSION
+            self.legacy = False
+            self.backend = "onnxruntime"
+            self._v2 = _HexTrackV2(roi, None)
+            self.frames = 0
+            self.misses = 0
+            return
         names = ("native", "native-motion", "native-shape")
         if state is not None:
             if not isinstance(state, dict) or state.get("model") not in (
@@ -631,9 +657,14 @@ class NativeTracker:
                 )
             ):
                 raise ValueError("原生跟踪检查点状态无效")
-        initial_model = LONGTERM_MODEL_VERSION if longterm else MODEL_VERSION
-        if verify_identity:
-            initial_model = VERIFIED_MODEL_VERSION
+        if model is not None:
+            if model not in (LEGACY_MODEL_VERSION, V2_MODEL_VERSION, MODEL_VERSION, *LONGTERM_MODELS):
+                raise ValueError("原生跟踪检查点的模型版本不符")
+            initial_model = model
+        else:
+            initial_model = LONGTERM_MODEL_VERSION if longterm else MODEL_VERSION
+            if verify_identity:
+                initial_model = V11_MODEL_VERSION
         self.model = state["model"] if state is not None else initial_model
         self.legacy = self.model == LEGACY_MODEL_VERSION
         self.backend = "opencv"
@@ -767,6 +798,8 @@ class NativeTracker:
         return [{"label": "target", "box": box, "score": score, "template_id": "T00001"}]
 
     def state(self):
+        if self._v2 is not None:
+            return self._v2.state()
         if self.observers[0].xy is None:
             return None
         return {
@@ -1027,6 +1060,11 @@ class NativeTracker:
             future.result()
 
     def observe(self, frame, *, features=None):
+        if self._v2 is not None:
+            result = self._v2.observe(frame, features=features)
+            self.frames = self._v2.frames
+            self.misses = self._v2.misses
+            return result
         scene, background = scene_features(frame) if features is None else features
         observed = self._observe_local(frame, scene, background)
         if self.model not in CONTRAST_MODELS:
@@ -1054,7 +1092,7 @@ class NativeTracker:
             return []
         # Retain the next-frame search for weak proposals, and require visible
         # texture before reporting a match based on coarse luminance and color.
-        if self.model == VERIFIED_MODEL_VERSION and _detail(view) < 0.5 * self.observers[0].anchor_detail:
+        if self.model == V11_MODEL_VERSION and _detail(view) < 0.5 * self.observers[0].anchor_detail:
             return []
         return [{"label": "target", "box": measured, "score": score, "template_id": "T00001"}]
 
@@ -1179,3 +1217,503 @@ class NativeTracker:
         else:
             self.divergence = [0, 0, 0]
         return self._observation(frame, box, score, crop, view)
+
+
+VERIFIED_MODEL_VERSION = "hex-region-12-e1ab8dcf-ae736e44"
+_V2_TEMPLATE_SIZE = 128
+_V2_SEARCH_SIZE = 256
+_V2_GRID = _V2_SEARCH_SIZE // 16
+_V2_DIM = 112
+_V2_KEYS_SHAPE = (1, (_V2_TEMPLATE_SIZE // 16) ** 2, _V2_DIM)
+_V2_NORM_LUT = (np.arange(256, dtype=np.float32) - np.float32(127.5)) * np.float32(1.0 / 127.5)
+_V2_H1D = np.hanning(_V2_GRID).astype(np.float32)
+_V2_HANNING = np.outer(_V2_H1D, _V2_H1D)
+_V2_COORDS = (np.arange(_V2_GRID, dtype=np.float32) + np.float32(0.5)) / np.float32(_V2_GRID)
+_V2_GY, _V2_GX = np.meshgrid(_V2_COORDS, _V2_COORDS, indexing="ij")
+_V2_ORT_CACHE = {}
+_V2_ORT_LOCK = None
+
+
+def scene_features_fast(frame):
+    """Downsample large frames once before computing the coarse shot-cut thumbnail."""
+    import cv2
+
+    h, w = frame.shape[:2]
+    sy, sx = max(1, h // 160), max(1, w // 224)
+    sub = frame[::sy, ::sx] if (sy > 1 or sx > 1) else frame
+    small = cv2.resize(sub, (56, 40), interpolation=cv2.INTER_AREA)
+    scene = _signature(small)
+    background = cv2.cvtColor(
+        cv2.resize(small, (32, 24), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY
+    )
+    return scene, background
+
+
+def _v2_ort_session(filename, threads=1):
+    global _V2_ORT_LOCK
+    import threading
+
+    if _V2_ORT_LOCK is None:
+        _V2_ORT_LOCK = threading.Lock()
+    key = (filename, threads)
+    with _V2_ORT_LOCK:
+        sess = _V2_ORT_CACHE.get(key)
+        if sess is None:
+            import onnxruntime as ort
+
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = threads
+            opts.inter_op_num_threads = 1
+            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+            sess = ort.InferenceSession(
+                str(ASSETS / filename), opts, providers=["CPUExecutionProvider"]
+            )
+            _V2_ORT_CACHE[key] = sess
+        return sess
+
+
+def _v2_context_sz(w, h):
+    import math
+
+    pad = 0.5 * (w + h)
+    return float(math.sqrt(max(1.0, (w + pad) * (h + pad))))
+
+
+def _v2_iso_crop(frame, cx, cy, span, out_side):
+    import cv2
+
+    scale = span / out_side
+    mid = (out_side - 1) / 2.0
+    mat = np.float32(
+        [[scale, 0.0, cx - 0.5 - scale * mid], [0.0, scale, cy - 0.5 - scale * mid]]
+    )
+    return cv2.warpAffine(
+        frame,
+        mat,
+        (out_side, out_side),
+        flags=cv2.WARP_INVERSE_MAP | cv2.INTER_LINEAR,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+
+
+def _v2_blob(crop):
+    import cv2
+
+    return np.ascontiguousarray(cv2.LUT(crop, _V2_NORM_LUT).transpose(2, 0, 1))[None]
+
+
+def _v2_sigmoid(x):
+    return 1.0 / (1.0 + 1.0 / np.exp(np.clip(x, -40.0, 40.0)))
+
+
+def _v2_blend_keys(previous, fresh):
+    mixed = np.add(np.multiply(previous, np.float32(0.35)), np.multiply(fresh, np.float32(0.65)))
+    norm = np.maximum(np.linalg.norm(mixed, axis=-1, keepdims=True), np.float32(1e-5))
+    return (mixed / norm).astype(np.float32)
+
+
+def _v2_valid_pair(value, *, positive=False):
+    import math
+
+    if not isinstance(value, list) or len(value) != 2:
+        return False
+    for item in value:
+        if type(item) is bool or not isinstance(item, (int, float)):
+            return False
+        if not math.isfinite(item) or (positive and item <= 0.0):
+            return False
+    return True
+
+
+class _HexTrackV2:
+    """Single-backbone odd-r Hex-Lattice + Dual-Template Cross-Attention + SRA tracker (v12)."""
+
+    def __init__(self, roi, state=None, *, threads=1):
+        self.roi = list(roi)
+        self.bb = _v2_ort_session("native-v2-backbone.onnx", threads=threads)
+        self.hd = _v2_ort_session("native-v2-head.onnx", threads=threads)
+        self.cx = self.cy = 0.0
+        self.w = self.h = 0.0
+        self.init_w = self.init_h = 0.0
+        self.sb_w = self.sb_h = 1.0
+        self.vx = self.vy = 0.0
+        self.anchor_keys = None
+        self.recent_keys = None
+        self.background = None
+        self.frames = 0
+        self.misses = 0
+        self.last_update = 0
+        self.has_recent = False
+        if state is not None:
+            self._load_state(state)
+
+    def _load_state(self, state):
+        frames = state.get("frames")
+        misses = state.get("misses")
+        last_update = state.get("last_update")
+        has_recent = state.get("has_recent")
+        if type(frames) is not int or frames < 1:
+            raise ValueError("原生跟踪检查点帧序号无效")
+        if type(misses) is not int or misses < 0:
+            raise ValueError("原生跟踪检查点状态无效")
+        if type(last_update) is not int or not 1 <= last_update <= frames:
+            raise ValueError("原生跟踪检查点模板更新帧号无效")
+        if type(has_recent) is not bool:
+            raise ValueError("原生跟踪检查点状态无效")
+        xy = state.get("xy")
+        size = state.get("size")
+        init_size = state.get("init_size")
+        size_bias = state.get("size_bias")
+        velocity = state.get("velocity")
+        if (
+            not _v2_valid_pair(xy)
+            or not _v2_valid_pair(velocity)
+            or not _v2_valid_pair(size, positive=True)
+            or not _v2_valid_pair(init_size, positive=True)
+            or not _v2_valid_pair(size_bias, positive=True)
+        ):
+            raise ValueError("原生跟踪检查点几何状态无效")
+        self.anchor_keys = _restore(state.get("anchor_keys"), "<f4", _V2_KEYS_SHAPE)
+        self.recent_keys = _restore(state.get("recent_keys"), "<f4", _V2_KEYS_SHAPE)
+        self.background = _restore(state.get("background"), "u1", (24, 32))
+        self.frames = frames
+        self.misses = misses
+        self.last_update = last_update
+        self.has_recent = has_recent
+        self.cx, self.cy = float(xy[0]), float(xy[1])
+        self.w, self.h = float(size[0]), float(size[1])
+        self.init_w, self.init_h = float(init_size[0]), float(init_size[1])
+        self.sb_w, self.sb_h = float(size_bias[0]), float(size_bias[1])
+        self.vx, self.vy = float(velocity[0]), float(velocity[1])
+
+    def state(self):
+        if self.anchor_keys is None:
+            return None
+        return {
+            "model": VERIFIED_MODEL_VERSION,
+            "backend": "onnxruntime",
+            "frames": self.frames,
+            "misses": self.misses,
+            "last_update": self.last_update,
+            "has_recent": self.has_recent,
+            "xy": [self.cx, self.cy],
+            "size": [self.w, self.h],
+            "init_size": [self.init_w, self.init_h],
+            "size_bias": [self.sb_w, self.sb_h],
+            "velocity": [self.vx, self.vy],
+            "anchor_keys": _encode(self.anchor_keys, "<f4"),
+            "recent_keys": _encode(self.recent_keys, "<f4"),
+            "background": _encode(self.background, "u1"),
+        }
+
+    def _encode_template(self, frame, cx, cy, w, h):
+        crop = _v2_iso_crop(frame, cx, cy, max(12.0, _v2_context_sz(w, h)), _V2_TEMPLATE_SIZE)
+        feat, _ = self.bb.run(None, {"image": _v2_blob(crop)})
+        keys = feat.reshape(1, _V2_DIM, -1).transpose(0, 2, 1)
+        norm = np.maximum(np.linalg.norm(keys, axis=-1, keepdims=True), np.float32(1e-5))
+        return (keys / norm).astype(np.float32)
+
+    def _run_head(self, feat, mdet, *, use_recent=True):
+        rk = self.recent_keys if use_recent else self.anchor_keys
+        cl, lb, pl, _ = self.hd.run(
+            None,
+            {"feat": feat, "mask_detail": mdet, "anchor_keys": self.anchor_keys, "recent_keys": rk},
+        )
+        return _v2_sigmoid(cl[0, 0]), lb[0], float(_v2_sigmoid(pl[0, 0]))
+
+    def _search(self, frame, cx, cy, span, *, use_recent=True):
+        crop = _v2_iso_crop(frame, cx, cy, span, _V2_SEARCH_SIZE)
+        feat, mdet = self.bb.run(None, {"image": _v2_blob(crop)})
+        cp, lb, pp = self._run_head(feat, mdet, use_recent=use_recent)
+        return cp, lb, pp, feat, mdet
+
+    def _decode(self, cls_p, ltrb, cx, cy, span, ref_w, ref_h, *, win_w=0.35, pen_k=0.32, apply_sb=True):
+        bw_map = np.maximum(4.0, (ltrb[0] + ltrb[2]) * span)
+        bh_map = np.maximum(4.0, (ltrb[1] + ltrb[3]) * span)
+        if apply_sb:
+            bw_map = bw_map / self.sb_w
+            bh_map = bh_map / self.sb_h
+        if pen_k > 0.0 and ref_w > 0.0 and ref_h > 0.0:
+            s_ref = _v2_context_sz(ref_w, ref_h)
+            p_map = 0.5 * (bw_map + bh_map)
+            s_map = np.sqrt(np.maximum(1.0, (bw_map + p_map) * (bh_map + p_map)))
+            s_r = np.maximum(s_map / s_ref, s_ref / np.maximum(s_map, 1.0))
+            r_ref = ref_w / max(1.0, ref_h)
+            r_map = bw_map / np.maximum(1.0, bh_map)
+            r_r = np.maximum(r_map / r_ref, r_ref / np.maximum(r_map, 1e-4))
+            pen = 1.0 / np.exp(np.minimum(20.0, pen_k * (s_r * r_r - 1.0)))
+        else:
+            pen = 1.0
+        ps = cls_p * pen
+        if win_w > 0.0:
+            base_w = 1.0 - win_w
+            rank = ps * (base_w + win_w * _V2_HANNING)
+        else:
+            rank = ps
+        idx = int(np.argmax(rank))
+        r, c = divmod(idx, _V2_GRID)
+        rc = float(cls_p[r, c])
+        r0, r1 = max(0, r - 1), min(_V2_GRID, r + 2)
+        c0, c1 = max(0, c - 1), min(_V2_GRID, c + 2)
+        w_nb = np.maximum(ps[r0:r1, c0:c1], 0.0) ** 3
+        ws = float(w_nb.sum())
+        if ws > 1e-8:
+            w_nb = w_nb / ws
+            gx, gy = _V2_GX[r0:r1, c0:c1], _V2_GY[r0:r1, c0:c1]
+            x0 = float(((gx - ltrb[0, r0:r1, c0:c1]) * w_nb).sum())
+            y0 = float(((gy - ltrb[1, r0:r1, c0:c1]) * w_nb).sum())
+            x1 = float(((gx + ltrb[2, r0:r1, c0:c1]) * w_nb).sum())
+            y1 = float(((gy + ltrb[3, r0:r1, c0:c1]) * w_nb).sum())
+        else:
+            x0 = float(_V2_GX[r, c] - ltrb[0, r, c])
+            y0 = float(_V2_GY[r, c] - ltrb[1, r, c])
+            x1 = float(_V2_GX[r, c] + ltrb[2, r, c])
+            y1 = float(_V2_GY[r, c] + ltrb[3, r, c])
+        bx0, by0 = cx + (x0 - 0.5) * span, cy + (y0 - 0.5) * span
+        bx1, by1 = cx + (x1 - 0.5) * span, cy + (y1 - 0.5) * span
+        bw, bh = max(4.0, bx1 - bx0), max(4.0, by1 - by0)
+        if apply_sb:
+            bw, bh = max(4.0, bw / self.sb_w), max(4.0, bh / self.sb_h)
+        return rc, 0.5 * (bx0 + bx1), 0.5 * (by0 + by1), bw, bh
+
+    @staticmethod
+    def _clip_cand(bcx, bcy, bw, bh, fw, fh):
+        x0, y0 = max(0.0, bcx - 0.5 * bw), max(0.0, bcy - 0.5 * bh)
+        x1, y1 = min(float(fw), bcx + 0.5 * bw), min(float(fh), bcy + 0.5 * bh)
+        return 0.5 * (x0 + x1), 0.5 * (y0 + y1), max(4.0, x1 - x0), max(4.0, y1 - y0)
+
+    def _verify_anchor(self, frame, bcx, bcy, bw, bh, *, strict=True):
+        import math
+
+        fh, fw = frame.shape[:2]
+        if not (0.0 <= bcx < fw and 0.0 <= bcy < fh):
+            return None
+        rw = math.sqrt(max(4.0, bw) * max(4.0, self.init_w))
+        rh = math.sqrt(max(4.0, bh) * max(4.0, self.init_h))
+        sp = 2.08 * max(12.0, _v2_context_sz(rw, rh))
+        cp, lb, pp, _, _ = self._search(frame, bcx, bcy, sp, use_recent=False)
+        rc, x2, y2, w2, h2 = self._decode(
+            cp, lb, bcx, bcy, sp, rw, rh, win_w=0.10, pen_k=0.14, apply_sb=True
+        )
+        c2 = 0.55 * rc + 0.45 * pp
+        mc, mrc, mpp = (0.52, 0.36, 0.50) if strict else (0.44, 0.30, 0.38)
+        if c2 >= mc and rc >= mrc and pp >= mpp:
+            x2, y2, w2, h2 = self._clip_cand(x2, y2, w2, h2, fw, fh)
+            return c2, rc, pp, x2, y2, w2, h2
+        return None
+
+    def _global_research(self, frame):
+        fh, fw = frame.shape[:2]
+        full = float(max(fw, fh))
+        isz = _v2_context_sz(self.init_w, self.init_h)
+        wins = [(fw * 0.5, fh * 0.5, full)]
+        if isz < 0.36 * full:
+            ts = 0.56 * full
+            for tx in (0.26 * fw, 0.74 * fw):
+                for ty in (0.26 * fh, 0.74 * fh):
+                    wins.append((tx, ty, ts))
+        if isz < 0.16 * full and (self.misses <= 4 or self.misses % 15 == 0):
+            fs = 0.36 * full
+            for tx in (0.18 * fw, 0.50 * fw, 0.82 * fw):
+                for ty in (0.28 * fh, 0.72 * fh):
+                    wins.append((tx, ty, fs))
+        props = []
+        for wx, wy, ws in wins:
+            cp, lb, pp, _, _ = self._search(frame, wx, wy, ws, use_recent=False)
+            rc, x, y, w, h = self._decode(
+                cp, lb, wx, wy, ws, self.init_w, self.init_h, win_w=0.0, pen_k=0.10, apply_sb=True
+            )
+            sc = 0.55 * rc + 0.45 * pp
+            if sc >= 0.27 and rc >= 0.21:
+                props.append((sc, x, y, w, h))
+        if not props:
+            return None
+        props.sort(key=lambda item: item[0], reverse=True)
+        tested = []
+        best = None
+        for _, x, y, w, h in props:
+            if any(
+                abs(x - tx) < 0.5 * max(w, tw) and abs(y - ty) < 0.5 * max(h, th)
+                for tx, ty, tw, th in tested
+            ):
+                continue
+            tested.append((x, y, w, h))
+            ver = self._verify_anchor(frame, x, y, w, h, strict=True)
+            if ver is not None and (best is None or ver[0] > best[0]):
+                best = ver
+            if len(tested) >= 2:
+                break
+        return best
+
+    def _emit(self, fw, fh, score):
+        box = clip_box([self.cx - 0.5 * self.w, self.cy - 0.5 * self.h, self.w, self.h], fw, fh)
+        if min(box[2:]) < 1:
+            return []
+        clamped = float(min(1.0, max(0.0, score)))
+        return [{"label": "target", "box": box, "score": clamped, "template_id": "T00001"}]
+
+    def observe(self, frame, *, features=None):
+        import math
+        import cv2
+        from .geometry import MIN_VERIFIED_TARGET_SIDE
+
+        fh, fw = frame.shape[:2]
+        _, bg = scene_features_fast(frame) if features is None else features
+        if self.anchor_keys is None:
+            box = clip_box(self.roi, fw, fh)
+            if min(box[2:]) < MIN_VERIFIED_TARGET_SIDE:
+                raise ValueError(
+                    f"目标框需要位于画面内，宽高至少 {MIN_VERIFIED_TARGET_SIDE} 像素"
+                )
+            self.cx = box[0] + 0.5 * box[2]
+            self.cy = box[1] + 0.5 * box[3]
+            self.w = self.init_w = float(box[2])
+            self.h = self.init_h = float(box[3])
+            self.vx = self.vy = 0.0
+            self.anchor_keys = self._encode_template(frame, self.cx, self.cy, self.w, self.h)
+            self.recent_keys = self.anchor_keys.copy()
+            self.has_recent = False
+            self.sb_w = self.sb_h = 1.0
+            span0 = 2.08 * max(12.0, _v2_context_sz(self.w, self.h))
+            cp0, lb0, _, _, _ = self._search(frame, self.cx, self.cy, span0, use_recent=False)
+            _, _, _, w0p, h0p = self._decode(
+                cp0, lb0, self.cx, self.cy, span0, self.w, self.h,
+                win_w=0.35, pen_k=0.25, apply_sb=False,
+            )
+            rw = float(np.clip(w0p / max(4.0, self.w), 0.78, 1.32))
+            rh = float(np.clip(h0p / max(4.0, self.h), 0.78, 1.32))
+            self.sb_w = float(math.exp(0.80 * math.log(rw)))
+            self.sb_h = float(math.exp(0.80 * math.log(rh)))
+            self.background = bg
+            self.frames = 1
+            self.misses = 0
+            self.last_update = 1
+            return [{"label": "target", "box": box, "score": 1.0, "template_id": "T00001"}]
+
+        self.frames += 1
+        diff = float(cv2.absdiff(bg, self.background).mean())
+        struct = float(cv2.matchTemplate(bg, self.background, cv2.TM_CCOEFF_NORMED).item())
+        self.background = bg
+
+        if diff > 18.0 and struct < 0.55:
+            self.misses = max(self.misses, 3)
+            self.vx = self.vy = 0.0
+            self.recent_keys = self.anchor_keys.copy()
+            self.has_recent = False
+            found = self._global_research(frame)
+            if found is not None:
+                c2, _, _, x2, y2, w2, h2 = found
+                self.cx, self.cy, self.w, self.h = x2, y2, w2, h2
+                self.misses = 0
+                self.last_update = self.frames
+                return self._emit(fw, fh, c2)
+            self.misses += 1
+            return []
+
+        vel_w = 0.45 if self.misses == 0 else 0.20
+        pcx = float(np.clip(self.cx + vel_w * self.vx, 0.0, fw - 1.0))
+        pcy = float(np.clip(self.cy + vel_w * self.vy, 0.0, fh - 1.0))
+        sz = max(12.0, _v2_context_sz(self.w, self.h))
+        span = 2.08 * sz * min(1.55, 1.0 + 0.12 * self.misses)
+        win_w = 0.35 if self.misses == 0 else max(0.08, 0.35 - 0.08 * self.misses)
+        pen_k = 0.32 if self.misses == 0 else 0.16
+        use_rec = (self.misses < 3) and self.has_recent
+
+        cp, lb, pp, feat, mdet = self._search(frame, pcx, pcy, span, use_recent=use_rec)
+        rc, bcx, bcy, bw, bh = self._decode(
+            cp, lb, pcx, pcy, span, self.w, self.h, win_w=win_w, pen_k=pen_k, apply_sb=True
+        )
+        conf = 0.55 * rc + 0.45 * pp
+
+        if self.misses <= 1:
+            ok = conf >= 0.35 and rc >= 0.22 and pp >= 0.22
+        else:
+            ok = conf >= 0.48 and rc >= 0.34 and pp >= 0.46
+
+        if ok and use_rec and (self.frames % 10 == 0 or pp < 0.65):
+            acp, alb, app = self._run_head(feat, mdet, use_recent=False)
+            arc, _, _, _, _ = self._decode(
+                acp, alb, pcx, pcy, span, self.w, self.h, win_w=0.15, pen_k=0.16, apply_sb=True
+            )
+            if (0.55 * arc + 0.45 * app) < 0.28 or (app < 0.18 and arc < 0.32):
+                ok = False
+                self.recent_keys = self.anchor_keys.copy()
+                self.has_recent = False
+
+        if not ok and self.misses <= 1 and span < 0.78 * max(fw, fh):
+            wsp = min(float(max(fw, fh)), 4.0 * sz)
+            wcp, wlb, wpp, _, _ = self._search(frame, pcx, pcy, wsp, use_recent=False)
+            wrc, wcx, wcy, wbw, wbh = self._decode(
+                wcp, wlb, pcx, pcy, wsp, self.w, self.h, win_w=0.10, pen_k=0.12, apply_sb=True
+            )
+            if (0.55 * wrc + 0.45 * wpp) >= 0.30 and wrc >= 0.23:
+                ver = self._verify_anchor(frame, wcx, wcy, wbw, wbh, strict=(self.misses > 0))
+                if ver is not None:
+                    conf, rc, pp, bcx, bcy, bw, bh = ver
+                    ok = True
+
+        if ok:
+            bcx, bcy, bw, bh = self._clip_cand(bcx, bcy, bw, bh, fw, fh)
+            step_sz = 0.28 * min(1.0, rc / 0.55)
+            if self.misses > 0:
+                step_sz = max(step_sz, 0.35)
+            dw = float(np.clip(math.log(bw / max(4.0, self.w)), -0.36, 0.16))
+            dh = float(np.clip(math.log(bh / max(4.0, self.h)), -0.36, 0.16))
+            nw = float(
+                np.clip(
+                    self.w * math.exp(step_sz * dw),
+                    max(4.0, self.init_w * 0.20),
+                    min(float(fw), self.init_w * 4.5),
+                )
+            )
+            nh = float(
+                np.clip(
+                    self.h * math.exp(step_sz * dh),
+                    max(4.0, self.init_h * 0.20),
+                    min(float(fh), self.init_h * 4.5),
+                )
+            )
+            if self.misses == 0:
+                self.vx = cred_blend(self.vx, 0.5 * (bcx - self.cx), retain=0.5)
+                self.vy = cred_blend(self.vy, 0.5 * (bcy - self.cy), retain=0.5)
+            else:
+                self.vx = self.vy = 0.0
+            self.cx, self.cy, self.w, self.h = bcx, bcy, nw, nh
+            self.misses = 0
+
+            area_r = (self.w * self.h) / max(16.0, self.init_w * self.init_h)
+            if (
+                rc >= 0.56
+                and pp >= 0.84
+                and (self.frames - self.last_update) >= 10
+                and 0.25 <= area_r <= 3.5
+            ):
+                acp, _, app = self._run_head(feat, mdet, use_recent=False)
+                if float(acp.max()) >= 0.40 and app >= 0.52:
+                    fresh = self._encode_template(frame, self.cx, self.cy, self.w, self.h)
+                    self.recent_keys = _v2_blend_keys(self.recent_keys, fresh)
+                    self.has_recent = True
+                    self.last_update = self.frames
+            return self._emit(fw, fh, conf)
+
+        self.misses += 1
+        self.vx = cred_step(self.vx, 0.5)
+        self.vy = cred_step(self.vy, 0.5)
+        should_global = (
+            self.misses == 3
+            or (3 < self.misses < 25 and (self.misses - 3) % 6 == 0)
+            or (self.misses >= 25 and self.misses % 10 == 0)
+        )
+        if should_global:
+            found = self._global_research(frame)
+            if found is not None:
+                c2, _, _, x2, y2, w2, h2 = found
+                self.cx, self.cy, self.w, self.h = x2, y2, w2, h2
+                self.vx = self.vy = 0.0
+                self.misses = 0
+                self.recent_keys = self.anchor_keys.copy()
+                self.has_recent = False
+                self.last_update = self.frames
+                return self._emit(fw, fh, c2)
+        return []
