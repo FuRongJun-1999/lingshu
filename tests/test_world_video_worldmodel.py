@@ -312,3 +312,34 @@ def test_closed_loop_memory_sync_and_cold_start_calibration(tmp_path):
     cli_ep2 = tmp_path / "cli_ep2.sqlite"
     assert main(["analyze", str(ep2_vid), str(cli_ep2), "--mode", "shapes", "--memory", str(cli_mem)]) == 0
     assert _rows(cli_ep2) == _rows(ep2_warm)
+
+
+
+def test_memory_sync_distinguishes_rois_but_deduplicates_session_copy(tmp_path):
+    from contextlib import closing
+
+    pytest.importorskip("cv2")
+    video = tmp_path / "targets.avi"
+    a, b = _make_two_target_video(video, frames=26)
+    db_a, db_b, copy_a = (tmp_path / name for name in ("a.sqlite", "b.sqlite", "copy.sqlite"))
+    first, second = (session.analyze(video, db, "native-verified", roi)
+                     for db, roi in ((db_a, a), (db_b, b)))
+    assert first["complete"] and second["complete"]
+    assert first["sha256"] == second["sha256"] and first["last_frame"] == second["last_frame"] == 25
+    assert first["roi"] != second["roi"]
+    with closing(session.connect(db_a, True)) as source, closing(sqlite3.connect(copy_a)) as dest:
+        source.backup(dest)
+
+    memory = SpacetimeMemoryEngine(str(tmp_path / "memory.sqlite"))
+    try:
+        original = session.sync_memory(db_a, memory)
+        again = session.sync_memory(copy_a, memory)
+        other_roi = session.sync_memory(db_b, memory)
+        assert not original["skipped_duplicate"]
+        assert again["skipped_duplicate"]
+        assert again["calibration_node_id"] == original["calibration_node_id"]
+        assert not other_roi["skipped_duplicate"]
+        assert other_roi["session_key"] != original["session_key"]
+        assert len(memory.store.get_nodes_by_tag("forecast_calibration", limit=10)) == 2
+    finally:
+        memory.close()

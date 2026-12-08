@@ -473,7 +473,11 @@ def sync_memory(db, memory, *, source="world_video"):
         else 1.0
     )
 
-    session_key = f"wv:{info['sha256'][:16]}:{info['mode']}:{info['last_frame']}"
+    # 使用会话设置而不是文件名；复制或重试同一快照仍命中同一键。
+    identity = {key: info.get(key) for key in
+                ("schema", "sha256", "mode", "roi", "priors", "last_frame")}
+    encoded = json.dumps(identity, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    session_key = "wv2:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
     engine, owned = _resolve_memory_engine(memory)
     try:
         existing = engine.store.get_nodes_by_tag(session_key, limit=1)
