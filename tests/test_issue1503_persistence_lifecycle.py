@@ -256,3 +256,54 @@ def test_persistence_inventory_base_combined_legacy_and_unregistered(tmp_path, m
         assert set(LayeredStore._SCHEMA_TABLES) <= set(SpacetimeMemoryEngine.M13_TABLES)
     finally:
         leg.close()
+
+
+
+def test_context_cap_cache_does_not_pin_value_before_sibling_commit(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    path = tmp_path / "cap-interleave.db"
+    writer = _make_engine(path, monkeypatch)
+    sibling = _make_engine(path, monkeypatch)
+    original = writer.store._structure_event_transaction
+
+    @contextmanager
+    def interleave_after_commit():
+        with original():
+            yield
+        sibling.set_context_cap(29)
+
+    try:
+        monkeypatch.setattr(writer.store, "_structure_event_transaction", interleave_after_commit)
+        writer.set_context_cap(37)
+        assert sibling._context_max == 29
+        assert writer._load_context_max() == 29
+        assert (writer._context_max, writer._context_max) == (29, 29)
+    finally:
+        sibling.close()
+        writer.close()
+
+
+def test_gap_history_cache_does_not_pin_snapshot_before_sibling_commit(tmp_path, monkeypatch):
+    path = tmp_path / "gap-interleave.db"
+    writer = _make_engine(path, monkeypatch)
+    sibling = _make_engine(path, monkeypatch)
+    original = writer._load_gap_history
+    interleaved = False
+
+    def read_then_interleave():
+        nonlocal interleaved
+        rows = original()
+        if not interleaved:
+            interleaved = True
+            sibling.record_info_gap(0.7)
+        return rows
+
+    try:
+        monkeypatch.setattr(writer, "_load_gap_history", read_then_interleave)
+        writer.record_info_gap(0.2)
+        assert interleaved and sibling.get_gap_trend()["current"] == 0.7
+        assert writer.get_gap_trend()["current"] == 0.7
+    finally:
+        sibling.close()
+        writer.close()

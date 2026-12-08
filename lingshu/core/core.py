@@ -9445,24 +9445,6 @@ class SpacetimeMemoryEngine:
     def get_recent_context(self, limit: int = 20) -> List[STNode]:
         return self.store.get_recent_context(limit)
 
-    def _committed_runtime_token(self):
-        """Return (conn_seq, total_changes, data_version) outside active transactions.
-
-        Issue #1503 (Slice 2): uncommitted writes inside an active transaction or
-        caller-owned outer transaction must not be published into shared instance
-        caches; callers reading outside a transaction detect both local commits
-        (total_changes) and cross-instance commits (PRAGMA data_version).
-        """
-        store = getattr(self, "store", None)
-        if store is None or getattr(store, "_closed", False):
-            return None
-        with store._lock:
-            if getattr(store, "_closed", False):
-                return None
-            if store.conn.in_transaction:
-                return None
-            return store._dedup_state_locked()
-
     @property
     def _context_max(self) -> int:
         store = getattr(self, "store", None)
@@ -9478,7 +9460,8 @@ class SpacetimeMemoryEngine:
     @_context_max.setter
     def _context_max(self, value: int):
         self._context_max_val = value
-        self._context_max_token = self._committed_runtime_token()
+        # Never pair a value already read with a newly sampled version.
+        self._context_max_token = None
 
     @property
     def _gap_history(self) -> List[Dict]:
@@ -9495,7 +9478,8 @@ class SpacetimeMemoryEngine:
     @_gap_history.setter
     def _gap_history(self, value: List[Dict]):
         self._gap_history_val = value
-        self._gap_history_token = self._committed_runtime_token()
+        # Never pair a value already read with a newly sampled version.
+        self._gap_history_token = None
 
     def _load_context_max(self) -> int:
         """读情境层容量上限（`engine_meta` key `context_max`，跨进程持久）。
