@@ -1,5 +1,8 @@
 """Operations on half-open (x, y, width, height) boxes in source pixels."""
 
+MIN_TARGET_SIDE = 8
+MIN_VERIFIED_TARGET_SIDE = 5
+
 
 def clip_box(box, width, height):
     x, y, w, h = box

@@ -1,0 +1,5427 @@
+{
+  "date": "2026-12-07",
+  "baseline_commit": "fa00d6285f666ef6185823a1925564a1e6d68f76",
+  "mode": "native-verified",
+  "protocol": "First-frame initialization, continuous playback to the end without reset. All scores exclude the initial frame.",
+  "runtime": {
+    "os": "Windows 11",
+    "cpu": "AMD Ryzen 9 7945HX",
+    "training_gpu": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "python": "3.13.14",
+    "opencv": "4.14.0",
+    "numpy": "2.5.5",
+    "onnxruntime": "1.32.0",
+    "opencv_threads": 1
+  },
+  "native_tracker_source_sha256_lf": {
+    "v11": "22b7d571b37ec6c703867370d0f3d450415460086e41e2c7ad544e33223e88f9",
+    "v12": "651aecc2ede518ed34434ab652d1d932bef5b5b00bf5321ea28e70de313a49ad"
+  },
+  "model": {
+    "v11": "hex-region-11-c17d0d94-e4d15ad1-0ce9486e",
+    "v12": "hex-region-12-e1ab8dcf-ae736e44"
+  },
+  "assets": {
+    "native-v2-backbone.onnx": {
+      "bytes": 1353203,
+      "sha256": "e1ab8dcf5a21aa1f8732217199ca3574424e70ade35cee0785e87c8613787be0"
+    },
+    "native-v2-head.onnx": {
+      "bytes": 1276385,
+      "sha256": "ae736e4495a32c3850f0504a45da9e99fb1a456bd07f156733d2b25dd8c3c305"
+    }
+  },
+  "training_provenance": {
+    "init": "random_init",
+    "total_params": 634359,
+    "backbone_params": 322240,
+    "head_params": 312119,
+    "onnx_opset": 17,
+    "eval_screening": {
+      "screened_eval_videos": 129,
+      "eval_thumbnail_signatures_with_flips": 9436,
+      "youtube_vos_2018": {
+        "total": 3471,
+        "excluded": 386,
+        "kept": 3085,
+        "crops_224": 102086
+      },
+      "davis_2017_train": {
+        "total": 60,
+        "excluded": 13,
+        "kept": 47,
+        "crops_224": 7214
+      },
+      "coco_val2017": {
+        "crops_224": 14779
+      },
+      "coco_train2017": {
+        "crops_224": 120000
+      },
+      "total_crops_224": 244079
+    },
+    "optimization": {
+      "steps": 45000,
+      "batch_size": 32,
+      "swa_soup_checkpoints": [
+        35000,
+        40000,
+        45000
+      ],
+      "swa_soup_weights": [
+        0.25,
+        0.35,
+        0.4
+      ],
+      "bn_refresh_batches": 60,
+      "pytorch_to_ort_max_abs_err": 1.19e-06
+    }
+  },
+  "splits": {
+    "tuning_dev_32": {
+      "v11": {
+        "sequences": 32,
+        "visible": 63676,
+        "box_hits": 20333,
+        "hit_rate": 0.31932,
+        "macro_hit_rate": 0.512307,
+        "polygon_hits": 3921,
+        "absent": 8678,
+        "false_positives": 4423,
+        "reappearances": 170,
+        "recovered": 103
+      },
+      "v12": {
+        "sequences": 32,
+        "visible": 63676,
+        "box_hits": 40082,
+        "hit_rate": 0.629468,
+        "macro_hit_rate": 0.572506,
+        "polygon_hits": 3758,
+        "mask_hits": 6,
+        "absent": 8678,
+        "false_positives": 6575,
+        "reappearances": 170,
+        "recovered": 129
+      },
+      "vittrack": {
+        "sequences": 32,
+        "visible": 63676,
+        "box_hits": 36655,
+        "hit_rate": 0.575649,
+        "macro_hit_rate": 0.62681,
+        "polygon_hits": 3833,
+        "mask_hits": 4,
+        "absent": 8678,
+        "false_positives": 6380,
+        "reappearances": 170,
+        "recovered": 88
+      },
+      "nanotrack_v3": {
+        "sequences": 32,
+        "visible": 63676,
+        "box_hits": 44542,
+        "hit_rate": 0.69951,
+        "macro_hit_rate": 0.651522,
+        "polygon_hits": 3502,
+        "mask_hits": 24,
+        "absent": 8678,
+        "false_positives": 6909,
+        "reappearances": 170,
+        "recovered": 128
+      }
+    },
+    "non_tuning_96_common": {
+      "v11": {
+        "sequences": 96,
+        "visible": 43576,
+        "box_hits": 15208,
+        "hit_rate": 0.348999,
+        "macro_hit_rate": 0.494636,
+        "polygon_hits": 6152,
+        "mask_hits": 12,
+        "absent": 7071,
+        "false_positives": 2852,
+        "reappearances": 97,
+        "recovered": 38
+      },
+      "v12": {
+        "sequences": 96,
+        "visible": 43576,
+        "box_hits": 25019,
+        "hit_rate": 0.574146,
+        "macro_hit_rate": 0.516645,
+        "polygon_hits": 5457,
+        "mask_hits": 51,
+        "absent": 7071,
+        "false_positives": 5616,
+        "reappearances": 97,
+        "recovered": 70
+      },
+      "vittrack": {
+        "sequences": 96,
+        "visible": 43576,
+        "box_hits": 15016,
+        "hit_rate": 0.344593,
+        "macro_hit_rate": 0.545664,
+        "polygon_hits": 5945,
+        "mask_hits": 6,
+        "absent": 7071,
+        "false_positives": 3886,
+        "reappearances": 97,
+        "recovered": 33
+      },
+      "nanotrack_v3": {
+        "sequences": 96,
+        "visible": 43576,
+        "box_hits": 20097,
+        "hit_rate": 0.461194,
+        "macro_hit_rate": 0.597686,
+        "polygon_hits": 6665,
+        "mask_hits": 28,
+        "absent": 7071,
+        "false_positives": 3298,
+        "reappearances": 97,
+        "recovered": 50
+      }
+    },
+    "non_tuning_97_all": {
+      "v12": {
+        "sequences": 97,
+        "visible": 43622,
+        "box_hits": 25029,
+        "hit_rate": 0.57377,
+        "macro_hit_rate": 0.51356,
+        "polygon_hits": 5457,
+        "mask_hits": 51,
+        "absent": 7071,
+        "false_positives": 5616,
+        "reappearances": 97,
+        "recovered": 70
+      }
+    },
+    "all_128_common": {
+      "v11": {
+        "sequences": 128,
+        "visible": 107252,
+        "box_hits": 35541,
+        "hit_rate": 0.331378,
+        "macro_hit_rate": 0.499054,
+        "polygon_hits": 10073,
+        "mask_hits": 12,
+        "absent": 15749,
+        "false_positives": 7275,
+        "reappearances": 267,
+        "recovered": 141
+      },
+      "v12": {
+        "sequences": 128,
+        "visible": 107252,
+        "box_hits": 65101,
+        "hit_rate": 0.606991,
+        "macro_hit_rate": 0.530611,
+        "polygon_hits": 9215,
+        "mask_hits": 57,
+        "absent": 15749,
+        "false_positives": 12191,
+        "reappearances": 267,
+        "recovered": 199
+      },
+      "vittrack": {
+        "sequences": 128,
+        "visible": 107252,
+        "box_hits": 51671,
+        "hit_rate": 0.481772,
+        "macro_hit_rate": 0.565951,
+        "polygon_hits": 9778,
+        "mask_hits": 10,
+        "absent": 15749,
+        "false_positives": 10266,
+        "reappearances": 267,
+        "recovered": 121
+      },
+      "nanotrack_v3": {
+        "sequences": 128,
+        "visible": 107252,
+        "box_hits": 64639,
+        "hit_rate": 0.602683,
+        "macro_hit_rate": 0.611145,
+        "polygon_hits": 10167,
+        "mask_hits": 52,
+        "absent": 15749,
+        "false_positives": 10207,
+        "reappearances": 267,
+        "recovered": 178
+      }
+    },
+    "all_129": {
+      "v12": {
+        "sequences": 129,
+        "visible": 107298,
+        "box_hits": 65111,
+        "hit_rate": 0.606824,
+        "macro_hit_rate": 0.528183,
+        "polygon_hits": 9215,
+        "mask_hits": 57,
+        "absent": 15749,
+        "false_positives": 12191,
+        "reappearances": 267,
+        "recovered": 199
+      }
+    },
+    "dev_32_sequence_keys": [
+      "2019:marathon",
+      "2019:polo",
+      "2021:diver",
+      "davis:dog",
+      "davis:drift-chicane",
+      "davis:mbike-trick",
+      "davis:paragliding-launch",
+      "davis:scooter-black",
+      "davis:soapbox",
+      "dev:bull",
+      "dev:sitcom",
+      "fresh:yamaha",
+      "held8:cat1",
+      "known:carchase",
+      "new:nissan",
+      "newlt:liverRun",
+      "newlt:wingsuit",
+      "novel:cat2",
+      "short:bag",
+      "short:birds1",
+      "short:car1",
+      "short:fish2",
+      "short:fish3",
+      "short:flamingo1",
+      "short:frisbee",
+      "short:girl",
+      "short:helicopter",
+      "short:iceskater1",
+      "short:shaking",
+      "short:wiper",
+      "unseen:freestyle",
+      "unseen:skiing"
+    ]
+  },
+  "totals": {
+    "VOT2018-short-continuous": {
+      "v11": {
+        "sequences": 60,
+        "visible": 21296,
+        "box_hits": 10902,
+        "hit_rate": 0.511927,
+        "macro_hit_rate": 0.498657,
+        "polygon_hits": 9653
+      },
+      "v12": {
+        "sequences": 60,
+        "visible": 21296,
+        "box_hits": 10936,
+        "hit_rate": 0.513524,
+        "macro_hit_rate": 0.488927,
+        "polygon_hits": 8931
+      },
+      "vittrack": {
+        "sequences": 60,
+        "visible": 21296,
+        "box_hits": 11392,
+        "hit_rate": 0.534936,
+        "macro_hit_rate": 0.557852,
+        "polygon_hits": 9229
+      },
+      "nanotrack_v3": {
+        "sequences": 60,
+        "visible": 21296,
+        "box_hits": 12105,
+        "hit_rate": 0.568417,
+        "macro_hit_rate": 0.583239,
+        "polygon_hits": 9579
+      }
+    },
+    "VOT2019-short-subset": {
+      "v11": {
+        "sequences": 12,
+        "visible": 1350,
+        "box_hits": 508,
+        "hit_rate": 0.376296,
+        "macro_hit_rate": 0.395292,
+        "polygon_hits": 420
+      },
+      "v12": {
+        "sequences": 12,
+        "visible": 1350,
+        "box_hits": 378,
+        "hit_rate": 0.28,
+        "macro_hit_rate": 0.285282,
+        "polygon_hits": 284
+      },
+      "vittrack": {
+        "sequences": 12,
+        "visible": 1350,
+        "box_hits": 699,
+        "hit_rate": 0.517778,
+        "macro_hit_rate": 0.512734,
+        "polygon_hits": 549
+      },
+      "nanotrack_v3": {
+        "sequences": 12,
+        "visible": 1350,
+        "box_hits": 738,
+        "hit_rate": 0.546667,
+        "macro_hit_rate": 0.565741,
+        "polygon_hits": 588
+      }
+    },
+    "VOT2021-mask-subset": {
+      "v11": {
+        "sequences": 4,
+        "visible": 523,
+        "box_hits": 78,
+        "hit_rate": 0.14914,
+        "macro_hit_rate": 0.139312,
+        "mask_hits": 12,
+        "absent": 2,
+        "false_positives": 2
+      },
+      "v12": {
+        "sequences": 4,
+        "visible": 523,
+        "box_hits": 176,
+        "hit_rate": 0.33652,
+        "macro_hit_rate": 0.356044,
+        "mask_hits": 57,
+        "absent": 2,
+        "false_positives": 1
+      },
+      "vittrack": {
+        "sequences": 4,
+        "visible": 523,
+        "box_hits": 172,
+        "hit_rate": 0.328872,
+        "macro_hit_rate": 0.263769,
+        "mask_hits": 10,
+        "absent": 2,
+        "false_positives": 2
+      },
+      "nanotrack_v3": {
+        "sequences": 4,
+        "visible": 523,
+        "box_hits": 201,
+        "hit_rate": 0.384321,
+        "macro_hit_rate": 0.331395,
+        "mask_hits": 52,
+        "absent": 2,
+        "false_positives": 0
+      }
+    },
+    "DAVIS2017-val-box-iou": {
+      "v11": {
+        "sequences": 29,
+        "visible": 1904,
+        "box_hits": 1356,
+        "hit_rate": 0.712185,
+        "macro_hit_rate": 0.699802,
+        "absent": 19,
+        "false_positives": 19
+      },
+      "v12": {
+        "sequences": 29,
+        "visible": 1904,
+        "box_hits": 1389,
+        "hit_rate": 0.729517,
+        "macro_hit_rate": 0.713417,
+        "absent": 19,
+        "false_positives": 17
+      },
+      "vittrack": {
+        "sequences": 29,
+        "visible": 1904,
+        "box_hits": 1593,
+        "hit_rate": 0.83666,
+        "macro_hit_rate": 0.827689,
+        "absent": 19,
+        "false_positives": 8
+      },
+      "nanotrack_v3": {
+        "sequences": 29,
+        "visible": 1904,
+        "box_hits": 1608,
+        "hit_rate": 0.844538,
+        "macro_hit_rate": 0.817922,
+        "absent": 19,
+        "false_positives": 19
+      }
+    },
+    "VOT2019-LT-v10-holdout-continuous": {
+      "v11": {
+        "sequences": 3,
+        "visible": 29789,
+        "box_hits": 3885,
+        "hit_rate": 0.130417,
+        "macro_hit_rate": 0.176343,
+        "absent": 3916,
+        "false_positives": 2086,
+        "reappearances": 35,
+        "recovered": 9
+      },
+      "v12": {
+        "sequences": 3,
+        "visible": 29789,
+        "box_hits": 23639,
+        "hit_rate": 0.793548,
+        "macro_hit_rate": 0.485252,
+        "absent": 3916,
+        "false_positives": 3482,
+        "reappearances": 35,
+        "recovered": 29
+      },
+      "vittrack": {
+        "sequences": 3,
+        "visible": 29789,
+        "box_hits": 20680,
+        "hit_rate": 0.694216,
+        "macro_hit_rate": 0.421489,
+        "absent": 3916,
+        "false_positives": 3543,
+        "reappearances": 35,
+        "recovered": 22
+      },
+      "nanotrack_v3": {
+        "sequences": 3,
+        "visible": 29789,
+        "box_hits": 25688,
+        "hit_rate": 0.862332,
+        "macro_hit_rate": 0.641509,
+        "absent": 3916,
+        "false_positives": 3367,
+        "reappearances": 35,
+        "recovered": 26
+      }
+    },
+    "VOT2019-LT-v11-holdout-continuous": {
+      "v11": {
+        "sequences": 2,
+        "visible": 5358,
+        "box_hits": 257,
+        "hit_rate": 0.047966,
+        "macro_hit_rate": 0.047314,
+        "absent": 246,
+        "false_positives": 171,
+        "reappearances": 6,
+        "recovered": 1
+      },
+      "v12": {
+        "sequences": 2,
+        "visible": 5358,
+        "box_hits": 3566,
+        "hit_rate": 0.665547,
+        "macro_hit_rate": 0.6703,
+        "absent": 246,
+        "false_positives": 94,
+        "reappearances": 6,
+        "recovered": 6
+      },
+      "vittrack": {
+        "sequences": 2,
+        "visible": 5358,
+        "box_hits": 232,
+        "hit_rate": 0.0433,
+        "macro_hit_rate": 0.042923,
+        "absent": 246,
+        "false_positives": 81,
+        "reappearances": 6,
+        "recovered": 0
+      },
+      "nanotrack_v3": {
+        "sequences": 2,
+        "visible": 5358,
+        "box_hits": 232,
+        "hit_rate": 0.0433,
+        "macro_hit_rate": 0.042923,
+        "absent": 246,
+        "false_positives": 206,
+        "reappearances": 6,
+        "recovered": 0
+      }
+    },
+    "VOT-LT-historical": {
+      "v11": {
+        "sequences": 18,
+        "visible": 47032,
+        "box_hits": 18555,
+        "hit_rate": 0.394519,
+        "macro_hit_rate": 0.430041,
+        "absent": 11566,
+        "false_positives": 4997,
+        "reappearances": 226,
+        "recovered": 131
+      },
+      "v12": {
+        "sequences": 18,
+        "visible": 47032,
+        "box_hits": 25017,
+        "hit_rate": 0.531914,
+        "macro_hit_rate": 0.569419,
+        "absent": 11566,
+        "false_positives": 8597,
+        "reappearances": 226,
+        "recovered": 164
+      },
+      "vittrack": {
+        "sequences": 18,
+        "visible": 47032,
+        "box_hits": 16903,
+        "hit_rate": 0.359394,
+        "macro_hit_rate": 0.356078,
+        "absent": 11566,
+        "false_positives": 6632,
+        "reappearances": 226,
+        "recovered": 99
+      },
+      "nanotrack_v3": {
+        "sequences": 18,
+        "visible": 47032,
+        "box_hits": 24067,
+        "hit_rate": 0.511715,
+        "macro_hit_rate": 0.521537,
+        "absent": 11566,
+        "false_positives": 6615,
+        "reappearances": 226,
+        "recovered": 152
+      }
+    },
+    "DAVIS2017-val-all-30": {
+      "v12": {
+        "sequences": 30,
+        "visible": 1950,
+        "box_hits": 1399,
+        "hit_rate": 0.717436,
+        "macro_hit_rate": 0.696883,
+        "absent": 19,
+        "false_positives": 17
+      }
+    },
+    "VOT-LT-all-23": {
+      "v11": {
+        "sequences": 23,
+        "visible": 82179,
+        "box_hits": 22697,
+        "hit_rate": 0.27619,
+        "macro_hit_rate": 0.36367,
+        "absent": 15728,
+        "false_positives": 7254,
+        "reappearances": 267,
+        "recovered": 141
+      },
+      "v12": {
+        "sequences": 23,
+        "visible": 82179,
+        "box_hits": 52222,
+        "hit_rate": 0.635466,
+        "macro_hit_rate": 0.567213,
+        "absent": 15728,
+        "false_positives": 12173,
+        "reappearances": 267,
+        "recovered": 199
+      },
+      "vittrack": {
+        "sequences": 23,
+        "visible": 82179,
+        "box_hits": 37815,
+        "hit_rate": 0.460154,
+        "macro_hit_rate": 0.337379,
+        "absent": 15728,
+        "false_positives": 10256,
+        "reappearances": 267,
+        "recovered": 121
+      },
+      "nanotrack_v3": {
+        "sequences": 23,
+        "visible": 82179,
+        "box_hits": 49987,
+        "hit_rate": 0.60827,
+        "macro_hit_rate": 0.495567,
+        "absent": 15728,
+        "false_positives": 10188,
+        "reappearances": 267,
+        "recovered": 178
+      }
+    }
+  },
+  "sequences": {
+    "VOT2018-short-continuous": [
+      {
+        "key": "short:ants1",
+        "sequence": "ants1",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "b4f8af5446040dc9559881696c2b825a9fea8d3ee3ae5749651be30556ea5bd1",
+        "annotation_sha256": "22b368841a427b632cd688e10c6553282babae81e4bce009997ad47927857b41",
+        "record_count": 325,
+        "visible": 324,
+        "v12": {
+          "box_hits": 249,
+          "records_sha256": "7e722a4e02bd3ae7f48a861971fc0001310eee9aa27b8d1ee7997a2709f6739e",
+          "checkpoint_sha256": "766434f28441e7fd87b1d6f489654930fc63525714173abc277afa56a8c69927",
+          "polygon_hits": 100,
+          "observed": 324
+        },
+        "v11": {
+          "box_hits": 183,
+          "polygon_hits": 66,
+          "records_sha256": "0706a0f1613668572a6df767e24dafc469def273499502caa02f5cd9af980472",
+          "checkpoint_sha256": "b42239ede35bd8f7acd708c3f59baaed38103312f0f8098802f809dfd08d5d8b"
+        },
+        "vittrack": {
+          "box_hits": 224,
+          "polygon_hits": 57
+        },
+        "nanotrack_v3": {
+          "box_hits": 277,
+          "polygon_hits": 13
+        }
+      },
+      {
+        "key": "short:ants3",
+        "sequence": "ants3",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "844e65e1fac9fab7f6b5b267307c6a45661f498c194378fb6ee75bc55b832b7c",
+        "annotation_sha256": "43dd218c81e6426dcad3263eceea712a1b1e15d5e9409a23c3857e6a906166d0",
+        "record_count": 579,
+        "visible": 578,
+        "v12": {
+          "box_hits": 167,
+          "records_sha256": "b515e3eb3112ef1b410b35940e4ef08069879aa92439b9829480de985af1bf62",
+          "checkpoint_sha256": "7198e12fd6ffc64ec2b56f19684a6bd456f9dc2b39ccf396d81e1e6d19ca46f7",
+          "polygon_hits": 31,
+          "observed": 578
+        },
+        "v11": {
+          "box_hits": 130,
+          "polygon_hits": 64,
+          "records_sha256": "2713f9cf90138f3cb7fff796c5e9ab7a6cbd1f76b79d6f95d2e69398338ebafc",
+          "checkpoint_sha256": "11295b14198bab2ac97076c79294310ecd2bf61ef11239a570c11c7493f0e8ad"
+        },
+        "vittrack": {
+          "box_hits": 241,
+          "polygon_hits": 42
+        },
+        "nanotrack_v3": {
+          "box_hits": 363,
+          "polygon_hits": 25
+        }
+      },
+      {
+        "key": "short:bag",
+        "sequence": "bag",
+        "group": "short",
+        "tuning_split": "dev32",
+        "source_sha256": "7f87ce3a7697356b7e8814f568c974b6fa10973796509058f3cee71a75f68bc7",
+        "annotation_sha256": "dd6e395fc888b0ef4ed2001f6e3288001cdfd906d260e9ceab01b5058e3b540e",
+        "record_count": 196,
+        "visible": 195,
+        "v12": {
+          "box_hits": 195,
+          "records_sha256": "25f57c144910ee92506b92842fab7c9568f1595599d4bb65096190e569753f6f",
+          "checkpoint_sha256": "891650f32c654985465281c07c6c2834419f00c8d1df8d630747871994de7480",
+          "polygon_hits": 186,
+          "observed": 195
+        },
+        "v11": {
+          "box_hits": 195,
+          "polygon_hits": 179,
+          "records_sha256": "27709d2f7cef72ec68eb30229a501d2c3db97527a3b39471eceae2cc94c74fe8",
+          "checkpoint_sha256": "f9d271b427ee082f6823f39a1bb09a4be2337f561266fb027ec7a1eee974c77c"
+        },
+        "vittrack": {
+          "box_hits": 195,
+          "polygon_hits": 193
+        },
+        "nanotrack_v3": {
+          "box_hits": 195,
+          "polygon_hits": 192
+        }
+      },
+      {
+        "key": "short:ball1",
+        "sequence": "ball1",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "2174762e63945413cf9ea342f0e4ad8656888f127dd405e7f4053955e7ecd967",
+        "annotation_sha256": "d6db4f9d81a1fa3369e972d9ecec4eed2bc8fd5f53be555ca9dee2fe3a68f670",
+        "record_count": 105,
+        "visible": 104,
+        "v12": {
+          "box_hits": 100,
+          "records_sha256": "2238626ccfd452369afbcafd79c990d4d1eb319d53d605135acdeb2d3fef570c",
+          "checkpoint_sha256": "5d6af845b73db9d70a9e408629c600b999474302db27c3c22bdcf82f0ca27374",
+          "polygon_hits": 102,
+          "observed": 104
+        },
+        "v11": {
+          "box_hits": 93,
+          "polygon_hits": 104,
+          "records_sha256": "79c99d8054a4ee23e4a807f71ff16668248de92e378f96933ccb23799044a0de",
+          "checkpoint_sha256": "125610c0ab919c7ca91a07c32c8d28c137a9070c1f6599f1b0844e8a0fc85375"
+        },
+        "vittrack": {
+          "box_hits": 100,
+          "polygon_hits": 104
+        },
+        "nanotrack_v3": {
+          "box_hits": 101,
+          "polygon_hits": 104
+        }
+      },
+      {
+        "key": "short:ball2",
+        "sequence": "ball2",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "dc4f26fda41da0209749d514d2b25177350d733fe6d79c263d47cd9f63452ac4",
+        "annotation_sha256": "180c6a4e1b2ad4d586eb326a35fe35738266676b1be9813fa9a8c79d31abe526",
+        "record_count": 41,
+        "visible": 40,
+        "v12": {
+          "box_hits": 22,
+          "records_sha256": "aa37913e20b6b1f24c1f07e01c3b56bcc1ee9fd6f3941e567f10e398f01dc744",
+          "checkpoint_sha256": "699858a54f9b63c4f27f52795f3a391d60466af4e22a0922eb8347f85eee0327",
+          "polygon_hits": 17,
+          "observed": 30
+        },
+        "v11": {
+          "box_hits": 4,
+          "polygon_hits": 0,
+          "records_sha256": "44ef414eb2d4db65b0ad7cd9efa29edb5eba140eafd6fbbf13107ac35fe26b12",
+          "checkpoint_sha256": "465c5238375bf9ff5d8c91c63a6609fada74a5edc1ce404ff5a2c4d31d3cf3bb"
+        },
+        "vittrack": {
+          "box_hits": 29,
+          "polygon_hits": 21
+        },
+        "nanotrack_v3": {
+          "box_hits": 19,
+          "polygon_hits": 2
+        }
+      },
+      {
+        "key": "short:basketball",
+        "sequence": "basketball",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "b3a71c003b4071476ae003d9a1d730a2fcf9f359cc3e1ec0e94793b83d03daf4",
+        "annotation_sha256": "8dbba34cabed2fdff4c9afdb1469c6fa95cd30c08b1f672996df0b1860a4c162",
+        "record_count": 725,
+        "visible": 724,
+        "v12": {
+          "box_hits": 485,
+          "records_sha256": "c0906139ef934d5a8559a8ff512decf4a80b1d3ea58bb0249831c12e224a6712",
+          "checkpoint_sha256": "fc0315ed95bea877a859c5494c498707f1689df968bd962398d41ad5656a825d",
+          "polygon_hits": 453,
+          "observed": 672
+        },
+        "v11": {
+          "box_hits": 685,
+          "polygon_hits": 605,
+          "records_sha256": "e2ef387694aa4224e33ce28c555927e102b1c687a292c10e50dcc8dbc30230b2",
+          "checkpoint_sha256": "96f58ff3f3c272d4a875ed61bf55e5a892f691f9b204f75e9f9fe46f4c714427"
+        },
+        "vittrack": {
+          "box_hits": 270,
+          "polygon_hits": 210
+        },
+        "nanotrack_v3": {
+          "box_hits": 424,
+          "polygon_hits": 303
+        }
+      },
+      {
+        "key": "short:birds1",
+        "sequence": "birds1",
+        "group": "short",
+        "tuning_split": "dev32",
+        "source_sha256": "542c7f3293f33adfd4645afc52734f1591b5e48f5f94f19eeb98df4a0ebfb01c",
+        "annotation_sha256": "6c5c8fd0d6fd39552b2697088db1825ad93355a26c06190675799222c61f39c5",
+        "record_count": 339,
+        "visible": 338,
+        "v12": {
+          "box_hits": 58,
+          "records_sha256": "d5b97a0a22ce891d899f0fae022965717dbec770632cd55d1ed0b711d466c1a9",
+          "checkpoint_sha256": "32c7c05fa3acd721fcd2cdfd96f1ad5c99f43fd4c640413d315b560d4fea709d",
+          "polygon_hits": 22,
+          "observed": 338
+        },
+        "v11": {
+          "box_hits": 110,
+          "polygon_hits": 88,
+          "records_sha256": "3b30435bc25a4b85223bc49ded73d738d1bd88474eee882d00e897af9e28daf3",
+          "checkpoint_sha256": "be098e4395fafbb181f774d1246b4f67245931310e833b0b2b157070faa3fe95"
+        },
+        "vittrack": {
+          "box_hits": 230,
+          "polygon_hits": 115
+        },
+        "nanotrack_v3": {
+          "box_hits": 117,
+          "polygon_hits": 45
+        }
+      },
+      {
+        "key": "short:blanket",
+        "sequence": "blanket",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "4cdfb7ebe2f5305dd2804821dd8938499d14e82e0a7aad088b09ec1522f68b34",
+        "annotation_sha256": "e70de127dc80e9a348b2e9f66983fb0961787930f8aa596eecd1cc281bc018ae",
+        "record_count": 225,
+        "visible": 224,
+        "v12": {
+          "box_hits": 143,
+          "records_sha256": "ed80787726559786a0cf0f1d14b427c063623eff10c681906648f8dcf3ea85b3",
+          "checkpoint_sha256": "d4a9e942bdd4985bf5bfd9389bc4370beb6452aceda3a5d6a43c6c2759f14bec",
+          "polygon_hits": 112,
+          "observed": 209
+        },
+        "v11": {
+          "box_hits": 203,
+          "polygon_hits": 203,
+          "records_sha256": "b0929d5b93d70e4ce115e06b65af8d56a0dac81f2cb4034841ef3f65d01f66d7",
+          "checkpoint_sha256": "fc9d20d71e3c2ca9de588909d478d8d0f22c2d220f4881a4de4fc96680830f1a"
+        },
+        "vittrack": {
+          "box_hits": 55,
+          "polygon_hits": 47
+        },
+        "nanotrack_v3": {
+          "box_hits": 104,
+          "polygon_hits": 75
+        }
+      },
+      {
+        "key": "short:bmx",
+        "sequence": "bmx",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "4c5729925f4f91c81b4e58be09f53dab557d77086416a04e01ba2c255e92ccf4",
+        "annotation_sha256": "65a99df2f4f07746da48552b839ee964c22be8d5c2c8c2f1290e6a6bbd0d34a2",
+        "record_count": 76,
+        "visible": 75,
+        "v12": {
+          "box_hits": 41,
+          "records_sha256": "0fc5345c67b102cbe1797d25211232ca97ebc8456feaaeb46b0b830204b565df",
+          "checkpoint_sha256": "b54554dafce3410003b66633a498f939508e2c668e1d34f381f6c695110a829b",
+          "polygon_hits": 30,
+          "observed": 62
+        },
+        "v11": {
+          "box_hits": 50,
+          "polygon_hits": 46,
+          "records_sha256": "0388da7c063c12ecf4bc695d89a887892ac35973395a6e728afa669e5dc914b7",
+          "checkpoint_sha256": "cd7be703c8cce4958537ea1c7b90bfb3bbff934440d450d36014b564bed56a27"
+        },
+        "vittrack": {
+          "box_hits": 61,
+          "polygon_hits": 28
+        },
+        "nanotrack_v3": {
+          "box_hits": 49,
+          "polygon_hits": 36
+        }
+      },
+      {
+        "key": "short:bolt1",
+        "sequence": "bolt1",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "fff2fba22cb50e807c2102d2c146a6868a86e54720fa5c83499449995f023ec3",
+        "annotation_sha256": "e273783cc7367ffbbdec203e3e6e4958a0b24d13e3fbb9d90b71ee39c24856d2",
+        "record_count": 350,
+        "visible": 349,
+        "v12": {
+          "box_hits": 20,
+          "records_sha256": "07ff1adb9fac119bf62cc7efe43a03ca8d0008c8427aae7c98d934db7c3228ab",
+          "checkpoint_sha256": "4dcd0b5a90d5db2584b2630cd4948fc3b6dbc74833869abf091ac83754bc54b0",
+          "polygon_hits": 13,
+          "observed": 349
+        },
+        "v11": {
+          "box_hits": 175,
+          "polygon_hits": 174,
+          "records_sha256": "af79ae8fbe758bd54a58de8d780b4db8cef64c11e8b5150eae2770920b548d81",
+          "checkpoint_sha256": "a05b1192dd8505c1d23f43617bcb26f5f6f137444ff91268917b62ebbbc07281"
+        },
+        "vittrack": {
+          "box_hits": 312,
+          "polygon_hits": 232
+        },
+        "nanotrack_v3": {
+          "box_hits": 233,
+          "polygon_hits": 227
+        }
+      },
+      {
+        "key": "short:bolt2",
+        "sequence": "bolt2",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "0abc8f5094e3b4cade9574ac179e2825e4984dc4ef12c237e35e6929d5ff00df",
+        "annotation_sha256": "0206e60c099712cac454febd62318ceb8e1fba1bdf63f3a67115879074556a63",
+        "record_count": 293,
+        "visible": 292,
+        "v12": {
+          "box_hits": 36,
+          "records_sha256": "15818f993a0946ecdb3ab721bdc50154f466098bbc9a3d58e6dc5fb8f9063322",
+          "checkpoint_sha256": "26afc61d36709f0f9cc09ce9d775076a4e2a3e0d643ded226d97b13d5959918d",
+          "polygon_hits": 34,
+          "observed": 291
+        },
+        "v11": {
+          "box_hits": 230,
+          "polygon_hits": 197,
+          "records_sha256": "269b42c06a399881cd9fe7e03bb04640bf9e6c75abafb502f746c27e7c5bc60d",
+          "checkpoint_sha256": "bcab02af86c66272ee2d638936413f18ff8825e420a70bc89874b229d4f2838f"
+        },
+        "vittrack": {
+          "box_hits": 144,
+          "polygon_hits": 91
+        },
+        "nanotrack_v3": {
+          "box_hits": 82,
+          "polygon_hits": 43
+        }
+      },
+      {
+        "key": "short:book",
+        "sequence": "book",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "7092ea008a3c20da6db28640bd86ff7a0684a5f584f384cca60972428337dd44",
+        "annotation_sha256": "f37b21d09b108a98d66afa5eefb3267333285841a5b8c3a8119f6a14f43a77b6",
+        "record_count": 175,
+        "visible": 174,
+        "v12": {
+          "box_hits": 64,
+          "records_sha256": "34caa25e7a7fe06b4f6c668a47fdb6079d646b2743a98a6b409600daf6891160",
+          "checkpoint_sha256": "af0dad6365dc7641bf8d3c611035b960391a455bad6e7855dda82b4c4caf949f",
+          "polygon_hits": 64,
+          "observed": 174
+        },
+        "v11": {
+          "box_hits": 32,
+          "polygon_hits": 33,
+          "records_sha256": "38c914028cacdee92fbe13c37040d8f9b776ebc041e60c60a04bd0447d809824",
+          "checkpoint_sha256": "6c14d6071c00f1ade7f8de806aa36f167f9e1e8d4e2746b02f53cd547cbdbfa7"
+        },
+        "vittrack": {
+          "box_hits": 147,
+          "polygon_hits": 137
+        },
+        "nanotrack_v3": {
+          "box_hits": 150,
+          "polygon_hits": 133
+        }
+      },
+      {
+        "key": "short:butterfly",
+        "sequence": "butterfly",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "041ae0fa21ac1754d97eeb75811be418dd808a53c5bed87574e66c3830043382",
+        "annotation_sha256": "47144b30db69900d5cee1a7c739750b2f3cb21f31f4783e670fb2a5e04195954",
+        "record_count": 151,
+        "visible": 150,
+        "v12": {
+          "box_hits": 11,
+          "records_sha256": "6d29246e2a7638e20bd5fe417a61f170f5fdb3a8f73c978e61d694597bd8a4ba",
+          "checkpoint_sha256": "ef736b937c0cfc4e23e6f59a5ce54b8259a80d8ab26efaaa3f0c1ab3bc5abe49",
+          "polygon_hits": 8,
+          "observed": 150
+        },
+        "v11": {
+          "box_hits": 79,
+          "polygon_hits": 63,
+          "records_sha256": "c695a8d274677b905dcee6548abfc48e80e40d46d41cb2cf8c5290b17599b9e1",
+          "checkpoint_sha256": "dca0c729fd15818593e5fee27080644ccfeb68399025c08566f866c1cd9b7181"
+        },
+        "vittrack": {
+          "box_hits": 116,
+          "polygon_hits": 89
+        },
+        "nanotrack_v3": {
+          "box_hits": 112,
+          "polygon_hits": 103
+        }
+      },
+      {
+        "key": "short:car1",
+        "sequence": "car1",
+        "group": "short",
+        "tuning_split": "dev32",
+        "source_sha256": "6747c46fdc823341fd12401613988f260f6c4388afa21840735faf972b4c4509",
+        "annotation_sha256": "189ec732bfca2ccfb8228a35777288d717afdc9b3b41c3f8b89b36ccf682e2bc",
+        "record_count": 742,
+        "visible": 741,
+        "v12": {
+          "box_hits": 702,
+          "records_sha256": "00acad216dc40bde5efd767ff203f455ab76ae33a52577c7908b617ed04bef7c",
+          "checkpoint_sha256": "9725b5d74af91def3c17143a7614f8081d47cbef8a7f1bc20efabdb456e9430b",
+          "polygon_hits": 701,
+          "observed": 711
+        },
+        "v11": {
+          "box_hits": 739,
+          "polygon_hits": 739,
+          "records_sha256": "80c9627edeb82fb91f7a3a5371bb9a129491fc1afcc3a3fb771f93fd5c31ce30",
+          "checkpoint_sha256": "6751517df2568cf7bc38094255d1c45a4c9156ec78f8f317d8812e18b6a15043"
+        },
+        "vittrack": {
+          "box_hits": 725,
+          "polygon_hits": 724
+        },
+        "nanotrack_v3": {
+          "box_hits": 679,
+          "polygon_hits": 679
+        }
+      },
+      {
+        "key": "short:conduction1",
+        "sequence": "conduction1",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "56bbfb88a4d56393df4bda445611e8a9609a5c51bbb0425fee99042be836165f",
+        "annotation_sha256": "4e71cc61f476c01d9b6993df1a1a3a1a2273e43950d17be1d67db6aa4e675156",
+        "record_count": 345,
+        "visible": 344,
+        "v12": {
+          "box_hits": 57,
+          "records_sha256": "bbd75961d11eab8cfd6d2d10a5f2aeb69eaca3140be8b8c236834889cbcf3b14",
+          "checkpoint_sha256": "f3d5368a4d087aaea96271cf757c91e416a6a730aa40a00adace51735c9e6498",
+          "polygon_hits": 57,
+          "observed": 343
+        },
+        "v11": {
+          "box_hits": 131,
+          "polygon_hits": 131,
+          "records_sha256": "a3436c3891d3af1dd21e1eaf5a4353efa4f0536aadd89236ea5c4633788c47c1",
+          "checkpoint_sha256": "a2e652340d64e13ce75a66652e0675755a2d60b156ee098b34725248377d8c4f"
+        },
+        "vittrack": {
+          "box_hits": 5,
+          "polygon_hits": 5
+        },
+        "nanotrack_v3": {
+          "box_hits": 3,
+          "polygon_hits": 3
+        }
+      },
+      {
+        "key": "short:crabs1",
+        "sequence": "crabs1",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "9568c051957a2c4ccfbdcf3699e2dbe9f97e533c9fd1e325c93145dd39ed2747",
+        "annotation_sha256": "671169b79764727593a691e1dd54580afae161e1df27654ceec174fd42fdf2b3",
+        "record_count": 160,
+        "visible": 159,
+        "v12": {
+          "box_hits": 20,
+          "records_sha256": "7fa3be6efec3698b429e773695a789b31871d9815c4e1182f3d29a8b76624d8b",
+          "checkpoint_sha256": "20270069416505c2e72cc723005b01ba4eea39b5f4731398c15bf1bc43860399",
+          "polygon_hits": 19,
+          "observed": 159
+        },
+        "v11": {
+          "box_hits": 90,
+          "polygon_hits": 87,
+          "records_sha256": "e4757e73574863174a3d3f794ecb14cf240bfc196c69e7bd7d6c914dd915845d",
+          "checkpoint_sha256": "acc7b8cc0b0979efc01d48d9eb367476204032a4d45b590eae0fa9d36e6f48b6"
+        },
+        "vittrack": {
+          "box_hits": 24,
+          "polygon_hits": 23
+        },
+        "nanotrack_v3": {
+          "box_hits": 25,
+          "polygon_hits": 24
+        }
+      },
+      {
+        "key": "short:crossing",
+        "sequence": "crossing",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "b7f0bef9cd4614d4000719b0775dc29fcb463a7d636db98ad12d8ad9de01ce88",
+        "annotation_sha256": "0a3e8f8eb38ad0ad9e9d8477569a1cf61a4eda334b42e87773d935038e5cde51",
+        "record_count": 131,
+        "visible": 130,
+        "v12": {
+          "box_hits": 130,
+          "records_sha256": "b22dcabc48296a1c36c21e3290f36c33b953fb483dc60db8c65ec0cf48bdc228",
+          "checkpoint_sha256": "cce7ab97f3a32ff6ec8456a36c1202a2103c216a89189a64359af6ae55e20b49",
+          "polygon_hits": 130,
+          "observed": 130
+        },
+        "v11": {
+          "box_hits": 130,
+          "polygon_hits": 130,
+          "records_sha256": "6243ed3d162ff57835edf257d55e905eb3caee72f09191172fa7fc502741fdb9",
+          "checkpoint_sha256": "51e7da33fa96594275310264f8cae995b8e4de94fd09b3a2dc0b9737a11e9d42"
+        },
+        "vittrack": {
+          "box_hits": 129,
+          "polygon_hits": 129
+        },
+        "nanotrack_v3": {
+          "box_hits": 128,
+          "polygon_hits": 128
+        }
+      },
+      {
+        "key": "short:dinosaur",
+        "sequence": "dinosaur",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "331f4705ef68c9d72e6009ea0ec1b53b0a08b93bc104e898948726fe185a68a0",
+        "annotation_sha256": "e06d69fe262d4599371080a7ca54660a10536cc018c0046f03244eda3b56a9b3",
+        "record_count": 326,
+        "visible": 325,
+        "v12": {
+          "box_hits": 22,
+          "records_sha256": "2ecf380f353a7c7f5928c43836ffd2a68dc6864aca1ded54e8a58f9f1c7c3665",
+          "checkpoint_sha256": "27f2cac11b00e621dc4d38f551110b2bd412b575db73ddb65b31b0c0a9ab791a",
+          "polygon_hits": 10,
+          "observed": 325
+        },
+        "v11": {
+          "box_hits": 45,
+          "polygon_hits": 25,
+          "records_sha256": "eedb1d42a3e4aa007a0e9a153c6d0322364aa846842681df3fe983cdfc9453aa",
+          "checkpoint_sha256": "ba2e11989d75305dc9cad40dc1bfe87ac6a3a5c50b7cbc74cc5f44d129c241d1"
+        },
+        "vittrack": {
+          "box_hits": 26,
+          "polygon_hits": 11
+        },
+        "nanotrack_v3": {
+          "box_hits": 153,
+          "polygon_hits": 131
+        }
+      },
+      {
+        "key": "short:drone1",
+        "sequence": "drone1",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "c0214547c05390b0b0d2d6bc8907c0b4ba8ced6442875a1f439d4abac43ddea3",
+        "annotation_sha256": "f9c78ca2b2fab37af70f3389aede4f1b04d29048c6877090948f786e940397c9",
+        "record_count": 355,
+        "visible": 354,
+        "v12": {
+          "box_hits": 264,
+          "records_sha256": "162c261c510b98044e471deeaecf1acdbd2eb3c2372d42036a904b0e63c6928a",
+          "checkpoint_sha256": "2975c75eef1a9a6ecf8fb24b5115167462bd996f5673182ae53490ee25c97bef",
+          "polygon_hits": 87,
+          "observed": 351
+        },
+        "v11": {
+          "box_hits": 243,
+          "polygon_hits": 15,
+          "records_sha256": "52427a6371ffa25ba345c7bf5592e6055cb99b6b3ed57719e191d63806071f5d",
+          "checkpoint_sha256": "8f48c896fe22b9657d236a118d22a6555f6df8c792195f026145e2fd0ee57766"
+        },
+        "vittrack": {
+          "box_hits": 104,
+          "polygon_hits": 5
+        },
+        "nanotrack_v3": {
+          "box_hits": 26,
+          "polygon_hits": 1
+        }
+      },
+      {
+        "key": "short:drone_across",
+        "sequence": "drone_across",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "55ec81970876bcc37084e024a60cce726821c748b98c781daac7dc2b61edf632",
+        "annotation_sha256": "1201a10dc9ca9e44a47222d9607c7d71c876344cb70ba6f22241354a13b81288",
+        "record_count": 147,
+        "visible": 146,
+        "v12": {
+          "box_hits": 28,
+          "records_sha256": "910a0ffd8ea0ce99bd9869f2c4d0453a9e128cde6c9a58efd314ee6a5f6ab734",
+          "checkpoint_sha256": "ac53cf368960bceb105416996ed11e00b04b2fa03eb7e43250ce21015d37fd6c",
+          "polygon_hits": 24,
+          "observed": 38
+        },
+        "v11": {
+          "box_hits": 25,
+          "polygon_hits": 10,
+          "records_sha256": "177f5851544b8c2db2a5444a4e9d024d3f007296bffd3164ee3ce37a8c768b98",
+          "checkpoint_sha256": "4265f8b43fe0b5505be739647e3d04a4480aaf49b67c384aae82692cbc99d2d6"
+        },
+        "vittrack": {
+          "box_hits": 41,
+          "polygon_hits": 33
+        },
+        "nanotrack_v3": {
+          "box_hits": 39,
+          "polygon_hits": 32
+        }
+      },
+      {
+        "key": "short:drone_flip",
+        "sequence": "drone_flip",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "9a51a8a70bde2f7f6e5dc0414c4e988afb5be577fff3df5dc52f830a14b94a88",
+        "annotation_sha256": "5196ced3a340625da34745d61e7ce235dcd99f89a86727ba5923cf14fab43dc1",
+        "record_count": 113,
+        "visible": 112,
+        "v12": {
+          "box_hits": 1,
+          "records_sha256": "efb94adc2d51d55721d66976d4139264c8a5ad5bfd069685a9cbf59bbf4298f3",
+          "checkpoint_sha256": "f940a979ca82ff9d682ef1c34e8b850f0da796b7934589f0e4bfe6bab2e6561e",
+          "polygon_hits": 0,
+          "observed": 80
+        },
+        "v11": {
+          "box_hits": 0,
+          "polygon_hits": 0,
+          "records_sha256": "7a02d3f16279345925e132e91a86af8fe1c5d1f775da292ad4143460dce00f18",
+          "checkpoint_sha256": "678d48a0c096ba56ca24b56d205c6f33ae08536e0cf7bdc01a469ab2b920ebd8"
+        },
+        "vittrack": {
+          "box_hits": 0,
+          "polygon_hits": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 0,
+          "polygon_hits": 0
+        }
+      },
+      {
+        "key": "short:fernando",
+        "sequence": "fernando",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "b64a99ca19ac793ac110375b0b924b6a84c38d6dfad2d26b9fe61be102a714a2",
+        "annotation_sha256": "7c8606404da23668adb73729c23acf15be65fdf9dcc7a491ea9a33ec3ad2c818",
+        "record_count": 292,
+        "visible": 291,
+        "v12": {
+          "box_hits": 110,
+          "records_sha256": "a148f2c74347456bfb7a54d9da1835f916bece4b5164735591c3e5ee6224f2ba",
+          "checkpoint_sha256": "ce78bf357a066caf78fa449ea29c7aaaee8ce280e732f166c1ff4e922fe6b3b4",
+          "polygon_hits": 129,
+          "observed": 227
+        },
+        "v11": {
+          "box_hits": 69,
+          "polygon_hits": 60,
+          "records_sha256": "381c57ef18ea93b8b319c19733c04397070e1e439a65281f7ad74200852afae3",
+          "checkpoint_sha256": "8b9ef56111a651da0476d9555249ef3d649729fcc1efb5f6abb2b4c74eba2521"
+        },
+        "vittrack": {
+          "box_hits": 87,
+          "polygon_hits": 57
+        },
+        "nanotrack_v3": {
+          "box_hits": 216,
+          "polygon_hits": 195
+        }
+      },
+      {
+        "key": "short:fish1",
+        "sequence": "fish1",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "9da05c4d967b5004b69f8017db3d0cd6ba6348e89225d883280f73a0723b9a66",
+        "annotation_sha256": "cc027d459f2a93e8c9cfaaa0e85fc3585d03c09efe0ad13b075c4b7dd84bba18",
+        "record_count": 366,
+        "visible": 365,
+        "v12": {
+          "box_hits": 192,
+          "records_sha256": "4d8bba718ccbee981ebb05dfe600a65ac97988355de2d60ee7c87fa85899231a",
+          "checkpoint_sha256": "0c4844302714d00d37d3173573ef5d44e7aede1e0ed4651f6437ff69591e5469",
+          "polygon_hits": 217,
+          "observed": 344
+        },
+        "v11": {
+          "box_hits": 214,
+          "polygon_hits": 228,
+          "records_sha256": "6061f6e3af4289527847e745ba606e796d5951473f161ab985b100e4a02fd00e",
+          "checkpoint_sha256": "b8f011b695c0575d388c465929cd2cdfe6800ad372bead1afb69df9fa3d3558d"
+        },
+        "vittrack": {
+          "box_hits": 140,
+          "polygon_hits": 142
+        },
+        "nanotrack_v3": {
+          "box_hits": 309,
+          "polygon_hits": 321
+        }
+      },
+      {
+        "key": "short:fish2",
+        "sequence": "fish2",
+        "group": "short",
+        "tuning_split": "dev32",
+        "source_sha256": "eb27b8d0e0c443677cbabfc67cc396c240891cecd47bc69fdc8a8ee717c8ea1a",
+        "annotation_sha256": "a58d1b0e61b2310203a46de0f9179c61679118bbd20da29cec64b359a8471c00",
+        "record_count": 310,
+        "visible": 309,
+        "v12": {
+          "box_hits": 37,
+          "records_sha256": "40a6e20b499cc816ab2869ebc5d1378a9f2693e88443d127b561d6f64d440222",
+          "checkpoint_sha256": "a77d440107c7a4b4b53061931bef41611f7c733217ce1138d36796343ca91b24",
+          "polygon_hits": 0,
+          "observed": 309
+        },
+        "v11": {
+          "box_hits": 15,
+          "polygon_hits": 0,
+          "records_sha256": "7c8721340ef1802d445ab0cdb4f7c674b8325e1675de125cd9e1266fe56737c7",
+          "checkpoint_sha256": "e876e9a326e6d8d88968b74756c6274451249e6f7d9d2f5ae09adab7f5ad2ee0"
+        },
+        "vittrack": {
+          "box_hits": 54,
+          "polygon_hits": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 66,
+          "polygon_hits": 1
+        }
+      },
+      {
+        "key": "short:fish3",
+        "sequence": "fish3",
+        "group": "short",
+        "tuning_split": "dev32",
+        "source_sha256": "defc379591bfa662e8bdd8bbac344e75fbf6f7f86f41eabacca5d6c4189f12a7",
+        "annotation_sha256": "1e7d83678dab2476ffdc34485d3523844662ef753b65b67ab55a8a912ee60eb4",
+        "record_count": 519,
+        "visible": 518,
+        "v12": {
+          "box_hits": 405,
+          "records_sha256": "a6cae440ec1afd42405801bf31b6ce377f07903cfddbcd9b5e724e6855fce66c",
+          "checkpoint_sha256": "3349a6258b4defcb5ecd114817ee63846c8ca81293881a38049d446304914213",
+          "polygon_hits": 397,
+          "observed": 498
+        },
+        "v11": {
+          "box_hits": 469,
+          "polygon_hits": 475,
+          "records_sha256": "3b41beafdd09acd04c983095d6296b043a91ecfd08957881042900f276b1c105",
+          "checkpoint_sha256": "4fd8c5648f9399009ca8e508d06c354421bb873c22342ce5bccc957affa8a80c"
+        },
+        "vittrack": {
+          "box_hits": 461,
+          "polygon_hits": 462
+        },
+        "nanotrack_v3": {
+          "box_hits": 504,
+          "polygon_hits": 502
+        }
+      },
+      {
+        "key": "short:flamingo1",
+        "sequence": "flamingo1",
+        "group": "short",
+        "tuning_split": "dev32",
+        "source_sha256": "775b5d379d2bc62b546b6ae4349a4b30eccaf9f4c13b3e5420e5b973ae8b33a7",
+        "annotation_sha256": "467d8b7e49df4559ce64fd687ea91e0215db23f621b0250747117954e0cc3381",
+        "record_count": 1377,
+        "visible": 1376,
+        "v12": {
+          "box_hits": 71,
+          "records_sha256": "144e1e058c41a52e81822667cd36c60c63fc28f7f604eac207b93801be962af3",
+          "checkpoint_sha256": "e87b5e56cd3dfafa549f741ddf6d012bdf2d30485435372984423889ba0d83fe",
+          "polygon_hits": 64,
+          "observed": 1374
+        },
+        "v11": {
+          "box_hits": 8,
+          "polygon_hits": 5,
+          "records_sha256": "c6fe5122b5eee052d2c3a35532a5545c242d77c3ebb7f3a9f2445afbe2125bb4",
+          "checkpoint_sha256": "e9b873ee61cc4a4022eb75b8db1cbbb1c5cc28eb3a78a37c108e58eb1ab246d1"
+        },
+        "vittrack": {
+          "box_hits": 123,
+          "polygon_hits": 35
+        },
+        "nanotrack_v3": {
+          "box_hits": 94,
+          "polygon_hits": 126
+        }
+      },
+      {
+        "key": "short:frisbee",
+        "sequence": "frisbee",
+        "group": "short",
+        "tuning_split": "dev32",
+        "source_sha256": "c8c599e0f845900b6e7cd7a77619a0c991ce052dbd3587ce4a2e4373c351dc65",
+        "annotation_sha256": "39263d07cbdb12255576584ba80ad5a9cf601396f243b2b88496474acfe5279c",
+        "record_count": 248,
+        "visible": 247,
+        "v12": {
+          "box_hits": 43,
+          "records_sha256": "1cd337f6d81b3a61a5b0b90b5b16a903d7c90043910d7253319147e22a6deea7",
+          "checkpoint_sha256": "e56eaadda3e9e12cbe9783408828f373547c538775decefdfdc139399eaeff3a",
+          "polygon_hits": 26,
+          "observed": 82
+        },
+        "v11": {
+          "box_hits": 171,
+          "polygon_hits": 118,
+          "records_sha256": "6ba50f447429f0892766e3f0dec6562f84565475e816b8dc470fef998b4a3b88",
+          "checkpoint_sha256": "b1acff71ed05983b70d5b62307d5ca8251dc494e3ecc79355b1658c401ec5885"
+        },
+        "vittrack": {
+          "box_hits": 206,
+          "polygon_hits": 160
+        },
+        "nanotrack_v3": {
+          "box_hits": 133,
+          "polygon_hits": 84
+        }
+      },
+      {
+        "key": "short:girl",
+        "sequence": "girl",
+        "group": "short",
+        "tuning_split": "dev32",
+        "source_sha256": "a55822a7aae13087aaabde45f44ccf063b62dd2e3b92ee0264306048c67a2a96",
+        "annotation_sha256": "e6f28627b0ebf8f1b1345792f21349a02e016733cfe63eeb0a62fff2b9874c2f",
+        "record_count": 1500,
+        "visible": 1499,
+        "v12": {
+          "box_hits": 1034,
+          "records_sha256": "a6c87b574381242074b693dce882c83ce575e82aae00189dd43bbbcff654ca0c",
+          "checkpoint_sha256": "a8760fcc5f004331adc61b4169e3b5fd312e24da408df05a65fd1fdde96f4e0c",
+          "polygon_hits": 912,
+          "observed": 1466
+        },
+        "v11": {
+          "box_hits": 831,
+          "polygon_hits": 854,
+          "records_sha256": "584e76c521368289f69de5169d6deef359fdcc9e3ae82c631a1a16c8e966ea55",
+          "checkpoint_sha256": "6743aa4a69f1a7698c6a31ad6243bdeb30fa9d277ace168620e2ede859b99e53"
+        },
+        "vittrack": {
+          "box_hits": 1297,
+          "polygon_hits": 1148
+        },
+        "nanotrack_v3": {
+          "box_hits": 695,
+          "polygon_hits": 531
+        }
+      },
+      {
+        "key": "short:glove",
+        "sequence": "glove",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "37af47253439a47369ee1c4c06f53c446957b44001400a7a8d9e74e89a7d7fe0",
+        "annotation_sha256": "03ed8fe4c162fbfd3a140f5b2e0416f288b0c0652f03e74bdab4183087266ec4",
+        "record_count": 120,
+        "visible": 119,
+        "v12": {
+          "box_hits": 45,
+          "records_sha256": "acced134daa0045a4c3f13f594ff1ed502c4a14b667101f5f92aeb7dec107620",
+          "checkpoint_sha256": "9ce4160226622a145c3da639fe3a7b270a1f0c3512779348525d93224a413284",
+          "polygon_hits": 45,
+          "observed": 112
+        },
+        "v11": {
+          "box_hits": 63,
+          "polygon_hits": 71,
+          "records_sha256": "5e9dd2b43b2a0200f8e9b8bfd2b08a5c048d15f1b990706a0545d4c0f85041d7",
+          "checkpoint_sha256": "770ef43fc6618a92b5257815e81b4639b34d99f6fe053714606b2657be336702"
+        },
+        "vittrack": {
+          "box_hits": 70,
+          "polygon_hits": 67
+        },
+        "nanotrack_v3": {
+          "box_hits": 72,
+          "polygon_hits": 63
+        }
+      },
+      {
+        "key": "short:godfather",
+        "sequence": "godfather",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "0b61e157d992b26817655d6b8cd1e356c5e76842cecccbd08658ef7480ab561a",
+        "annotation_sha256": "f4c7392c91aef7ec2c8ba508def2edaab8a2ad91b304a1deb236ccb7ec247f0a",
+        "record_count": 366,
+        "visible": 365,
+        "v12": {
+          "box_hits": 326,
+          "records_sha256": "3f88fa51a442fc6d46ac5a4dba545d277780854913aa31e1493e0e1fb8558209",
+          "checkpoint_sha256": "27f70f4470c9d2157c23621f5ebb7628dbb4afeb49edfc31a978d21c66b4ddf7",
+          "polygon_hits": 98,
+          "observed": 360
+        },
+        "v11": {
+          "box_hits": 305,
+          "polygon_hits": 65,
+          "records_sha256": "021d439857144ff38041f66e2ecb3447cd3b94cdcf115ecc1834ed1e4f094ba9",
+          "checkpoint_sha256": "621917325b972cb69687b3382c29aeb9d21f1512c22649fabca76b6d40debeee"
+        },
+        "vittrack": {
+          "box_hits": 51,
+          "polygon_hits": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 318,
+          "polygon_hits": 141
+        }
+      },
+      {
+        "key": "short:graduate",
+        "sequence": "graduate",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "4050be19f2c47e8f7e2740c2e2befce612d990b01d1d22591fecb6533457f29a",
+        "annotation_sha256": "1bfb4a35a0887b8a1891f504c851c492984c726c26a574335314f942368106fd",
+        "record_count": 844,
+        "visible": 843,
+        "v12": {
+          "box_hits": 435,
+          "records_sha256": "4ff216d471509faa67cfd89f28a15b9a8473f5877680164e5f25f2291435e0bb",
+          "checkpoint_sha256": "346d8886625f615daa7b88656fd677cb54aa643088363039789390e869cb7b46",
+          "polygon_hits": 441,
+          "observed": 585
+        },
+        "v11": {
+          "box_hits": 417,
+          "polygon_hits": 442,
+          "records_sha256": "5a848d95d987e738d9b33e30d84e5ddb2220d5506b36fd29c6b83827f4e8f270",
+          "checkpoint_sha256": "318aa180c467bfc34583c9d0d5fced4b709ec510e06f27ba9edfefc0a9258a04"
+        },
+        "vittrack": {
+          "box_hits": 456,
+          "polygon_hits": 483
+        },
+        "nanotrack_v3": {
+          "box_hits": 459,
+          "polygon_hits": 513
+        }
+      },
+      {
+        "key": "short:gymnastics1",
+        "sequence": "gymnastics1",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "ca1b9ae1b658ffd3e2b62149dc7dc028d2114ee498d394a9b73e61302ec944eb",
+        "annotation_sha256": "0149da0686376edc8c8e633a45c4211b19219fbfa3296da2b03362db1a8814a0",
+        "record_count": 567,
+        "visible": 566,
+        "v12": {
+          "box_hits": 388,
+          "records_sha256": "7d08c780351a0e315450b688fd525055ffcb39c53395ca74b9341d17866ed6c8",
+          "checkpoint_sha256": "bb4f9110f4d072ccc170f18e56fa11381d2fe86ace3d41d73b2c2476a13bfc15",
+          "polygon_hits": 261,
+          "observed": 516
+        },
+        "v11": {
+          "box_hits": 179,
+          "polygon_hits": 167,
+          "records_sha256": "a2e83a2c3a824f8e17567dae8cb079bbf31bb505fb6d6940808745409cf0d63b",
+          "checkpoint_sha256": "f1f9cfa4dbcbf025bade7de94c96093ea77b9bd65434794b2ccdd521d93a575f"
+        },
+        "vittrack": {
+          "box_hits": 476,
+          "polygon_hits": 399
+        },
+        "nanotrack_v3": {
+          "box_hits": 457,
+          "polygon_hits": 323
+        }
+      },
+      {
+        "key": "short:gymnastics2",
+        "sequence": "gymnastics2",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "b023821054f1d20a7e381bbc7e8376380c9c8baf3857a4255cc9bebb5eefcc4f",
+        "annotation_sha256": "e5c02a6a2e955cab946cd4d0d52daf20660f6a2ffa22105edc1cb0a3e8216d64",
+        "record_count": 240,
+        "visible": 239,
+        "v12": {
+          "box_hits": 165,
+          "records_sha256": "1b90eac57c8dffb315679f438f0318d751b9aef030d6ab9a9d07f9fccdaf1385",
+          "checkpoint_sha256": "9bba7f812e988fe835906e8e1d8981a1b5521bf34fcc0a19b22ae28b859ff0a4",
+          "polygon_hits": 166,
+          "observed": 196
+        },
+        "v11": {
+          "box_hits": 150,
+          "polygon_hits": 159,
+          "records_sha256": "177a1366a6079d415bb31fe106d8b205ba9174694f17ce417ad9329c9347a1ca",
+          "checkpoint_sha256": "9c2b7dcad7cef4a73b90f49193e0c586c15623510524098098bcf5176fd397a4"
+        },
+        "vittrack": {
+          "box_hits": 154,
+          "polygon_hits": 176
+        },
+        "nanotrack_v3": {
+          "box_hits": 151,
+          "polygon_hits": 161
+        }
+      },
+      {
+        "key": "short:gymnastics3",
+        "sequence": "gymnastics3",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "5892ef94a95f28c25ae5094a7abc57e2f8a7fe7039d371c77c83b896531870b1",
+        "annotation_sha256": "baacdda212ae798f92ccc46780ed8114e0cc693ae06fe8fe853c14ff022590bd",
+        "record_count": 118,
+        "visible": 117,
+        "v12": {
+          "box_hits": 27,
+          "records_sha256": "9cc57936bf970070727aa8f4f5ef265775acd3c1a9acb4bd376954eea6816368",
+          "checkpoint_sha256": "e6966278d9389b65f5fafd49969213a12dc33644a0cca6c3b5f7214bfc7ea054",
+          "polygon_hits": 24,
+          "observed": 115
+        },
+        "v11": {
+          "box_hits": 19,
+          "polygon_hits": 21,
+          "records_sha256": "5bef163a4c7dad2a05f6c1479087bf84c5a86d95dd581ff93c4e6ad9e7b8ae4a",
+          "checkpoint_sha256": "9e83eb4a68c9d841b81387136fb514e1d8a427b9d377c68a3e67d09fddd57a00"
+        },
+        "vittrack": {
+          "box_hits": 24,
+          "polygon_hits": 22
+        },
+        "nanotrack_v3": {
+          "box_hits": 22,
+          "polygon_hits": 21
+        }
+      },
+      {
+        "key": "short:hand",
+        "sequence": "hand",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "d589c10de491db074a70f21acf35fe418ed60fac56cf29080315a8d4104b8e24",
+        "annotation_sha256": "2d9ea8ffe8b2be22f70c7d76b232bd4506c468ebfd1125b02da24a7eedfe28bf",
+        "record_count": 267,
+        "visible": 266,
+        "v12": {
+          "box_hits": 17,
+          "records_sha256": "7c98e24d8f6e6710eda70c8db4fb09f2e4dfcd974ae569b0cc18cca7d546aaf0",
+          "checkpoint_sha256": "58c434c5d193f661c43d52b66389268aafc70ab0bb6424530a35272db6896e43",
+          "polygon_hits": 26,
+          "observed": 262
+        },
+        "v11": {
+          "box_hits": 28,
+          "polygon_hits": 24,
+          "records_sha256": "37f685a803fbeef1d2d81e448a408a93c5c6b25d164510ccbeaad3fa330a1cc2",
+          "checkpoint_sha256": "211a4096d9f7dd4546b78cba16824d8b3a4fb227a52bf4f1eed7904a6d694ec8"
+        },
+        "vittrack": {
+          "box_hits": 52,
+          "polygon_hits": 24
+        },
+        "nanotrack_v3": {
+          "box_hits": 139,
+          "polygon_hits": 98
+        }
+      },
+      {
+        "key": "short:handball1",
+        "sequence": "handball1",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "3534d36b4917b24f311d82e9218096b8358f7dd3a9b7a2d884333cc9620165cb",
+        "annotation_sha256": "8432de031357dcf05d0968f26e665f9320a0017626009dd62164617ac1501d57",
+        "record_count": 377,
+        "visible": 376,
+        "v12": {
+          "box_hits": 65,
+          "records_sha256": "16322e67ad5a5d91106ed266bb1e53cb6276ad1f58d8bb2c5fe4943d05a417ad",
+          "checkpoint_sha256": "fd8a4342aa5f40a2d91c4652535d3c3d7bc3cabf7fa21ef469f1e32b3f66e9bd",
+          "polygon_hits": 52,
+          "observed": 354
+        },
+        "v11": {
+          "box_hits": 202,
+          "polygon_hits": 185,
+          "records_sha256": "847626e9b8fe280c12786090ec9abdd0166db5d49c432d331b6f8213e0a89f9e",
+          "checkpoint_sha256": "60da585ffd7e5e1e1f1277067caae053bbb5705e08629cffe8f5618aeef80fd8"
+        },
+        "vittrack": {
+          "box_hits": 226,
+          "polygon_hits": 143
+        },
+        "nanotrack_v3": {
+          "box_hits": 61,
+          "polygon_hits": 58
+        }
+      },
+      {
+        "key": "short:handball2",
+        "sequence": "handball2",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "f71b22169241d6fe21e05a1f32c208dcff061a6306c52bf1dd787b08e3a01a15",
+        "annotation_sha256": "85edf2a181678983420074e1f3850e4374c06249102065062a6fe1890c7ab3e3",
+        "record_count": 402,
+        "visible": 401,
+        "v12": {
+          "box_hits": 147,
+          "records_sha256": "f40adf2b5b42b058c8aa0c5423efe16234e4714913c19a2ed3bff0ac5f810053",
+          "checkpoint_sha256": "fe82ebdfdabbdef3dfbf35dcb2eded6eaf0698a31eb6d95235b2c1492d34b959",
+          "polygon_hits": 117,
+          "observed": 397
+        },
+        "v11": {
+          "box_hits": 254,
+          "polygon_hits": 250,
+          "records_sha256": "d6f1aabd97559f474cc42c1b4b95e094b9fdaaeb9939b189df81d731662a1573",
+          "checkpoint_sha256": "000814f77b87567b7ca315352a6d63f3405bf7081f1a8c8b15d678a579d16f96"
+        },
+        "vittrack": {
+          "box_hits": 295,
+          "polygon_hits": 291
+        },
+        "nanotrack_v3": {
+          "box_hits": 290,
+          "polygon_hits": 306
+        }
+      },
+      {
+        "key": "short:helicopter",
+        "sequence": "helicopter",
+        "group": "short",
+        "tuning_split": "dev32",
+        "source_sha256": "9a1cea1c6095517352f240b19ace0dd370f9c0ca6d97798184a887b26fab5af4",
+        "annotation_sha256": "2d82c848557f89cb65a297d6293f783b8e4f96bc6028314a23f5ff39e77ece4b",
+        "record_count": 708,
+        "visible": 707,
+        "v12": {
+          "box_hits": 402,
+          "records_sha256": "e3ce5ebdb527b44f69309b096859b9349e717add539d4cd2878b48920bc499e0",
+          "checkpoint_sha256": "8d3233c4c5978e67e15d3744d7cea12bb44c6f1a65151cd674c140c2185bb148",
+          "polygon_hits": 330,
+          "observed": 622
+        },
+        "v11": {
+          "box_hits": 375,
+          "polygon_hits": 359,
+          "records_sha256": "a5b2e236455e425d5428f778f107ff7eac57e8bc546a0589b6225a1734f82e8a",
+          "checkpoint_sha256": "ef30eb6e61b1365caaa83977b7d5f86f669f1cdc8fd5fab2d0199f154cef644e"
+        },
+        "vittrack": {
+          "box_hits": 293,
+          "polygon_hits": 228
+        },
+        "nanotrack_v3": {
+          "box_hits": 401,
+          "polygon_hits": 332
+        }
+      },
+      {
+        "key": "short:iceskater1",
+        "sequence": "iceskater1",
+        "group": "short",
+        "tuning_split": "dev32",
+        "source_sha256": "dd844998f66633b5eadca7a121e1fa55175581c469e573e5c29f698e2be43e4f",
+        "annotation_sha256": "f669ecc9b63be2a6e3539eb20a53fb522ac1a577c996b1c762e49a9519730714",
+        "record_count": 661,
+        "visible": 660,
+        "v12": {
+          "box_hits": 584,
+          "records_sha256": "52fe93e8a49a8efaa9f00e6a386a27c7a7e2f44ea4631e443d541f453376b624",
+          "checkpoint_sha256": "4b714def410153daac4fe9d024c6fba1517139490f2b1003e3046b0835b66a4a",
+          "polygon_hits": 475,
+          "observed": 619
+        },
+        "v11": {
+          "box_hits": 445,
+          "polygon_hits": 418,
+          "records_sha256": "75bdbacd06dd1972d46ea25a845572779d1b298ae299198211ec6d536712ee22",
+          "checkpoint_sha256": "fbfe5a4f663342d4400466a82c6af4e66eeeed143a084931b28ef03d5a02e702"
+        },
+        "vittrack": {
+          "box_hits": 573,
+          "polygon_hits": 407
+        },
+        "nanotrack_v3": {
+          "box_hits": 579,
+          "polygon_hits": 242
+        }
+      },
+      {
+        "key": "short:iceskater2",
+        "sequence": "iceskater2",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "8fa518b1a3361fde69e8d37db7a19733ca4f7fbe02463165ff1a6694e45a027e",
+        "annotation_sha256": "19e502ab4d0fb50a51564a0c2ef036a3af0731693b18386f192cfdcbdba57560",
+        "record_count": 707,
+        "visible": 706,
+        "v12": {
+          "box_hits": 499,
+          "records_sha256": "d34515e8ba0f8d2fde259b3af474f8c66c39b0887696d38ea82503b52980c006",
+          "checkpoint_sha256": "292e984d6cd2b62cb045d6da46e072706fe0f83d1873ae4f9d9e679c5986813b",
+          "polygon_hits": 327,
+          "observed": 663
+        },
+        "v11": {
+          "box_hits": 486,
+          "polygon_hits": 382,
+          "records_sha256": "da94d97fbd0d630550f4df10730b4a92f05bb6be7dd3e2dbfd95f3919f348b5f",
+          "checkpoint_sha256": "4565e813a9c068a7ef3d1dc5c7c19b3998622bd6f3bee5c30fb72598ad3833f9"
+        },
+        "vittrack": {
+          "box_hits": 520,
+          "polygon_hits": 314
+        },
+        "nanotrack_v3": {
+          "box_hits": 489,
+          "polygon_hits": 266
+        }
+      },
+      {
+        "key": "short:leaves",
+        "sequence": "leaves",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "bf6c4331e351c97608765c6f815c63c4eb75de479b9de8ca50e677fbd9a69035",
+        "annotation_sha256": "b609c61348c1b4adf51fc616f080908f885ee8b44b0e304655f1d31e4c470c35",
+        "record_count": 63,
+        "visible": 62,
+        "v12": {
+          "box_hits": 22,
+          "records_sha256": "aa7a9da0d5ad1cc0e2bca2aeb563bc0769847e3d4bca140c1d6d5f6fb26beda6",
+          "checkpoint_sha256": "c4b54ea708766f9327e637d6d02380d3eb1779329491b756cab29766197871e3",
+          "polygon_hits": 11,
+          "observed": 62
+        },
+        "v11": {
+          "box_hits": 2,
+          "polygon_hits": 1,
+          "records_sha256": "a0c8d431767e85fd3d7aebd9579ddee97e3b88be659a0ca2cf67307f6b89fd4d",
+          "checkpoint_sha256": "b7bc64d8f362d217935d077e988776bef8c1ce8b128a3147ac5ad72baa2e9720"
+        },
+        "vittrack": {
+          "box_hits": 38,
+          "polygon_hits": 25
+        },
+        "nanotrack_v3": {
+          "box_hits": 2,
+          "polygon_hits": 1
+        }
+      },
+      {
+        "key": "short:matrix",
+        "sequence": "matrix",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "c20ad91a04c5153b18e66e15fc1b7acf3813d47a9505354097abdd1b2ca5a70d",
+        "annotation_sha256": "af63f88da9dc12bf0242dabef8ea6fef298de8b6395694cc7eb178e3ebcab202",
+        "record_count": 100,
+        "visible": 99,
+        "v12": {
+          "box_hits": 14,
+          "records_sha256": "6fef7dab2e90db17f940b73659c5d918cbd06c6527fe03279b8b2d4d6596c632",
+          "checkpoint_sha256": "3b7775704b929a3b32038a74f609454ca4d8528b0539ab56f89384e36be7beee",
+          "polygon_hits": 17,
+          "observed": 98
+        },
+        "v11": {
+          "box_hits": 10,
+          "polygon_hits": 14,
+          "records_sha256": "c40f6fdb41125e5e779290a3b932cd10d53134d4656e7af72adee981c59ca667",
+          "checkpoint_sha256": "50c074edb9b9e750488af83aa136aa4b3d9f9688d93613cd2229a7c811eab5ac"
+        },
+        "vittrack": {
+          "box_hits": 84,
+          "polygon_hits": 92
+        },
+        "nanotrack_v3": {
+          "box_hits": 63,
+          "polygon_hits": 81
+        }
+      },
+      {
+        "key": "short:motocross1",
+        "sequence": "motocross1",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "83f3d14cb04d6e1bc88832cb3fe022627a0204669f088d4a55b144c6ebbe5384",
+        "annotation_sha256": "527ded0d1d594878cb90e893ffdfb96d8b3e958009cca543de306f70d914f416",
+        "record_count": 164,
+        "visible": 163,
+        "v12": {
+          "box_hits": 141,
+          "records_sha256": "9f59d3274a2ea505269fba3199b97b84a0cb6c88a9ddd91c188c25082661124d",
+          "checkpoint_sha256": "dbcb5fa88db276a622d50326303a9316612965081704a31479df552080c4b015",
+          "polygon_hits": 109,
+          "observed": 163
+        },
+        "v11": {
+          "box_hits": 65,
+          "polygon_hits": 44,
+          "records_sha256": "b459b55470ed8f49b60271d5dc5939665db1852927849e72b78c8d5ca5e5b4e9",
+          "checkpoint_sha256": "2cc987f50c9b1d4647114691b87f99937d7b29bab2722b99b036f9e3eb78931c"
+        },
+        "vittrack": {
+          "box_hits": 84,
+          "polygon_hits": 72
+        },
+        "nanotrack_v3": {
+          "box_hits": 64,
+          "polygon_hits": 43
+        }
+      },
+      {
+        "key": "short:motocross2",
+        "sequence": "motocross2",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "6df15f42826ab605e50eb1b822d20f81637c8bd5f0be02b9574b9b51b3a0d8bb",
+        "annotation_sha256": "497dcddeb33186f156ab7140ea0ebad936bdaa974939d6aa0be2d5fd682efc98",
+        "record_count": 61,
+        "visible": 60,
+        "v12": {
+          "box_hits": 7,
+          "records_sha256": "4851c0377fb990b234e45b82d7063c8c08c5dece2641a05a902deb448fa12787",
+          "checkpoint_sha256": "396ac96d9919c02167b646726adc50a80687dc08fe086726f9407d2fac0cd6df",
+          "polygon_hits": 12,
+          "observed": 48
+        },
+        "v11": {
+          "box_hits": 10,
+          "polygon_hits": 8,
+          "records_sha256": "f599b27359824fbb915ca368982a22fab43ba34f19777dbd1c675c3ec33143c5",
+          "checkpoint_sha256": "5c80065b7faa334bb3c8217bf48bb2ea9e4fbf3b8a994a6c2ee0514540844d6f"
+        },
+        "vittrack": {
+          "box_hits": 58,
+          "polygon_hits": 53
+        },
+        "nanotrack_v3": {
+          "box_hits": 55,
+          "polygon_hits": 47
+        }
+      },
+      {
+        "key": "short:nature",
+        "sequence": "nature",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "e2b344ddb3f3e24799e1ac94707a8cf52e16941b4a9a7fc0c1f30324f028267c",
+        "annotation_sha256": "2f1c467188ed0a73be13d676b835412a8cc000c263bdb7dc059c2bdfa976f034",
+        "record_count": 999,
+        "visible": 998,
+        "v12": {
+          "box_hits": 241,
+          "records_sha256": "4f398ee07e6b18086cd806bbb2474df5385464767bd2d14dab446944c872f62a",
+          "checkpoint_sha256": "f51f0e5654314bee329aa66b08b562df419d936e494c72833cbcceadc3f35b57",
+          "polygon_hits": 186,
+          "observed": 955
+        },
+        "v11": {
+          "box_hits": 194,
+          "polygon_hits": 183,
+          "records_sha256": "7af753ab6e441aa18717301bdd5a2e94935da3fb0a66ddafba3078140b92fe36",
+          "checkpoint_sha256": "53bd65a1f269d0d2022fa878eea05c2e46f7585872fb86a8e78f04cfd96e8333"
+        },
+        "vittrack": {
+          "box_hits": 126,
+          "polygon_hits": 53
+        },
+        "nanotrack_v3": {
+          "box_hits": 234,
+          "polygon_hits": 197
+        }
+      },
+      {
+        "key": "short:pedestrian1",
+        "sequence": "pedestrian1",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "6a19f805a6762598f4bc6f4e3314e364965abb85415714aab9f2c1410b42b61c",
+        "annotation_sha256": "59c2b06f3d532bd5a50f0b089f0a92b026d52367a4a4ea68aac862300a7a2275",
+        "record_count": 140,
+        "visible": 139,
+        "v12": {
+          "box_hits": 119,
+          "records_sha256": "cdfc6bc91d4511a174e4db3c6acc0185532b61ef0ed88410396560d609bd008e",
+          "checkpoint_sha256": "7527be53006264613012bf93205ce914a073150342b9c113298c63b3f5f8acd3",
+          "polygon_hits": 117,
+          "observed": 139
+        },
+        "v11": {
+          "box_hits": 84,
+          "polygon_hits": 86,
+          "records_sha256": "7bb79c8da2586d8672967e869eeaecf9547779542ff2eea3f0d4405d9765b3fa",
+          "checkpoint_sha256": "8bb9eaa9efd0486a032c858cdbc6216faa09b0f71c96c8173b766cfc64d50987"
+        },
+        "vittrack": {
+          "box_hits": 136,
+          "polygon_hits": 136
+        },
+        "nanotrack_v3": {
+          "box_hits": 126,
+          "polygon_hits": 122
+        }
+      },
+      {
+        "key": "short:rabbit",
+        "sequence": "rabbit",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "a32443fad957b6175a2098e3ee271c07dcd2fa429f329de828e5dc03a1113075",
+        "annotation_sha256": "6694fb32a0e880e2056fa3da5e7e8b06fe713fd1bcf984c7096a175649e07d55",
+        "record_count": 158,
+        "visible": 157,
+        "v12": {
+          "box_hits": 20,
+          "records_sha256": "01f830fc381f119012ec2273c233ab8703d43a28c90ec472edf3f7cf4939cb58",
+          "checkpoint_sha256": "102cf6a5a86703065073df8a80df263f9b516bb898a1d6115a02d57b826a5f13",
+          "polygon_hits": 10,
+          "observed": 155
+        },
+        "v11": {
+          "box_hits": 8,
+          "polygon_hits": 12,
+          "records_sha256": "f91301ae72b69e0676e4e9cdc1124dccc42cea8dcebecf25631fa0370344d30b",
+          "checkpoint_sha256": "d8efea7a4f68bf22b0beff77181f386e2f48f9aefc2537a63602078025a4668f"
+        },
+        "vittrack": {
+          "box_hits": 21,
+          "polygon_hits": 17
+        },
+        "nanotrack_v3": {
+          "box_hits": 18,
+          "polygon_hits": 15
+        }
+      },
+      {
+        "key": "short:racing",
+        "sequence": "racing",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "a4cd72b8aa2f5abce3ffaea74df74bcdf2561c189c8374fb1541e79f85d2f184",
+        "annotation_sha256": "f5e3a6c1ff530f37b8c19eb95a0fb09fb72e8b5a2e4a759cee13d9f4711e1d87",
+        "record_count": 156,
+        "visible": 155,
+        "v12": {
+          "box_hits": 105,
+          "records_sha256": "c68a53a647154a52cced11eae67fbec3b99b2eeda68d336b3f2610a04f3e39e9",
+          "checkpoint_sha256": "a3bf5c1adb6f65d6ea7a93054796a646f4ae9ec3f8460cb6aa1ba7f8ac940b1a",
+          "polygon_hits": 77,
+          "observed": 147
+        },
+        "v11": {
+          "box_hits": 155,
+          "polygon_hits": 154,
+          "records_sha256": "e042cbe7e62983505ed1e9f7eee87315c51cebd4e4ff09fe5bc4bbd7ce83aa98",
+          "checkpoint_sha256": "40a9d68e834f6eac0dec2c00ba51fa610c364389916ccb3996c146a409c44fd9"
+        },
+        "vittrack": {
+          "box_hits": 118,
+          "polygon_hits": 105
+        },
+        "nanotrack_v3": {
+          "box_hits": 155,
+          "polygon_hits": 149
+        }
+      },
+      {
+        "key": "short:road",
+        "sequence": "road",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "39e9d69f2a35b4ce2e3713c882c97ce8a5b4f5b65b1f9926dd9b1c72e5106793",
+        "annotation_sha256": "d817ac92cf951f3d825330637562fd03afc13763d6e7b0a93708df63d5af699e",
+        "record_count": 558,
+        "visible": 557,
+        "v12": {
+          "box_hits": 534,
+          "records_sha256": "8c4662e79f2986bc38bdba662f9dd76a8827aa981ba1c4eeda4f843eadd247db",
+          "checkpoint_sha256": "8ceb742243b71287271d436c69a5d293517e8d1263f544f1cd663274a53c18df",
+          "polygon_hits": 446,
+          "observed": 552
+        },
+        "v11": {
+          "box_hits": 440,
+          "polygon_hits": 299,
+          "records_sha256": "4f5d04bba7d52e9ce194c46f64a444447da97cac994880639e11917a90583cfa",
+          "checkpoint_sha256": "b2c4ae7333aa05bc3236eaaf1b3583060e228cf2fabf5741011d29b3cd65972a"
+        },
+        "vittrack": {
+          "box_hits": 548,
+          "polygon_hits": 540
+        },
+        "nanotrack_v3": {
+          "box_hits": 547,
+          "polygon_hits": 525
+        }
+      },
+      {
+        "key": "short:shaking",
+        "sequence": "shaking",
+        "group": "short",
+        "tuning_split": "dev32",
+        "source_sha256": "35182057fbdf38f9f4ec86aba8b638eb5c11c5e9082ffd2ffb8affe39e880d78",
+        "annotation_sha256": "020257a52efb6c21de74cf86a003ea05818c8c1e1ccf76f5b0250843f2d1de79",
+        "record_count": 365,
+        "visible": 364,
+        "v12": {
+          "box_hits": 355,
+          "records_sha256": "d1f23229811755ffa7c5b8d2e0329a5108b6abcc6619c68bd332ac734c2d1d8e",
+          "checkpoint_sha256": "10a2937c2842c67285528e8c43293d4af7b0d8ac6cf4b36d40ed8960081329f1",
+          "polygon_hits": 356,
+          "observed": 356
+        },
+        "v11": {
+          "box_hits": 308,
+          "polygon_hits": 318,
+          "records_sha256": "d0afc3ad09d9512a7957912cb629c3ab064977163a7ea8fa118e4973aaa956ea",
+          "checkpoint_sha256": "e16d7fe65ceaad96fd333b67838c5ba78a3eda940eef37918da2df6c08ac9f85"
+        },
+        "vittrack": {
+          "box_hits": 41,
+          "polygon_hits": 34
+        },
+        "nanotrack_v3": {
+          "box_hits": 349,
+          "polygon_hits": 353
+        }
+      },
+      {
+        "key": "short:sheep",
+        "sequence": "sheep",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "feaa0c32637a5a49c3ca3921fea94284869aa4eb8890fa7822758ebb40195a0d",
+        "annotation_sha256": "6f96825041c718f34960464c61b69589dd628f2c64678eeda661dfd2a1b2eda5",
+        "record_count": 251,
+        "visible": 250,
+        "v12": {
+          "box_hits": 200,
+          "records_sha256": "6f604d4525290f0906c8eaf2a9d71ff305093f403d93bded713df73120d89467",
+          "checkpoint_sha256": "551e1b9a4fb4991446aa24e616939f151ded6e3db81044aca6341c08a0ee4683",
+          "polygon_hits": 161,
+          "observed": 250
+        },
+        "v11": {
+          "box_hits": 245,
+          "polygon_hits": 241,
+          "records_sha256": "3bd7b490952458b03b1c525467ee930507fdc5cfe0fb7fa0194b428217b64cc6",
+          "checkpoint_sha256": "df4aca3e04057c96dcdec9cf971a9419dfca00fe70bc1ccd77572b32c98017ec"
+        },
+        "vittrack": {
+          "box_hits": 41,
+          "polygon_hits": 13
+        },
+        "nanotrack_v3": {
+          "box_hits": 64,
+          "polygon_hits": 31
+        }
+      },
+      {
+        "key": "short:singer2",
+        "sequence": "singer2",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "df721ee72013ed3d3b8a54bcfce5a05339c9985ce6eaedff8836713c777aff24",
+        "annotation_sha256": "6f6f1dd656ba9649bc584b3246df4fa6c152a87a68aa61a01b24699a20b3cfb9",
+        "record_count": 366,
+        "visible": 365,
+        "v12": {
+          "box_hits": 311,
+          "records_sha256": "f69d71a8f44575ff54fd6615bbc552099fb76d951297c7bfa80d72a0158e6073",
+          "checkpoint_sha256": "9a3d1df79a8b4aaa69b64414418b916e80a1e9f6595d9664dd5f4c2090c4f654",
+          "polygon_hits": 299,
+          "observed": 356
+        },
+        "v11": {
+          "box_hits": 159,
+          "polygon_hits": 137,
+          "records_sha256": "c43a9ab6a19b1b21962d55be9a97fd0b8dbc3a85f159bc5c388ab7b9e2f13b4c",
+          "checkpoint_sha256": "2186e6534e596ef24955f6272525a4df72f3fca7996009b8fd5ccdbae32bf679"
+        },
+        "vittrack": {
+          "box_hits": 327,
+          "polygon_hits": 290
+        },
+        "nanotrack_v3": {
+          "box_hits": 345,
+          "polygon_hits": 343
+        }
+      },
+      {
+        "key": "short:singer3",
+        "sequence": "singer3",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "cb71d50f176558d885d8bf6a51febeca4f2e6b4dcd3cf92aaa1da7561369dc94",
+        "annotation_sha256": "e90123259bfe8f0ef00bd655bd4b5df1357a354a797b33ad0d9f7fed4fd4adbb",
+        "record_count": 131,
+        "visible": 130,
+        "v12": {
+          "box_hits": 45,
+          "records_sha256": "d5656a02b1213a6ac2f258009e73e4342f0824d22ff4834756dd7df27693547f",
+          "checkpoint_sha256": "78ff9dad61016034797d73224b358a1f737fdc650836dd6b3a8eff45ce454f70",
+          "polygon_hits": 45,
+          "observed": 102
+        },
+        "v11": {
+          "box_hits": 34,
+          "polygon_hits": 36,
+          "records_sha256": "64e6b2af707360c2f41896c76351c9f748d20c04e3a78e3ebed78aa5d297b0af",
+          "checkpoint_sha256": "d3a88f42cd17d58a96d875c42009797bf4dd98a87f794ff6a1f00f89c4225aae"
+        },
+        "vittrack": {
+          "box_hits": 92,
+          "polygon_hits": 92
+        },
+        "nanotrack_v3": {
+          "box_hits": 35,
+          "polygon_hits": 36
+        }
+      },
+      {
+        "key": "short:soccer1",
+        "sequence": "soccer1",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "78d89478e4a0ad8757fcd18c778bc1b86d1e5dbb64b5893c80d7ca6805ef91f9",
+        "annotation_sha256": "781aa0c36fd87cd609f9e5358e600e9a78bce7444dbdc2d2df6b6a7579bb82ab",
+        "record_count": 392,
+        "visible": 391,
+        "v12": {
+          "box_hits": 115,
+          "records_sha256": "c95d7349e8c129d8a885657b21e28c8d142f6b4694ede640de9cc64d5e6a74f1",
+          "checkpoint_sha256": "add2e0eeadf640118dcaebadb1bf7185ac4b79d42051cbe4acd388c63c8f3029",
+          "polygon_hits": 113,
+          "observed": 368
+        },
+        "v11": {
+          "box_hits": 121,
+          "polygon_hits": 124,
+          "records_sha256": "4356ba7670a03179e32cd6186162e6b7a804e9ff0e78c24e6f6041d688e54aff",
+          "checkpoint_sha256": "7ee180a89b349ca2fcf46a43f2468b429a6165598c857f4f58375730cd8db8d5"
+        },
+        "vittrack": {
+          "box_hits": 42,
+          "polygon_hits": 44
+        },
+        "nanotrack_v3": {
+          "box_hits": 162,
+          "polygon_hits": 163
+        }
+      },
+      {
+        "key": "short:soccer2",
+        "sequence": "soccer2",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "88f854393ad9cd3937d02a2a599d2167b466b45b57f1fa7308dbbb94e15490bc",
+        "annotation_sha256": "b607d1aeb7859af7c1964252806d08b9a62894231c1a8bc408cc954bd8e2a7f9",
+        "record_count": 129,
+        "visible": 128,
+        "v12": {
+          "box_hits": 79,
+          "records_sha256": "dba8b1abb8f02234b16c6f4ea8a624e71e6e08b252097a1935e5a7f125f8b323",
+          "checkpoint_sha256": "c0b94c6c53c6f136a14140d1fe79b6535826993dbca8f932b2e0454b745a12f6",
+          "polygon_hits": 47,
+          "observed": 128
+        },
+        "v11": {
+          "box_hits": 20,
+          "polygon_hits": 21,
+          "records_sha256": "d728c66e70a2c6b3e25782ce0845cc484d3e20c1baf4d2e73274b3b9543bc0c3",
+          "checkpoint_sha256": "7639cc822250ea4cbb7ae75e27dd177d6212800da314fc744eefd47618be89a1"
+        },
+        "vittrack": {
+          "box_hits": 122,
+          "polygon_hits": 115
+        },
+        "nanotrack_v3": {
+          "box_hits": 115,
+          "polygon_hits": 86
+        }
+      },
+      {
+        "key": "short:soldier",
+        "sequence": "soldier",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "980f18b248956cfa70efda94bb34a08b7191b12f67fcd9b1138760efd4fc2fc4",
+        "annotation_sha256": "c9d87644092d0aeb7b89770ddf0f6769bb6b02ee53700c473d69764c7c3b58e1",
+        "record_count": 138,
+        "visible": 137,
+        "v12": {
+          "box_hits": 49,
+          "records_sha256": "60fccebb3ae28c00e2151a3913413fffb06c2c3df80fc966541a7a8162e36757",
+          "checkpoint_sha256": "58dfc9883f0dd4237a3bcdd01a37ebe21a124fc1b628d78ceb6bb05ffcacc788",
+          "polygon_hits": 41,
+          "observed": 137
+        },
+        "v11": {
+          "box_hits": 46,
+          "polygon_hits": 18,
+          "records_sha256": "0a891a81d3580537604eeec73f3ae2e6309782d2107fd6e4a6b6d46fb3750671",
+          "checkpoint_sha256": "95db932b6aac0e8e10afb19415c753bec6a5d69e6f50e46a24a44792ef23ab58"
+        },
+        "vittrack": {
+          "box_hits": 45,
+          "polygon_hits": 3
+        },
+        "nanotrack_v3": {
+          "box_hits": 55,
+          "polygon_hits": 48
+        }
+      },
+      {
+        "key": "short:tiger",
+        "sequence": "tiger",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "7323e8232e140b6bcc71280ecedcee887ee26eefca5bd620a225e2b6c6cab4ae",
+        "annotation_sha256": "9add07421ba87655d0b1ec2f37ab54ee16b0ec8e6b0f068aaac68473a8dab3b4",
+        "record_count": 365,
+        "visible": 364,
+        "v12": {
+          "box_hits": 299,
+          "records_sha256": "fe32602555f0d03c3aadedb29153a3c973f90476a0070d925f2d8393c9fba13b",
+          "checkpoint_sha256": "62faa2d6c035afeeebbb7207057f9eaff019907b9651838e442dfa287fe81f3f",
+          "polygon_hits": 279,
+          "observed": 355
+        },
+        "v11": {
+          "box_hits": 286,
+          "polygon_hits": 284,
+          "records_sha256": "5fad353ec3116257ff2a7044e153b0a02686430098a4d6ca3989f7689d7e2c44",
+          "checkpoint_sha256": "ad6bcead740bf70f2957c46880d94ce06d1e2f891308ae1135e5b011263d4175"
+        },
+        "vittrack": {
+          "box_hits": 303,
+          "polygon_hits": 271
+        },
+        "nanotrack_v3": {
+          "box_hits": 265,
+          "polygon_hits": 251
+        }
+      },
+      {
+        "key": "short:traffic",
+        "sequence": "traffic",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "77ae185764a84edcb0c9dc61142690a46577aa7cbc085dc080fc1e4af3955f09",
+        "annotation_sha256": "9f63831b2c74c68459a5aa79f00b64d1bde80e0faa58912a5331c7363a6c1ae4",
+        "record_count": 191,
+        "visible": 190,
+        "v12": {
+          "box_hits": 114,
+          "records_sha256": "b950d2be0b3132e779788da2174335a556cb68d46fd1ab83772c04f4275f6294",
+          "checkpoint_sha256": "ba90aa06313a333a33a9c78abfa074316267f5eaaf2df4da1ea56ba8dbb809e3",
+          "polygon_hits": 113,
+          "observed": 161
+        },
+        "v11": {
+          "box_hits": 189,
+          "polygon_hits": 185,
+          "records_sha256": "99dd464de7e03aac8cfc7ce54e5c123e6190c6f0f2d10929f3e3616f752b10c8",
+          "checkpoint_sha256": "d19caf220c640d2d39446dcb72dbb782b5cbde3f42e2d2b86bc9b4d1c371a461"
+        },
+        "vittrack": {
+          "box_hits": 186,
+          "polygon_hits": 186
+        },
+        "nanotrack_v3": {
+          "box_hits": 188,
+          "polygon_hits": 185
+        }
+      },
+      {
+        "key": "short:wiper",
+        "sequence": "wiper",
+        "group": "short",
+        "tuning_split": "dev32",
+        "source_sha256": "aa16356554d9d80a6ec30b5861e9e4929eff7d4d5a511da9a72c68f66e6d50e8",
+        "annotation_sha256": "ac8190279ba3c4d158978ad62350579035e7042c448c366c383fa98d79fa52cf",
+        "record_count": 341,
+        "visible": 340,
+        "v12": {
+          "box_hits": 193,
+          "records_sha256": "e4d8b86d3f50946d8b8d8e0360025c83d7f042777b4617a7bff5242a019d514a",
+          "checkpoint_sha256": "747c5269fd3e715f604883f300d1215796d3842d3f760cc3bb128ae687a26f68",
+          "polygon_hits": 178,
+          "observed": 340
+        },
+        "v11": {
+          "box_hits": 244,
+          "polygon_hits": 237,
+          "records_sha256": "63252b3db7b6bc1a6702e27d6e36cb6002aace0a8144510022ab4efd8269d38f",
+          "checkpoint_sha256": "c38cfc43d7990d2d72783305b94862eb53cda7be92a249e9d92b3a143a46cc07"
+        },
+        "vittrack": {
+          "box_hits": 235,
+          "polygon_hits": 228
+        },
+        "nanotrack_v3": {
+          "box_hits": 320,
+          "polygon_hits": 312
+        }
+      },
+      {
+        "key": "short:zebrafish1",
+        "sequence": "zebrafish1",
+        "group": "short",
+        "tuning_split": "non_tuning",
+        "source_sha256": "3816356904f96381983e8bce425a1986da2fcf347a63b6b82858f2fe726cd8e3",
+        "annotation_sha256": "822fd17aaa6f53c7d1dcad60b8a69f995bf8ec802ab9c09a37f70d9b64b377a2",
+        "record_count": 400,
+        "visible": 399,
+        "v12": {
+          "box_hits": 166,
+          "records_sha256": "8dc5b222ada2ffbe74fb13984d0a2ffb25ced4cfed203d5e758e378851508bd1",
+          "checkpoint_sha256": "af4551d48b9f0760c71521f79f869ae51f4233feae5823f52b7cb883969a102b",
+          "polygon_hits": 7,
+          "observed": 399
+        },
+        "v11": {
+          "box_hits": 10,
+          "polygon_hits": 9,
+          "records_sha256": "6935e32749816cf96f3b106bd072e5199a7f289aeff821934eb0a4827e477ea8",
+          "checkpoint_sha256": "0e33b96172766084974a5ffe3f6c0e501fd95163358bdf93412b4ebc0e3df0f1"
+        },
+        "vittrack": {
+          "box_hits": 9,
+          "polygon_hits": 6
+        },
+        "nanotrack_v3": {
+          "box_hits": 209,
+          "polygon_hits": 8
+        }
+      }
+    ],
+    "VOT2019-short-subset": [
+      {
+        "key": "2019:agility",
+        "sequence": "agility",
+        "group": "2019",
+        "tuning_split": "non_tuning",
+        "source_sha256": "10e72ae0da9967ee0e619d3b14e69430541a2dbd9ebb55a6104523a224674ffe",
+        "annotation_sha256": "4e504e18e08dc660359db8bdfbda2a7abae3be6179cc682ff5020a4d5d7ca7df",
+        "record_count": 100,
+        "visible": 99,
+        "v12": {
+          "box_hits": 5,
+          "records_sha256": "f9125f139c5a165902016e496bb2fc9d964eec824882b3ab16c8e508dc5f31ed",
+          "checkpoint_sha256": "d16cfee48710aca61112a3d803fdb37778c284a038f1b8392bc5063c3999eba1",
+          "polygon_hits": 5,
+          "observed": 99
+        },
+        "v11": {
+          "box_hits": 10,
+          "polygon_hits": 10,
+          "records_sha256": "6fe1b1ab1c81888f46900d45751fa2abc2ab270bf5f268e2b25c4f0b6fafb2d1",
+          "checkpoint_sha256": "2293eb36feb4d11eb52e070254f81ae4d91df5bafaf79bb1e6754b84726a6b1f"
+        },
+        "vittrack": {
+          "box_hits": 8,
+          "polygon_hits": 8
+        },
+        "nanotrack_v3": {
+          "box_hits": 11,
+          "polygon_hits": 11
+        }
+      },
+      {
+        "key": "2019:ball3",
+        "sequence": "ball3",
+        "group": "2019",
+        "tuning_split": "non_tuning",
+        "source_sha256": "4cf17982df31bfb948fa34b082ac4c5ec96c735af7e5fe75000899303b7bb4ba",
+        "annotation_sha256": "c2a18cb073be86a81ca545f6b3c9a1a04da3d656618e2c99c87f9089d728a0d8",
+        "record_count": 171,
+        "visible": 170,
+        "v12": {
+          "box_hits": 6,
+          "records_sha256": "47806b9dce580ce8949034ae4bca9ed7015b0dd662c9a2abe0635f903fdec715",
+          "checkpoint_sha256": "5f698c0ab3ef4c2444e147701f64c98a4af46c8e49d4d777c0a8367dfcc2b797",
+          "polygon_hits": 7,
+          "observed": 170
+        },
+        "v11": {
+          "box_hits": 6,
+          "polygon_hits": 7,
+          "records_sha256": "dbb5f0aa88b7c0f31188c7cd7198c80027233a36ba898d4ddd7fdb30e40dbe4f",
+          "checkpoint_sha256": "f69c44d4dc5867352c5460e867e5606d2506d262004641339af399b3029d5a96"
+        },
+        "vittrack": {
+          "box_hits": 116,
+          "polygon_hits": 114
+        },
+        "nanotrack_v3": {
+          "box_hits": 55,
+          "polygon_hits": 50
+        }
+      },
+      {
+        "key": "2019:dribble",
+        "sequence": "dribble",
+        "group": "2019",
+        "tuning_split": "non_tuning",
+        "source_sha256": "2dff9b2fbbca530be826992463a9f95a5e7c92da385989a8b92f84b69240c828",
+        "annotation_sha256": "dbad27b6122909b7bd8885f1edf8b696c1854d39b5504decd5a6e2066e9d2178",
+        "record_count": 111,
+        "visible": 110,
+        "v12": {
+          "box_hits": 8,
+          "records_sha256": "6d4eeb71c858c11dd31ff0e98144c68002793c2204cf5469cd82aafc62a665f4",
+          "checkpoint_sha256": "94d473a8e378df39e621880c04b65d4d3581471878a535b429d4890dd8c2cea5",
+          "polygon_hits": 8,
+          "observed": 87
+        },
+        "v11": {
+          "box_hits": 23,
+          "polygon_hits": 24,
+          "records_sha256": "ce1847eadaacd6e9309ec47effbc238c2600745037be4106541e615ca548ffb2",
+          "checkpoint_sha256": "ef97a672a125e2ed42e6188d39ed7ff6fc51cbc9e0ce82ce86126c5af0a591f0"
+        },
+        "vittrack": {
+          "box_hits": 57,
+          "polygon_hits": 46
+        },
+        "nanotrack_v3": {
+          "box_hits": 27,
+          "polygon_hits": 27
+        }
+      },
+      {
+        "key": "2019:hand2",
+        "sequence": "hand2",
+        "group": "2019",
+        "tuning_split": "non_tuning",
+        "source_sha256": "476720235c5b5999f02dd238cbc352c0b00b6e7616bbbdfa2b532d7cffb13026",
+        "annotation_sha256": "0f8cbe5a2ac2b482aa2f3919999485f339b33afb59d4dbe46c7fdc3376606601",
+        "record_count": 145,
+        "visible": 144,
+        "v12": {
+          "box_hits": 22,
+          "records_sha256": "04fd9137c36691a87ab073c56e86ae0a75a2cba694472a7700031218106d5032",
+          "checkpoint_sha256": "7885825b28fbee22f7ac80f69d280870aacea26ab31f1326b2ad2ca404e49479",
+          "polygon_hits": 14,
+          "observed": 141
+        },
+        "v11": {
+          "box_hits": 23,
+          "polygon_hits": 19,
+          "records_sha256": "141c08b02e38c7f8a38716a09b80f7b93b0cfc48235ba68589c113d9176a6022",
+          "checkpoint_sha256": "0445455a9c9519f1d83d4971e12006406398d30985f1d86ec38b5d399621af96"
+        },
+        "vittrack": {
+          "box_hits": 13,
+          "polygon_hits": 8
+        },
+        "nanotrack_v3": {
+          "box_hits": 23,
+          "polygon_hits": 13
+        }
+      },
+      {
+        "key": "2019:lamb",
+        "sequence": "lamb",
+        "group": "2019",
+        "tuning_split": "non_tuning",
+        "source_sha256": "7b4291ad00570afbc52f7f08e7b5dcfab2705c9edd215afab3a2f50fdb2f5fae",
+        "annotation_sha256": "b7cf6e73dfb80630928ff4bf6268b96db79ce6c07083390b7fb7a52b9944e71e",
+        "record_count": 100,
+        "visible": 99,
+        "v12": {
+          "box_hits": 10,
+          "records_sha256": "567aeb332a86b2e24bdcae23bde0f63ab4b9851f67091643f04c98e45490b627",
+          "checkpoint_sha256": "367f7cd1eb40bdbc307e5ac82852ed8a6f16d4a68c91f5559999835fdf86eb68",
+          "polygon_hits": 3,
+          "observed": 99
+        },
+        "v11": {
+          "box_hits": 63,
+          "polygon_hits": 41,
+          "records_sha256": "143eac468f7f7491fcebee19534ba26fbbe976d54431de32bc77d55a98d9e991",
+          "checkpoint_sha256": "0e2717c093bca37eef73c6d9339c35d8fc6793f0b5753bf6efeb026ea957ac18"
+        },
+        "vittrack": {
+          "box_hits": 60,
+          "polygon_hits": 47
+        },
+        "nanotrack_v3": {
+          "box_hits": 63,
+          "polygon_hits": 54
+        }
+      },
+      {
+        "key": "2019:marathon",
+        "sequence": "marathon",
+        "group": "2019",
+        "tuning_split": "dev32",
+        "source_sha256": "6ac59730e2a1641107c2e7135cd8f722627b98a794dce5ae67467c2da08cc47b",
+        "annotation_sha256": "ec51201a6d05f4faaa6f6d8e62b676025e662c31250c949777b11225d3baf126",
+        "record_count": 101,
+        "visible": 100,
+        "v12": {
+          "box_hits": 8,
+          "records_sha256": "399024c64589cfbcf9a5d2fa1b8d00e971300a59b6a2032f2e0c2bbfb8736a09",
+          "checkpoint_sha256": "70e95138bc880d462190ab91e47af8f2dd37d2318ece04b676e6f2d145a3738e",
+          "polygon_hits": 7,
+          "observed": 98
+        },
+        "v11": {
+          "box_hits": 67,
+          "polygon_hits": 41,
+          "records_sha256": "d4c9f76bff14e96c42589e5c6de692efcb993ba01a5466f6e0f8a54f4a4a73f6",
+          "checkpoint_sha256": "f9d7fcb116576f97ba707bb1a23a8192a8f7e57348f2ea8a8a85a54382b50a2d"
+        },
+        "vittrack": {
+          "box_hits": 10,
+          "polygon_hits": 10
+        },
+        "nanotrack_v3": {
+          "box_hits": 3,
+          "polygon_hits": 3
+        }
+      },
+      {
+        "key": "2019:monkey",
+        "sequence": "monkey",
+        "group": "2019",
+        "tuning_split": "non_tuning",
+        "source_sha256": "006b05566466dc40c84a076798307343a9b80114307182e9f8b20d80565b7d37",
+        "annotation_sha256": "58b919adaae2cf18cecef83843c8247357b85b3c4ab0de1c67ea7bc5e95c7941",
+        "record_count": 101,
+        "visible": 100,
+        "v12": {
+          "box_hits": 31,
+          "records_sha256": "a6b6923454e546bba5871443d253624db7fdea9e845a0117e9c75cc26a9def9b",
+          "checkpoint_sha256": "0f4f01b2cf6e4419b323b874f7818e060c6841e36933923b8b773d975cb211cd",
+          "polygon_hits": 16,
+          "observed": 100
+        },
+        "v11": {
+          "box_hits": 31,
+          "polygon_hits": 23,
+          "records_sha256": "4eb4f1540b5b21519b94c26bfb209e8e295c9f00aeeb56efec1ba872546d4551",
+          "checkpoint_sha256": "22bdd01a540dfbf9cf5db745c891664df9d4854bba1eee60c2063ef0a42d38c0"
+        },
+        "vittrack": {
+          "box_hits": 25,
+          "polygon_hits": 15
+        },
+        "nanotrack_v3": {
+          "box_hits": 88,
+          "polygon_hits": 56
+        }
+      },
+      {
+        "key": "2019:polo",
+        "sequence": "polo",
+        "group": "2019",
+        "tuning_split": "dev32",
+        "source_sha256": "5e5b738773b9ac719d6376f642ae3fe2b6ad872d8289a0af95d23c67de749bc7",
+        "annotation_sha256": "ab647317de2709dba7033ce9fd874c18268ee8e9514ca6be615608e4dc3412d2",
+        "record_count": 111,
+        "visible": 110,
+        "v12": {
+          "box_hits": 83,
+          "records_sha256": "7dd7bffd02b5e63f13cf5003d389a0479c0e7a6173ee75d27aa2e62d3a3d6318",
+          "checkpoint_sha256": "f414eb78bc731e616887fc828c9c0aa51934c401ec315533e59c847a65cb1fe7",
+          "polygon_hits": 104,
+          "observed": 110
+        },
+        "v11": {
+          "box_hits": 60,
+          "polygon_hits": 90,
+          "records_sha256": "1ea8340ea5f39f423eb9cf159b8787cfce49c8143f3c6c863d60847440e9a7c1",
+          "checkpoint_sha256": "15e8f65941be49eeb857a7592431931ab76e090e699b667b49b885631bc60826"
+        },
+        "vittrack": {
+          "box_hits": 105,
+          "polygon_hits": 89
+        },
+        "nanotrack_v3": {
+          "box_hits": 107,
+          "polygon_hits": 100
+        }
+      },
+      {
+        "key": "2019:rabbit2",
+        "sequence": "rabbit2",
+        "group": "2019",
+        "tuning_split": "non_tuning",
+        "source_sha256": "d9c80b72c2238b0e00e010669a1e585b167e11fce7e332f67eea538c5301a008",
+        "annotation_sha256": "c00a133e14bde62985d5579138e50b32df53dbb6ffdbeb80593b081483b8ea69",
+        "record_count": 100,
+        "visible": 99,
+        "v12": {
+          "box_hits": 33,
+          "records_sha256": "00a60f2b8c766d8aba517308e6757fa23e61cabb39371587632f14af05affef5",
+          "checkpoint_sha256": "917a597004fc130ec51760720f68efb2c4b793fcce365d17e5acefc64475a26a",
+          "polygon_hits": 18,
+          "observed": 72
+        },
+        "v11": {
+          "box_hits": 6,
+          "polygon_hits": 3,
+          "records_sha256": "5c7f771ad74efbceae72d83e4d78d6ed8135333cb235501154ed4508ccdc7415",
+          "checkpoint_sha256": "a491b52ca65e41db8f3fec3a233d81d29980dfc4085edd441898d12978968d2b"
+        },
+        "vittrack": {
+          "box_hits": 89,
+          "polygon_hits": 82
+        },
+        "nanotrack_v3": {
+          "box_hits": 83,
+          "polygon_hits": 72
+        }
+      },
+      {
+        "key": "2019:rowing",
+        "sequence": "rowing",
+        "group": "2019",
+        "tuning_split": "non_tuning",
+        "source_sha256": "976277d338259556d24a398b0f382e01d8b2a71955e573597a1d2ede973d5e04",
+        "annotation_sha256": "f5259eda5a27c77a50f4dc87d92d7d7e2e9c5977808db787e58172be07a6694f",
+        "record_count": 101,
+        "visible": 100,
+        "v12": {
+          "box_hits": 53,
+          "records_sha256": "baadbf7fbb5942da074e96e11400ee965e9a959e93b0783a7a39d255222d331e",
+          "checkpoint_sha256": "51082e60fe86c29494351814b67246c6a5a3dd31e4a8b5833d7408fba90fbc99",
+          "polygon_hits": 29,
+          "observed": 100
+        },
+        "v11": {
+          "box_hits": 92,
+          "polygon_hits": 83,
+          "records_sha256": "bddb935bcddf4c8c6bad136ff0989035d79735cdc62acf04465646ffbc6ce84c",
+          "checkpoint_sha256": "f195b21d8e69820686cd25d1f707dea436c69c8e29b843d312fe7f6f321297ea"
+        },
+        "vittrack": {
+          "box_hits": 75,
+          "polygon_hits": 52
+        },
+        "nanotrack_v3": {
+          "box_hits": 96,
+          "polygon_hits": 95
+        }
+      },
+      {
+        "key": "2019:surfing",
+        "sequence": "surfing",
+        "group": "2019",
+        "tuning_split": "non_tuning",
+        "source_sha256": "782aa6e8b2e43d4f654a70a2e6d449dc111a2e9fcf01be9067180d991c1d97af",
+        "annotation_sha256": "12ab72de71a29b98d82b63abb107b9d2a89904c084329324ae930e4a1eef2893",
+        "record_count": 120,
+        "visible": 119,
+        "v12": {
+          "box_hits": 117,
+          "records_sha256": "b56ed278bf2c314a53d4f7f6fbaee20e1f335defe17c506bf732a7a67ec65dca",
+          "checkpoint_sha256": "6dacf6b60b6f2e1465eb845bf4acbccb0b1cce62923e79cb11e603c2cc7078bc",
+          "polygon_hits": 71,
+          "observed": 119
+        },
+        "v11": {
+          "box_hits": 109,
+          "polygon_hits": 51,
+          "records_sha256": "b7c4b5275072c9a20cdf8095e5bc6d69e586305664ec87b4dcda24ce9a0a6b83",
+          "checkpoint_sha256": "2f2b92bffe0cef3e9c057497f710ead45f939bbbb4f958397df968fd719cf590"
+        },
+        "vittrack": {
+          "box_hits": 118,
+          "polygon_hits": 64
+        },
+        "nanotrack_v3": {
+          "box_hits": 118,
+          "polygon_hits": 45
+        }
+      },
+      {
+        "key": "2019:wheel",
+        "sequence": "wheel",
+        "group": "2019",
+        "tuning_split": "non_tuning",
+        "source_sha256": "da1b9e8b8e82d522f3174cd9c405d94ddee781107e5cda2eddc0738b3298ab72",
+        "annotation_sha256": "e599b167cbd97b06f2b7bfcc6d0336cce26af0a79d80ee7da2fc40258a9a29cf",
+        "record_count": 101,
+        "visible": 100,
+        "v12": {
+          "box_hits": 2,
+          "records_sha256": "bbad8009e5b4900e4021313b9d8be6c99509740cb5290203ba22355558eda4b9",
+          "checkpoint_sha256": "cf3f9afe27e4bd4c0c8aadb3fa4db0dbb6c761fd207952fe3143537f600da683",
+          "polygon_hits": 2,
+          "observed": 100
+        },
+        "v11": {
+          "box_hits": 18,
+          "polygon_hits": 28,
+          "records_sha256": "da4b0637931743e72bdeac18dddf4bb2989f9605662dea49828757eae9ca101f",
+          "checkpoint_sha256": "27987d7dfff3f68422d049634f79fdd19ceda5a47ec5d8c710b5da686eb2491a"
+        },
+        "vittrack": {
+          "box_hits": 23,
+          "polygon_hits": 14
+        },
+        "nanotrack_v3": {
+          "box_hits": 64,
+          "polygon_hits": 62
+        }
+      }
+    ],
+    "VOT2021-mask-subset": [
+      {
+        "key": "2021:animal",
+        "sequence": "animal",
+        "group": "2021",
+        "tuning_split": "non_tuning",
+        "source_sha256": "cf25d9fcb5090fa06d21dde486fd03c3a1a88a2ce406cd46fe45c243fe0de48e",
+        "annotation_sha256": "a5ea0e31bc01b6e4b686283f9d4936d66577e2f4285c08e30f5c59aac637a183",
+        "record_count": 100,
+        "visible": 99,
+        "v12": {
+          "box_hits": 72,
+          "records_sha256": "a59a0892491d1b06c7cc4833e79c2fa231ec3c622bf7aead61bffb4b096c1646",
+          "checkpoint_sha256": "8d1af24e15f7e16ba4d30602ad315a460fb981c5b64eb4cee42375f28b33c53e",
+          "mask_hits": 51,
+          "false_positives": 0,
+          "observed": 96
+        },
+        "v11": {
+          "box_hits": 14,
+          "mask_hits": 10,
+          "false_positives": 0,
+          "records_sha256": "88e5d32c4876dc46eeb0a379e8c5f4e5c7712d74a91a8c45b546c4deb867063a",
+          "checkpoint_sha256": "da176306723f8d266be9c053fbab644634175b2451a5159b8de771bd6f5ead2f"
+        },
+        "vittrack": {
+          "box_hits": 9,
+          "mask_hits": 6,
+          "false_positives": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 47,
+          "mask_hits": 28,
+          "false_positives": 0
+        }
+      },
+      {
+        "key": "2021:diver",
+        "sequence": "diver",
+        "group": "2021",
+        "tuning_split": "dev32",
+        "source_sha256": "9d28368f144b103209385b4722ed9c719fcf645590712fabcd4547e510da5552",
+        "annotation_sha256": "d9ad820af1bf03c919427d2dc9149b6d4184eb7dabfc3d0d1f2d24ef48717506",
+        "record_count": 241,
+        "visible": 240,
+        "v12": {
+          "box_hits": 66,
+          "records_sha256": "33f6ed7fa1be7aa9949ab3772bd267d03f27222b14f564bf8259b812c991d0ea",
+          "checkpoint_sha256": "da58cb39c8c5d0b97f96a534e3852a874096070ea00abc787659f0eae7c01074",
+          "mask_hits": 6,
+          "false_positives": 0,
+          "observed": 82
+        },
+        "v11": {
+          "box_hits": 43,
+          "mask_hits": 0,
+          "false_positives": 0,
+          "records_sha256": "7beccbbd3be0b7e0bae550cf6775b1f5d7ed63953a1a5a66a300491e4daccb72",
+          "checkpoint_sha256": "57cfb8ba105fadafb119bbab8964d5df9b4987b45b1763d2595080bb510dc56d"
+        },
+        "vittrack": {
+          "box_hits": 121,
+          "mask_hits": 4,
+          "false_positives": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 125,
+          "mask_hits": 24,
+          "false_positives": 0
+        }
+      },
+      {
+        "key": "2021:kangaroo",
+        "sequence": "kangaroo",
+        "group": "2021",
+        "tuning_split": "non_tuning",
+        "source_sha256": "82bd475f87ac0f7913de47de341a1136456b703c069e33b5443980a44c54b2f6",
+        "annotation_sha256": "bd4ca2fa856845ed0b4d3a466ec944b49ccec4bb3b351bc779b0c948f05f616c",
+        "record_count": 87,
+        "visible": 84,
+        "v12": {
+          "box_hits": 22,
+          "records_sha256": "fd3969e063ba48c32381924e983a2ed6f2ea91e20ce24061d9752d77ede3bf2f",
+          "checkpoint_sha256": "8028261e689480ca0d50e5d8801b8e6b2bc5b68121ecf4d6d538d62991aff09b",
+          "mask_hits": 0,
+          "false_positives": 1,
+          "observed": 29
+        },
+        "absent": 2,
+        "v11": {
+          "box_hits": 14,
+          "mask_hits": 2,
+          "false_positives": 2,
+          "records_sha256": "26662bfff199811942a8b37c35cfc018328f63efc0d649c7b717af3cb024cf5e",
+          "checkpoint_sha256": "3226e14634f8d8d83375cb37d5ba87eeb1f3976ddd908f8a2bc50c9cb4c606ba"
+        },
+        "vittrack": {
+          "box_hits": 21,
+          "mask_hits": 0,
+          "false_positives": 2
+        },
+        "nanotrack_v3": {
+          "box_hits": 21,
+          "mask_hits": 0,
+          "false_positives": 0
+        }
+      },
+      {
+        "key": "2021:snake",
+        "sequence": "snake",
+        "group": "2021",
+        "tuning_split": "non_tuning",
+        "source_sha256": "358bd306f8a810f730bbda688a5f03c8024dc63c20745d30adc438a6335e5e58",
+        "annotation_sha256": "ebf28985a3b2ea14e88a1cc9484ce9da6e8a8096c572bd2a2d1b5a156fed8664",
+        "record_count": 101,
+        "visible": 100,
+        "v12": {
+          "box_hits": 16,
+          "records_sha256": "d8977b588ac24923c937165b20ef137102f7a8f5c0c9688d1cd548f5a5371523",
+          "checkpoint_sha256": "3de48836b1c7984d37725ced7ececec39a0c48d56e39c5e9a84cddd53f3e4c9b",
+          "mask_hits": 0,
+          "false_positives": 0,
+          "observed": 95
+        },
+        "v11": {
+          "box_hits": 7,
+          "mask_hits": 0,
+          "false_positives": 0,
+          "records_sha256": "48621ad189bb20886a510a241b3cff08a390698ea0a2bfce119959fe867625af",
+          "checkpoint_sha256": "56cbb1803b312e849d1d5b2a440a85d08b1303c30954c0fc5f9d4079a92ef12a"
+        },
+        "vittrack": {
+          "box_hits": 21,
+          "mask_hits": 0,
+          "false_positives": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 8,
+          "mask_hits": 0,
+          "false_positives": 0
+        }
+      }
+    ],
+    "DAVIS2017-val-box-iou": [
+      {
+        "key": "davis:bike-packing",
+        "sequence": "bike-packing",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "c9c7d39dca363ff5581385f8c1755f98c558286f8c86675ace11832323d634d8",
+        "annotation_sha256": "82f230e6d1751798c3ac3ca44129ddf2513c332f2e10bc4b23128f8cd66ccbc1",
+        "record_count": 69,
+        "visible": 68,
+        "v12": {
+          "box_hits": 37,
+          "records_sha256": "aaee116bf8760e0c5f1b3933e6237fa07394aa75103b3263f665bb1cd28cfcc2",
+          "checkpoint_sha256": "7b6db5a80e2f9ea695591132e3571f0f72c0f3ad57aab74bbb9034df2874ab1a",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 68,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 62,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "ec031dedabdf96c834857cd542288197da841204187a363d0c8c0b7082ab6d46",
+          "checkpoint_sha256": "a2a2323598745b767e4cf5aa5af6f5584d61f2c6fee4db5f754f7a9d9522115e"
+        },
+        "vittrack": {
+          "box_hits": 57,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 46,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:blackswan",
+        "sequence": "blackswan",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "c4d9cb6aee2085bca61a3b52e0b1c894657776fdb69e4c3ffa1a23a11e0ec1eb",
+        "annotation_sha256": "887854b36c2290cf3a89188a1c0c802f9b74e6b77391de5a7631261aa1f036d2",
+        "record_count": 50,
+        "visible": 49,
+        "v12": {
+          "box_hits": 49,
+          "records_sha256": "7ccacf6afb691ab4347f88de8140d92c1c7bad87300c894558f1135b6b8468e2",
+          "checkpoint_sha256": "658be37608b1ee50c2938597a84ff575ffccdf8bfabe296cffaadae8e573bbb8",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 49,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 49,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "53f5c289e610244135b2661b07065cc58d8df76d607d5a7d7603b1043b25b022",
+          "checkpoint_sha256": "d6b23cbd5b7e2a46907d700adbc661c89b7b017a33b19d2271971d09ff5406de"
+        },
+        "vittrack": {
+          "box_hits": 49,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 49,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:bmx-trees",
+        "sequence": "bmx-trees",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "076cd16d394d6a28fc4e91b8eb8b0846de6bc282b666683dda9b3f4d564b1a6b",
+        "annotation_sha256": "286c98f3e73623dc821c532bab6f9f2594b756b86f106244a9921dffa3795fc5",
+        "record_count": 80,
+        "visible": 79,
+        "v12": {
+          "box_hits": 61,
+          "records_sha256": "c13993c31d520d91ea5586319411dc37dfd79947ea07466b10583d734e6408e1",
+          "checkpoint_sha256": "80b0f7f6efc72b6464bbbf9cfe220d0c7e5208a0196360a10d7bffb9e37df6df",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 79,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 51,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "51418a7f3f607d189d03b988997aa8ae521f3a6c656e74bcd7916ac48afba4b6",
+          "checkpoint_sha256": "da4f903658345fd9c3309d6fc7bcc7f95683fa5a78be7b4c80b2da2ed42cd854"
+        },
+        "vittrack": {
+          "box_hits": 19,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 66,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:breakdance",
+        "sequence": "breakdance",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "54c0bd5ff0f7d996670cbeea2e4d1142e5480d9aa40c28aa2d40ff905de3fd42",
+        "annotation_sha256": "0b3b84b404ec60fc483ecf5db890dfb3c2eceb959e2ea0bb2adf14e4c8f23654",
+        "record_count": 84,
+        "visible": 83,
+        "v12": {
+          "box_hits": 50,
+          "records_sha256": "5d8d8e3fbe8c9302712d1f3d87a576b604fa2d507f89251d7d3e77f920ff2a84",
+          "checkpoint_sha256": "2a8d6d38d892adc7e87266b9a31943064e51cedbf12a6fec356786a265b8fb2f",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 83,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 36,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "818da9a2012928266cca8a51022649125d607e18cd23579db2bfa7498bd04372",
+          "checkpoint_sha256": "76951ac9ebbdc157294200eb5cb42b48a1a6dbe675f4c186cffb42d2d69d909e"
+        },
+        "vittrack": {
+          "box_hits": 71,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 79,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:camel",
+        "sequence": "camel",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "36a7a765d4448cbc04b8eb4cba6d91465329bc89185e1f2bae01cd8839088bdd",
+        "annotation_sha256": "e3ba08efd3ababa268d6cf8ce65983f7c8859e9fc1f1ea2622f790a57c2e158c",
+        "record_count": 90,
+        "visible": 89,
+        "v12": {
+          "box_hits": 80,
+          "records_sha256": "4a21aee7d033c7be00c278b8b5361557dbd736f1d5dfe080562c6ba7818eecf7",
+          "checkpoint_sha256": "1a6233a9818647e91df89ea4426340f14f8f9215a74ac901d274b41911df9b9e",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 89,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 89,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "3fabff92a72ef53c62c75cd425c487c22d85441c12342e069df36dde5788a173",
+          "checkpoint_sha256": "15998cc8c47d46114ed7fcca981338970a834dc814f336771206c3311001399e"
+        },
+        "vittrack": {
+          "box_hits": 74,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 89,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:car-roundabout",
+        "sequence": "car-roundabout",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "19911e673d1ef099e83aa38c66bf5dc587077751f3968c6ab0537e42b82341bf",
+        "annotation_sha256": "539e01aa4f61601d2243bfb2daab7b1a6680c006ac16c257479e72d22e96375f",
+        "record_count": 75,
+        "visible": 74,
+        "v12": {
+          "box_hits": 74,
+          "records_sha256": "1e7fb14d20c888ad5e892e273332398696b33c1131729abafb494464a38fbad9",
+          "checkpoint_sha256": "c797dd74b3dfb69aa873e2aebd47a61bb09db6d06593480ccfed0f69a611563d",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 74,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 74,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "b3bd358f51aa9d356ad52b0045463e5bfc6449754eb5acde97d021bea1ac6d6a",
+          "checkpoint_sha256": "0e49b6ad1d7b36c3dfeb86a93af3a1621ae0114b8932608e68e1fb38a46a7156"
+        },
+        "vittrack": {
+          "box_hits": 74,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 74,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:car-shadow",
+        "sequence": "car-shadow",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "e57cab05adbf1daad9092eb9b235d39a5e2cfb6cdb699f527915307ee0e51f20",
+        "annotation_sha256": "cc02c8d9b6650b68dac37891286bf4f61b57cc7cc7a81ea7f39c67203eb6fd10",
+        "record_count": 40,
+        "visible": 39,
+        "v12": {
+          "box_hits": 32,
+          "records_sha256": "891c24717291ccf8f1dad5c14ae6b2f9ef9b6859f9be767ce32aa60ed4624aeb",
+          "checkpoint_sha256": "828a1e9928b75274df9571ff142af7732c171fa842286bd8b9677d4d816e34d5",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 32,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 39,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "2ac13e5a400bc13c5bea92a56c0ffdf05ca7d45cc0b74a0d2ca7d7a930c7375b",
+          "checkpoint_sha256": "e6ab344125def313746ab2fd74e9062be061356aad146527eef1148cd691eb4e"
+        },
+        "vittrack": {
+          "box_hits": 39,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 39,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:cows",
+        "sequence": "cows",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "f0e753e571f579d8a618d3fd15d3880a6ba64f3e5b8cc4eb9c229fa41effc2fb",
+        "annotation_sha256": "b9589cad564f22457c0c50761eb1bf78c716d89cc036f6a1312fb1274f7a53a7",
+        "record_count": 104,
+        "visible": 103,
+        "v12": {
+          "box_hits": 103,
+          "records_sha256": "f758e5fc424ff858d7ed9e31e6ecd98a4f9bcc0921649f65106a91d89da0e7ba",
+          "checkpoint_sha256": "7c973ebd71786ff3ed49b2b12908926c9eaa3a632a2e09aee2af00545e4b4a37",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 103,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 103,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "ae9f0cff457c7ec1b6838a45e1b08b9450739aa71325092e63db4b58700ed4fa",
+          "checkpoint_sha256": "694864a737a814b5a4ba190d27b3b40416cd977d61cec162ff7d72b74f5b18da"
+        },
+        "vittrack": {
+          "box_hits": 103,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 103,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:dance-twirl",
+        "sequence": "dance-twirl",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "1aab01b1d387a452b1f9fee8f1963474db7d295a992ef004744e65d0d8205146",
+        "annotation_sha256": "4bd1704893acbacd7a48d4f3c542608e3fd85f85cc14103d9fd08a5b465dcf2b",
+        "record_count": 90,
+        "visible": 89,
+        "v12": {
+          "box_hits": 75,
+          "records_sha256": "d2082d1165b1048472f5899e32e06bc7761ec6a6e6752e52f5463c29af4e10b4",
+          "checkpoint_sha256": "f6a89ad9ce307e898fad120fc3aff963c62bc911e3d0469fa9309618bb0dde8e",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 88,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 62,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "a920c288e7eacfdf28d099f27443ecf257d9a0d9111d7c4712efd47c27e7e4b3",
+          "checkpoint_sha256": "7475b75887b52875bb62fda645259e99a457c41a972937044916fc223a638bc0"
+        },
+        "vittrack": {
+          "box_hits": 73,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 78,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:dog",
+        "sequence": "dog",
+        "group": "davis",
+        "tuning_split": "dev32",
+        "source_sha256": "226fffc0ae831e1e6bdceccb7faa47e28d035948c888b32e21ca7b0f17d68a7f",
+        "annotation_sha256": "01a540fed21b0af501589313a9bea9e9d71e61a9d284903ada246bb9899cc675",
+        "record_count": 60,
+        "visible": 59,
+        "v12": {
+          "box_hits": 59,
+          "records_sha256": "4fe66f0d09a05461c52a5ce7112ac204cebfb0cafe074d34ee72dd5bcb2ab9a1",
+          "checkpoint_sha256": "cee113adff935319d8bc9c1c83167dd1b4e81773357d48855ef6a2e62952cf31",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 59,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 27,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "c4753e48b0bd05286256483e3a153e62cbea323ef90d1a3f6a247f7669e8c6b9",
+          "checkpoint_sha256": "95cc7d917588aac0032d92d1182f9c03a9d6e483732d398e2b685e58b4fdc099"
+        },
+        "vittrack": {
+          "box_hits": 58,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 59,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:dogs-jump",
+        "sequence": "dogs-jump",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "33f4d97cfc8308ef8dd5cc8fa8812b0841321d0645f4f75a0abb5662208091b2",
+        "annotation_sha256": "a844d33aef414bb494d92a0e3c025f58532548ed9f7a8e5568e77bdf2c040ce2",
+        "record_count": 66,
+        "visible": 65,
+        "v12": {
+          "box_hits": 17,
+          "records_sha256": "6f9231bf96510d849f7492c698c1f32450f97236a870e716c32c79ad949f3154",
+          "checkpoint_sha256": "435077197fde7fd2926aade4d6276821b0e7be322583238a1f57b3e0353be26c",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 65,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 30,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "d494b31c3307082ab73a60dc83256bdf469234bb89ea8ef7fdfdd49428e95111",
+          "checkpoint_sha256": "05a9b2ca2bc684eff6e6c6623162e0b91d0ed63ba62b9acb531930bc0a412204"
+        },
+        "vittrack": {
+          "box_hits": 52,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 52,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:drift-chicane",
+        "sequence": "drift-chicane",
+        "group": "davis",
+        "tuning_split": "dev32",
+        "source_sha256": "e91ff4de4f93797bed319aec09559a2fe5ea968d16d8d1b99c584096defcaf40",
+        "annotation_sha256": "70e010cca29af510a25695bc20ffb10976f176603c052f29e3695cdb2cbb81ca",
+        "record_count": 52,
+        "visible": 51,
+        "v12": {
+          "box_hits": 42,
+          "records_sha256": "f9c7a6d029bcd7aeea2b054c86c62066e984d7fe158ad8d014984168dec8da10",
+          "checkpoint_sha256": "1c8592583eb6feacd0518454bb908f3f57a3d63d58c14db987b77b58dce542e8",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 51,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 16,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "79251f4ec2e448ce0064947c2b959e29d713b45a7825421e9e9e79fe30b1c943",
+          "checkpoint_sha256": "76a460a99132f00256609b589708ab56fb3b6686655665df9fe562437e2fa282"
+        },
+        "vittrack": {
+          "box_hits": 46,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 16,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:drift-straight",
+        "sequence": "drift-straight",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "99cc47a4f7fee542dd8643448244054c23c7db22a97147ca7fa058f3c4d35fda",
+        "annotation_sha256": "402af3cc1c79b2b52a5895b12c1f711bdf2f12fa157afc0098bf237df0320591",
+        "record_count": 50,
+        "visible": 49,
+        "v12": {
+          "box_hits": 34,
+          "records_sha256": "bdc2281084221f93527743ab865ec75d08a4906ed383e5da6c1718831d8585fd",
+          "checkpoint_sha256": "3831424fad1739e7c9560fef141dd80d9fdbc68fd999a612c76f1cd995786e41",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 48,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 20,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "80cce94d2bffa2cbeb856a5dceb9c9e4459c7fb4d3fac40281e058c09ce202a0",
+          "checkpoint_sha256": "71a52664780e177da924a4bb6686fb862f9406dba2080be98ec2ed94a3492a69"
+        },
+        "vittrack": {
+          "box_hits": 33,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 32,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:goat",
+        "sequence": "goat",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "80979463dc33bc80254335c92709754c8f058916ccc14698f7fa83396425de82",
+        "annotation_sha256": "15e926b525c376494be4f5ed9479cb4c2fc2811b75c88b3fedb506df7f065e4a",
+        "record_count": 90,
+        "visible": 89,
+        "v12": {
+          "box_hits": 89,
+          "records_sha256": "cde00124c1edbfdc4f1f64c11d4940c77befea04e1b2450d05e9b2b39ab8a712",
+          "checkpoint_sha256": "c9fa5bac7d3d0878a78c58e228602cc70aafa967eaf46ef9922aa8ce65f2cbe5",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 89,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 89,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "87f6f1a8ca550f8278c3e50faf675ee0af46b7f9e6d9a123c53dac18b16dc202",
+          "checkpoint_sha256": "af55eb77818617f5b89cb1a779fce5f0ac5df76375c826c3f6c539f891d6818a"
+        },
+        "vittrack": {
+          "box_hits": 89,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 89,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:gold-fish",
+        "sequence": "gold-fish",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "ce386b9f06807e3a3888d105bb75d3af613d6bf70913c5eba2a3d47dbce66d63",
+        "annotation_sha256": "5981c1184e71e77ee3e6444bc7eedb98b77761cadd6d935b444949d3489837ff",
+        "record_count": 78,
+        "visible": 77,
+        "v12": {
+          "box_hits": 40,
+          "records_sha256": "24403f91122886eaff85c94803c6b14f7bdfe513d71c178eb1325430d9c2f02d",
+          "checkpoint_sha256": "27cb4ba17434aefd646f4a4ac01fca8bf444804ddb2ad521c94c8fe31dc764ee",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 77,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 52,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "3b355f163165d47e7c24314a9c2753baadea43d4d26e149af2b54430707c132f",
+          "checkpoint_sha256": "be90a243326ff582ddde2a8f787dd8cd75bb6605e462929f74ba1e038156f203"
+        },
+        "vittrack": {
+          "box_hits": 41,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 41,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:horsejump-high",
+        "sequence": "horsejump-high",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "55484d402e64beb80c7837a7c7c6b2dd1170aae24285b0729b26e76a73319c88",
+        "annotation_sha256": "924597c3612fbb4961672c88826bdf8c34ba7b58595170ce025e9421cd5ee822",
+        "record_count": 50,
+        "visible": 49,
+        "v12": {
+          "box_hits": 22,
+          "records_sha256": "57077d7826163963776feaec62213c9f0aa9fbd9b42fc517cc8e60bffd50dabc",
+          "checkpoint_sha256": "ac39a10732d5b6410e2cb00932b1cdf2d3029489232659aeb152694d8bfa9dd6",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 49,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 46,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "567a85c3352bdf7788288e8d3e91598a14999c7eadfde8681922d3d867396149",
+          "checkpoint_sha256": "ad505232d12d9e83d24c4514879dc1d125b89043fd1cc6e47722d2eaacaea1ef"
+        },
+        "vittrack": {
+          "box_hits": 49,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 49,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:india",
+        "sequence": "india",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "cbff5eebe0417d9896ac72ed87d816401d6a3188b0c7129fd28c622e4af09805",
+        "annotation_sha256": "0f69f12c41f87f732e79a28f6d0b5ca20a5f23b2e44cf8baa7bc37456b97caf5",
+        "record_count": 81,
+        "visible": 61,
+        "v12": {
+          "box_hits": 52,
+          "records_sha256": "f15e1f9d594b71731537e1ef68c8cce905285cd3472c554977d4713cab0839c9",
+          "checkpoint_sha256": "80ddd5c32a1c92ca1c1c1e4f4c5a2fd0a8c8319c2b6c6d4489831a434e5f65da",
+          "false_positives": 17,
+          "recovered": 0,
+          "observed_visible": 61,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "absent": 19,
+        "v11": {
+          "box_hits": 54,
+          "false_positives": 19,
+          "recovered": 0,
+          "records_sha256": "55939e2f1a4d1430d21ba126ee390786df3d4cfcc73d8ee0211f0f93a10165a1",
+          "checkpoint_sha256": "cecd3b4f94498cc02a1f890f78886014301cae3d87e17b14419a66d9bc64c1b2"
+        },
+        "vittrack": {
+          "box_hits": 55,
+          "false_positives": 8,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 54,
+          "false_positives": 19,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:judo",
+        "sequence": "judo",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "9bbd9a53aba905f32cc6ce6ad9260dcc4df685db792e46ed95e5cc2d3af17d3b",
+        "annotation_sha256": "f9d32260b581b924f30e71d41da6264de123252d5f19ecc8ab4b72cbf5ebb786",
+        "record_count": 34,
+        "visible": 33,
+        "v12": {
+          "box_hits": 33,
+          "records_sha256": "accc314f8239483e661c0cd992d51638fa8a1180b1b9e5eee202d49b38205538",
+          "checkpoint_sha256": "0823ee0e06edefba55f3dd05ee3a555453376fb837028a0ac796ba37ae8992bb",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 33,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 33,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "ba1a9dac27232da53e7499ec7a9fbabc8e4fbf05e87e409e3d252ccfd4e13f99",
+          "checkpoint_sha256": "f0ae42c59a5d1b703fc687029166f4887321708d6bfbd66eb2695306165c5860"
+        },
+        "vittrack": {
+          "box_hits": 30,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 29,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:kite-surf",
+        "sequence": "kite-surf",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "446f3daf1404852ba0f178b5f8b03cc33795fe12e3c2791ab96bea0dad75e763",
+        "annotation_sha256": "7acd70e9dc9aff418655fb30e0307ed81d3e9c21ac3f62af0abbf0b669788aef",
+        "record_count": 50,
+        "visible": 49,
+        "v12": {
+          "box_hits": 49,
+          "records_sha256": "8584777b20368676f969715069d53360daa3c10eb2277386cc8d8ffa89bb5774",
+          "checkpoint_sha256": "df1f93e05b5adf34ae844e28f69a073fb4c841acffc087cee8024e7c554e079c",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 49,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 49,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "9be9465af7bf5ca6d450f7c3a54baf6e0eb5335f447d9a58e5db506f6201a099",
+          "checkpoint_sha256": "8050350a9928aec3aee160973d3f63643d4364595288e9da123b82151a66f4d9"
+        },
+        "vittrack": {
+          "box_hits": 49,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 44,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:lab-coat",
+        "sequence": "lab-coat",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "f8a6c550435f61fc2aa3547b0c9b792cffd1f4ea51e8d53ef50f8815d47b1580",
+        "annotation_sha256": "04e68a4086d7f7fd103c7df5a322b013d369e217912ec74fe36a111c7072799f",
+        "record_count": 47,
+        "visible": 46,
+        "v12": {
+          "box_hits": 10,
+          "records_sha256": "c85c34382f0a6c026dc37f617d1c8c8d6595b2a7d96efc017e60d7bdd32b83ab",
+          "checkpoint_sha256": "6a6d1e4b74230acf4a8f296d7651d2c6719e826a06189d939b8ec8c7260f4316",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 46,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "skipped": true,
+          "reason": "8x5 initial box below v11 8x8 minimum"
+        }
+      },
+      {
+        "key": "davis:libby",
+        "sequence": "libby",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "347088db7958ffb25bed7fbfdde3582da63682c3432c0afadae97e97839c5f20",
+        "annotation_sha256": "6f522a7b028ca95a8c80130337ff73cf5b3dd8173e17372fdc1caefefbb3cf44",
+        "record_count": 49,
+        "visible": 48,
+        "v12": {
+          "box_hits": 25,
+          "records_sha256": "e9c4835a0a8e70a6b99e151e5fed009e322958071b0d6cff5dd1d2cbea288c19",
+          "checkpoint_sha256": "cde1da3216603a06fe21ad19b2e58bf5a8d8a6839aab266fd02de9f2bc882060",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 48,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 29,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "164ba71f7b19d08d89fc4424d36dd21ee702132d92f601216e4863ec86f63cf2",
+          "checkpoint_sha256": "dbaf5352d09a9c362dfe0ef6ae93812b4976e3f377e1aa660619fec5490e8945"
+        },
+        "vittrack": {
+          "box_hits": 38,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 43,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:loading",
+        "sequence": "loading",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "46ae19814a435a712e80313796f11030a822cb9d6faa38c4a9c4ebf0c583eb96",
+        "annotation_sha256": "e0769999ca6884ad0aadb43894e4c88ddc987d542c43dcfea13cfc5ab3eaf6f7",
+        "record_count": 50,
+        "visible": 49,
+        "v12": {
+          "box_hits": 49,
+          "records_sha256": "703109961e694a7f0550dde7faccb7f496031813819aa98c5686d190f57bef2d",
+          "checkpoint_sha256": "effdb503caac952a42a411ebaeb5654158c20551221ad3e5f14b4b9586bf9729",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 49,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 49,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "9c0c631afefbbaebcd88b6174b1b495399219d9c05ccb5d269cae4001b001b69",
+          "checkpoint_sha256": "42c1821afb08a81f9bb8665a47f77e9c33ed2a52e788dca859c836c0d325cdb2"
+        },
+        "vittrack": {
+          "box_hits": 49,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 49,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:mbike-trick",
+        "sequence": "mbike-trick",
+        "group": "davis",
+        "tuning_split": "dev32",
+        "source_sha256": "b96f88d36d06bafb6845c10ede79e0f04c457621bc3dc397c6baca3a5d674e66",
+        "annotation_sha256": "671939e544c43c62f5ee21ddadf3370d62f8bbc2d97039783a10bc34ed64baa3",
+        "record_count": 79,
+        "visible": 78,
+        "v12": {
+          "box_hits": 74,
+          "records_sha256": "0997f466a2ab29973f24a0f25b5c606d7036e03a3eb2e9c69c6f7082856ce3b6",
+          "checkpoint_sha256": "87329270c8003743f4da134f1fd72e92156feb18eec4e2b12d54b919bd57cc89",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 78,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 41,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "5dcbeeaf7f9b1ca2eaccee2488d0e33c1fbf32e5e84fdc9e73187fccdb8fbf4f",
+          "checkpoint_sha256": "264fe3fe16f5d75090f560c9294fefc8e0edd358f12fb72f831205d8176ffeee"
+        },
+        "vittrack": {
+          "box_hits": 74,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 64,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:motocross-jump",
+        "sequence": "motocross-jump",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "20e4a09dd265268d9465327d0817ab81ab229a3312ec31e0cb89aef71e7dcbb2",
+        "annotation_sha256": "a49f667835741028d33a8f4e021991286058a66bb51ab6d80a8918bdc9acc0ff",
+        "record_count": 40,
+        "visible": 39,
+        "v12": {
+          "box_hits": 9,
+          "records_sha256": "2311c0a3baf8c05c74fda895eb1abc09ddb3621a31e5ae723e47158349ab8159",
+          "checkpoint_sha256": "3f243c07be735824f7d1fb951413933bcb39605566b49e9251232e6e2b5251df",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 27,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 5,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "c6596e1487309548c94e31bfb775c225d67735d2b638143e270944f3247f6147",
+          "checkpoint_sha256": "ac8451984febfb86dd01fb69af915db652aca3e855201f4564db83b6e4b1d35b"
+        },
+        "vittrack": {
+          "box_hits": 15,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 10,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:paragliding-launch",
+        "sequence": "paragliding-launch",
+        "group": "davis",
+        "tuning_split": "dev32",
+        "source_sha256": "7391ac52f9c5d411a79e96353e94e0faae9723af36b519957f11dd98eab84535",
+        "annotation_sha256": "533b0e96c45d4f8c6db9cc583be151bd6f22a7354fc223daa4cc88b8938c1f04",
+        "record_count": 80,
+        "visible": 79,
+        "v12": {
+          "box_hits": 13,
+          "records_sha256": "a79586c9348987431354c003481c89e08bedd91c7cc2802c60ec701ebc111e05",
+          "checkpoint_sha256": "a6ed56eac0c5d48d12616cc3604b54362f1421c7f41bfc0e6fedf0fd69bae9d8",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 29,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 58,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "dd244d484630ac14ba35c366df622cc28b2c7b5268c7c3464c569369ec954d99",
+          "checkpoint_sha256": "8effaa0dbd00c380f66aa4631f1769de4d5804dacb77350945300bad96797afa"
+        },
+        "vittrack": {
+          "box_hits": 79,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 79,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:parkour",
+        "sequence": "parkour",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "7590417868d343ebbb2e1129699ce7df6ea6320fd1ec93ec8b3f2a84d0f09975",
+        "annotation_sha256": "e8072cf2dc3ae54b96386bf39b025964a55e06ab9d7dfd9c4f621c16b09e2c41",
+        "record_count": 100,
+        "visible": 99,
+        "v12": {
+          "box_hits": 61,
+          "records_sha256": "70eb18e8c12a6731bbd34c35a20e883249c372b4d5963e3b25a2e6ebfdad191c",
+          "checkpoint_sha256": "435d5f8d5c28b2e892dd2d356253226d1c9b5b6bd7c41153d0edb5a9e3cb3124",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 85,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 85,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "d5eef0c62d284a89965b1bad0fcf7851d1d0df0c93edc85be196cdd88372cd64",
+          "checkpoint_sha256": "4068e2713e1db6e62c92f8aa0356cdf29c90c6f8dc1fcd2e15de30ab4174ef88"
+        },
+        "vittrack": {
+          "box_hits": 92,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 81,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:pigs",
+        "sequence": "pigs",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "eceb8c85cff5100e6fbf25a041bd5f614e2ce12ae9c6158613fe9de121b5836f",
+        "annotation_sha256": "c8097108f2024d32374b595230a9cbe1e6c997305faa2edf444e428c9c5e0b81",
+        "record_count": 79,
+        "visible": 78,
+        "v12": {
+          "box_hits": 75,
+          "records_sha256": "f874d40e02570b549e0ba4596199962b27d16bf330bb565129547d609910dc17",
+          "checkpoint_sha256": "4eaf00ba6eed980517875d73bfe74d7595e1230a9859b6af6c4221fff0157a69",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 77,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 54,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "dda294a6f437a7b6a22616b231a09b6958f2d4c6ecc1ac5cbc81a16a313f59b9",
+          "checkpoint_sha256": "4ee7be4ff452d1f3fa79296b8751bd8bbf27a87975a6d1cda14d5e823e974c3e"
+        },
+        "vittrack": {
+          "box_hits": 39,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 78,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:scooter-black",
+        "sequence": "scooter-black",
+        "group": "davis",
+        "tuning_split": "dev32",
+        "source_sha256": "6ee443182411ed8aebb7cd734c862bea243775097f8231fea321068c8ca201c4",
+        "annotation_sha256": "6458f2cfe866a8c71e2478ed258a28c7b38df19f737280b194294e2c9ad3e52d",
+        "record_count": 43,
+        "visible": 42,
+        "v12": {
+          "box_hits": 14,
+          "records_sha256": "65e148d0a91676fabe04c59cce65b8f8854e42d97f1585d563ab1002345098b6",
+          "checkpoint_sha256": "324aaa0f80a149ffe96746d18dd9c939b06a5610b5dfc2c6b0b6bdbcc099c9f9",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 42,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 16,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "5c53e49672f922bfaeffd5f3caab5923609dc63c0ef80818e29332aa543eb137",
+          "checkpoint_sha256": "ee119600342e3de43232bf8a7b01ff659987bb4f9f6dcd835b6505d199b90cdf"
+        },
+        "vittrack": {
+          "box_hits": 38,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 19,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:shooting",
+        "sequence": "shooting",
+        "group": "davis",
+        "tuning_split": "non_tuning",
+        "source_sha256": "13f46890f18a2e7c4eaba481653d61cc46fa86205d11735c44e87fa01cdd862f",
+        "annotation_sha256": "89db86f1dc2dc2e0cf50b0455bfd91aeafe10894a857feea3fad9eeef6a584a4",
+        "record_count": 40,
+        "visible": 39,
+        "v12": {
+          "box_hits": 7,
+          "records_sha256": "c3160452b806b731baee06672dd5afc8a87b04c6cbf79354e64a66637478b511",
+          "checkpoint_sha256": "19c9db493a90377587d0892d73c4e4bed389739625ff8761354ff2837c6f0713",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 39,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 10,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "568011cbaa650807f8095f33f996870df1893ebde01dcca9a724cdc80139fde5",
+          "checkpoint_sha256": "64091934cf492dd719c1d323f97bdecbcfde365cf3ed9d00279e627f94c51767"
+        },
+        "vittrack": {
+          "box_hits": 10,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 12,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "davis:soapbox",
+        "sequence": "soapbox",
+        "group": "davis",
+        "tuning_split": "dev32",
+        "source_sha256": "2171f591049ebdd344059833d7800c08ed31ff0ac3d5ac2db24671a5cd416083",
+        "annotation_sha256": "8b6040c7385c38c842a2eaf9db34d37e8e3649c68324c7c30f5b3123fa0a7dbe",
+        "record_count": 99,
+        "visible": 98,
+        "v12": {
+          "box_hits": 64,
+          "records_sha256": "963ed877e6237f58ecb08015507d91e920045c15eab9838058df3389ab9f136a",
+          "checkpoint_sha256": "d681b596b59e9949d9d04f12bc086302aa4f2ad80ee5da1969d5a435819c66ff",
+          "false_positives": 0,
+          "recovered": 0,
+          "observed_visible": 97,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "v11": {
+          "box_hits": 28,
+          "false_positives": 0,
+          "recovered": 0,
+          "records_sha256": "ba0b1c8288855a56b8ac6ba049dc54104bf9c2dd950ed9d1339fe8a603ce1be3",
+          "checkpoint_sha256": "f85268a827850add949415c79db6f9dd9bb6bf3ad333be71b3fab4bd32ab75b4"
+        },
+        "vittrack": {
+          "box_hits": 98,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 85,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      }
+    ],
+    "VOT2019-LT-v10-holdout-continuous": [
+      {
+        "key": "newlt:deer",
+        "sequence": "deer",
+        "group": "newlt",
+        "tuning_split": "non_tuning",
+        "source_sha256": "7917ab02a6370541b002fb35a82331ff941964b7076f25bc96351e7fc25d4890",
+        "annotation_sha256": "1ddbca86b24d6524849350a02cbe43c37a5665c79182bce372c44c4240f2a946",
+        "record_count": 1500,
+        "visible": 1342,
+        "v12": {
+          "box_hits": 257,
+          "records_sha256": "abca451fa93b45f64b8be2ea3b8a15158b2bfd58e97153960c279702b9769d1c",
+          "checkpoint_sha256": "5c78f53df866a298660d8d1f9a26005e2b7c53b362a4a22cd82dc8805f6c5601",
+          "false_positives": 109,
+          "recovered": 1,
+          "observed_visible": 1268,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "absent": 157,
+        "reappearances": 2,
+        "v11": {
+          "box_hits": 208,
+          "false_positives": 129,
+          "recovered": 0,
+          "records_sha256": "926c8f1a8c3f11ed18b1b749297061328da24822ceb2f943d618886ee20d6b08",
+          "checkpoint_sha256": "1d4b092e576cc06bdccd1bc35c7412cd3e2344395ddf984cc6bd5fbf90b7be8c"
+        },
+        "vittrack": {
+          "box_hits": 279,
+          "false_positives": 152,
+          "recovered": 1
+        },
+        "nanotrack_v3": {
+          "box_hits": 181,
+          "false_positives": 78,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "newlt:liverRun",
+        "sequence": "liverRun",
+        "group": "newlt",
+        "tuning_split": "dev32",
+        "source_sha256": "99f1a3a4dd44cff56f5fbc2674ff38419f23d094a23defab3802145e20548831",
+        "annotation_sha256": "c9a0fd56e57606de541842aa3ca05663686944099ffef740e043a9caf7513040",
+        "record_count": 29700,
+        "visible": 26276,
+        "v12": {
+          "box_hits": 22496,
+          "records_sha256": "27913341b6fa44dbea444e944b556377fa6cd0e473317d27ff7126d8b52b09a1",
+          "checkpoint_sha256": "3b6791fb28e3bfe0a4b7ba34340b5903da8a782f2a5f14c563deb9f3b009290a",
+          "false_positives": 3316,
+          "recovered": 23,
+          "observed_visible": 26242,
+          "hits_on_first_reappearing_frame": 14
+        },
+        "absent": 3423,
+        "reappearances": 27,
+        "v11": {
+          "box_hits": 3123,
+          "false_positives": 1949,
+          "recovered": 5,
+          "records_sha256": "93f6a380271507bc6ea9de10e201855209bc455062d257d13cb96045e88f3650",
+          "checkpoint_sha256": "cd2ce7bdebe5be8831ed5648239e7779712f8e632da9b935d7fd5c59eb0feb0f"
+        },
+        "vittrack": {
+          "box_hits": 19738,
+          "false_positives": 3391,
+          "recovered": 21
+        },
+        "nanotrack_v3": {
+          "box_hits": 23569,
+          "false_positives": 3212,
+          "recovered": 22
+        }
+      },
+      {
+        "key": "newlt:wingsuit",
+        "sequence": "wingsuit",
+        "group": "newlt",
+        "tuning_split": "dev32",
+        "source_sha256": "7b2668278d8485ffe7323f7157e9359fcb5a2cb88e8b5f91fe1d896d4e3037dd",
+        "annotation_sha256": "42b596de556a8caa90569f8fd0edc2db7e54f67408cbb41a52ce40581b3b068e",
+        "record_count": 2508,
+        "visible": 2171,
+        "v12": {
+          "box_hits": 886,
+          "records_sha256": "8c53271af00e59212474fa2b9a66db878be98379d4857ae0641ee4e201be8436",
+          "checkpoint_sha256": "6d79a9b8b2252ae7d7a91dfaae64a5d3946021ef04af94440033260f59d1920d",
+          "false_positives": 57,
+          "recovered": 5,
+          "observed_visible": 1047,
+          "hits_on_first_reappearing_frame": 1
+        },
+        "absent": 336,
+        "reappearances": 6,
+        "v11": {
+          "box_hits": 554,
+          "false_positives": 8,
+          "recovered": 4,
+          "records_sha256": "207efe0c3a3b91929bacedd4b408406a79efb1485dc06799984fc01f730e532d",
+          "checkpoint_sha256": "d5e86e7667240ae93405d36d5d13e0cc81d6cbf04593e7499b59a42c1fa70be3"
+        },
+        "vittrack": {
+          "box_hits": 663,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 1938,
+          "false_positives": 77,
+          "recovered": 4
+        }
+      }
+    ],
+    "VOT2019-LT-v11-holdout-continuous": [
+      {
+        "key": "freshlt:group2",
+        "sequence": "group2",
+        "group": "freshlt",
+        "tuning_split": "non_tuning",
+        "source_sha256": "7424cb5a1426193a9c0a573cad300721497266dd996d81b4c0549627c8275a4b",
+        "annotation_sha256": "054d8a9f10113425f2a3f3f8d1e512fcd269e819d83ad8dceb315c30e82a67b2",
+        "record_count": 2683,
+        "visible": 2474,
+        "v12": {
+          "box_hits": 1812,
+          "records_sha256": "75666867b418437b45159409638fde3289a07945478ec2172923300fc5781460",
+          "checkpoint_sha256": "b0f2fbed7217ae58f88d063773c14e67fc77e838847e6f675a3aad98a0a4e1e8",
+          "false_positives": 94,
+          "recovered": 5,
+          "observed_visible": 2338,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "absent": 208,
+        "reappearances": 5,
+        "v11": {
+          "box_hits": 96,
+          "false_positives": 133,
+          "recovered": 0,
+          "records_sha256": "41c50d9050792e1f2e5ea510f4a4b2ebac3cc0f6f3c6cfbbdf9f0b1dbe379087",
+          "checkpoint_sha256": "9534cb989ec2132c47c88f9ccc5d4f04b71ad3fab87683ff4d916e239f7d9bb4"
+        },
+        "vittrack": {
+          "box_hits": 94,
+          "false_positives": 43,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 94,
+          "false_positives": 168,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "freshlt:person14",
+        "sequence": "person14",
+        "group": "freshlt",
+        "tuning_split": "non_tuning",
+        "source_sha256": "7ed9bb085300a57c69372d4f027f244240bdf8837a5828fac5e209a10c9aeb6c",
+        "annotation_sha256": "0f463351f3b6b2f7b08dd16ca3ebf65a3bb44527a78bfd93ff390ff620e3a189",
+        "record_count": 2923,
+        "visible": 2884,
+        "v12": {
+          "box_hits": 1754,
+          "records_sha256": "b4d77a3a001a2c45a80e758c28ff3a9ee478677cde7f10d3e8b2fbd8b2736d8e",
+          "checkpoint_sha256": "8b8fce2331e3fb4a66bd4e964897a6d1d1404abf149af2403f7bb9b4770851ce",
+          "false_positives": 0,
+          "recovered": 1,
+          "observed_visible": 2841,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "absent": 38,
+        "reappearances": 1,
+        "v11": {
+          "box_hits": 161,
+          "false_positives": 38,
+          "recovered": 1,
+          "records_sha256": "35ddceb91185e7eb6d834100f9fff54c60bf6c42317681339a87c3d9556d1a36",
+          "checkpoint_sha256": "f81edf05213e2ca706ba0bd6809b02ee5ddecf1f490a4c111fdd2d0bbef5ab07"
+        },
+        "vittrack": {
+          "box_hits": 138,
+          "false_positives": 38,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 138,
+          "false_positives": 38,
+          "recovered": 0
+        }
+      }
+    ],
+    "VOT-LT-historical": [
+      {
+        "key": "dev:ballet",
+        "sequence": "ballet",
+        "group": "dev",
+        "tuning_split": "non_tuning",
+        "source_sha256": "ff9e4f0393d207fc2f06d2143b03f2d6ef7bbb972d574232688cb5fe51a278a7",
+        "annotation_sha256": "dbf392d1a686e9f8fcef934536e08bb486f15b4ed5e8fc85bc0bc9492d0df622",
+        "record_count": 1389,
+        "visible": 1126,
+        "v12": {
+          "box_hits": 422,
+          "records_sha256": "e59c7b5c81e7ab2a1f3ab135f42d664336af77b82bded952d7c1be8d62bf0485",
+          "checkpoint_sha256": "bd1467f8cc10b9660c5cc20c6c98f682621716b75bd7b597199aa6489e977383",
+          "false_positives": 201,
+          "recovered": 5,
+          "observed_visible": 1084,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "absent": 262,
+        "reappearances": 9,
+        "v11": {
+          "box_hits": 306,
+          "false_positives": 174,
+          "recovered": 4,
+          "records_sha256": "70fb6de0f5e0d865722545ee1c95d32c565c23ae4457c8d7f7bee92dbf23dfe8",
+          "checkpoint_sha256": "971f2e95abd79889516131e73f25f44edc4597ec0f0ecd72dae8909a7b4580c2"
+        },
+        "vittrack": {
+          "box_hits": 250,
+          "false_positives": 16,
+          "recovered": 3
+        },
+        "nanotrack_v3": {
+          "box_hits": 420,
+          "false_positives": 187,
+          "recovered": 7
+        }
+      },
+      {
+        "key": "fresh:bicycle",
+        "sequence": "bicycle",
+        "group": "fresh",
+        "tuning_split": "non_tuning",
+        "source_sha256": "6fc4f692c0d022466a8286ed67e89fccb9ed517bdc0f83038b7593187d582982",
+        "annotation_sha256": "578146f05ed44de7e35adaea2053162595a9a170bd80940632c93f832703cd92",
+        "record_count": 2842,
+        "visible": 2279,
+        "v12": {
+          "box_hits": 1658,
+          "records_sha256": "9c44c698f08f2dc64c4b2b875342a171c6a028a14698ba3d419804a951ec664d",
+          "checkpoint_sha256": "2b3cff8fecdf94f1b7eec73e233445311f10ca44d54902006d340be28bfcdbf1",
+          "false_positives": 184,
+          "recovered": 18,
+          "observed_visible": 2034,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "absent": 562,
+        "reappearances": 18,
+        "v11": {
+          "box_hits": 869,
+          "false_positives": 248,
+          "recovered": 13,
+          "records_sha256": "4c94d7cdf9e3c833f39679f6f78875131cf1b7075ef6c3ed0b28f183c243d5a2",
+          "checkpoint_sha256": "379c01b810fdb896fb6e0b8d4ca02636281eb80dd22544568c1a7d1888989afd"
+        },
+        "vittrack": {
+          "box_hits": 111,
+          "false_positives": 1,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 1256,
+          "false_positives": 404,
+          "recovered": 14
+        }
+      },
+      {
+        "key": "novel:bird1",
+        "sequence": "bird1",
+        "group": "novel",
+        "tuning_split": "non_tuning",
+        "source_sha256": "efeffe0a615f37d212b74edfe6ebff043fecb35c7ef8bfe71eaa22270ef3b0ea",
+        "annotation_sha256": "b489d232e2ac14faaf7b21ef6aa2f48807101b7ffdf98cec626f37dd39e94c0b",
+        "record_count": 2437,
+        "visible": 1379,
+        "v12": {
+          "box_hits": 3,
+          "records_sha256": "658d038e31d937effb06aa689bcba3c9e0ffb5d3b573f57859a82cd73e88d0c0",
+          "checkpoint_sha256": "eee9115b69d23585e890b4ddf650e70cb1d582e035eae9f3acc5c402abdb5d77",
+          "false_positives": 1057,
+          "recovered": 0,
+          "observed_visible": 1379,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "absent": 1057,
+        "reappearances": 11,
+        "v11": {
+          "box_hits": 65,
+          "false_positives": 128,
+          "recovered": 2,
+          "records_sha256": "1b592f41bfc1236e3237a6e362e2e3ab5a4dca74749966dbae395f8cbb5fed7c",
+          "checkpoint_sha256": "65c0a6602566ba1a481c7cb4f727fff9f78d5b964214a2d23e0782e1c6335c9f"
+        },
+        "vittrack": {
+          "box_hits": 16,
+          "false_positives": 1030,
+          "recovered": 2
+        },
+        "nanotrack_v3": {
+          "box_hits": 32,
+          "false_positives": 698,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "dev:bull",
+        "sequence": "bull",
+        "group": "dev",
+        "tuning_split": "dev32",
+        "source_sha256": "04f3082f342f285f3c78769650214a8232c7027899d0b17fba18bd4e1b6dd7d4",
+        "annotation_sha256": "2cf706079d5e944bda31f35c0b5cf316cc4a0b9d2a1bcd5da06b4696eb8aae7f",
+        "record_count": 1907,
+        "visible": 1855,
+        "v12": {
+          "box_hits": 818,
+          "records_sha256": "c6bde0fa36fc8d3c421952a52d43540e95f807fcc5e24f325d6b69e8f08c10f9",
+          "checkpoint_sha256": "de7cdfc3e31b08cb6c0478b8e0ae7ec7d640327d7a59b7cde4de67a8308ac8c5",
+          "false_positives": 33,
+          "recovered": 4,
+          "observed_visible": 1801,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "absent": 51,
+        "reappearances": 5,
+        "v11": {
+          "box_hits": 601,
+          "false_positives": 30,
+          "recovered": 2,
+          "records_sha256": "6ba379efd7a394cabaebf354041d101cbb6b164524f4faa8eb63271ac216c9bb",
+          "checkpoint_sha256": "4fe3a0fc8e9547793969cd8defa62ae041f79efe0fbe576a15c2b3d986d04916"
+        },
+        "vittrack": {
+          "box_hits": 1004,
+          "false_positives": 46,
+          "recovered": 5
+        },
+        "nanotrack_v3": {
+          "box_hits": 466,
+          "false_positives": 43,
+          "recovered": 3
+        }
+      },
+      {
+        "key": "known:carchase",
+        "sequence": "carchase",
+        "group": "known",
+        "tuning_split": "dev32",
+        "source_sha256": "e36c257f891d2a23b75b98f1bcf13b04b40dc71cd0607f1d86cb8a573b08524b",
+        "annotation_sha256": "851e787a8ffd6b11d118f134b56bb71d52a119504cd2459407a9b9f605c1f97b",
+        "record_count": 9928,
+        "visible": 8659,
+        "v12": {
+          "box_hits": 914,
+          "records_sha256": "f736b7731ed512daa40323d6395c2560fb1ae7e7171ad4c7bae908639ae6d662",
+          "checkpoint_sha256": "79ea7bb8b0767c930bc6acb01623e24641dd7127c55c973626135e065ec7e604",
+          "false_positives": 1145,
+          "recovered": 12,
+          "observed_visible": 8579,
+          "hits_on_first_reappearing_frame": 2
+        },
+        "absent": 1268,
+        "reappearances": 26,
+        "v11": {
+          "box_hits": 3242,
+          "false_positives": 626,
+          "recovered": 17,
+          "records_sha256": "41a9568ec455b1e111fc75a4c969186a6e8ed2c210132e7c19e01979f501d1f4",
+          "checkpoint_sha256": "73c9885f9110c2ada78f22cea207f3ded366b6cec976da4c223836eccf89994d"
+        },
+        "vittrack": {
+          "box_hits": 2383,
+          "false_positives": 1094,
+          "recovered": 18
+        },
+        "nanotrack_v3": {
+          "box_hits": 2122,
+          "false_positives": 1115,
+          "recovered": 14
+        }
+      },
+      {
+        "key": "held8:cat1",
+        "sequence": "cat1",
+        "group": "held8",
+        "tuning_split": "dev32",
+        "source_sha256": "ef8816869bcb4665fa9f55cddb6361b05ce76a471eb00e947a25241883dc8e92",
+        "annotation_sha256": "1d7cb4a0b86651bd0413f3e2b105ec22912fc67926201536e2520f6e38dc7289",
+        "record_count": 1664,
+        "visible": 1099,
+        "v12": {
+          "box_hits": 966,
+          "records_sha256": "2b43e4b065a00d1a1e0b39f88542303d55240909b43b950c81a247eb163ef35a",
+          "checkpoint_sha256": "d7ba75b895897524e26bd5aff6c057831e5720c7f293e3d0c309a27c20715613",
+          "false_positives": 343,
+          "recovered": 4,
+          "observed_visible": 1096,
+          "hits_on_first_reappearing_frame": 2
+        },
+        "absent": 564,
+        "reappearances": 4,
+        "v11": {
+          "box_hits": 1060,
+          "false_positives": 232,
+          "recovered": 3,
+          "records_sha256": "fad758be42ad423c61d7e03bbea2f392655fb646d7049adc8d024d66bf3b6963",
+          "checkpoint_sha256": "9719729634a18785d2443e93bbf4c0bbc63e3071f3b6ae74e4a9712e74fb14b4"
+        },
+        "vittrack": {
+          "box_hits": 914,
+          "false_positives": 380,
+          "recovered": 3
+        },
+        "nanotrack_v3": {
+          "box_hits": 595,
+          "false_positives": 139,
+          "recovered": 1
+        }
+      },
+      {
+        "key": "novel:cat2",
+        "sequence": "cat2",
+        "group": "novel",
+        "tuning_split": "dev32",
+        "source_sha256": "cde2470436de8cd0807f20c34e8e85c0cd5a3b6c122f4a791f672059d248935d",
+        "annotation_sha256": "89dbdb1b83521739554797fd3138d27cdbe190f9fe8c9916138bfc282677ecc8",
+        "record_count": 2756,
+        "visible": 2575,
+        "v12": {
+          "box_hits": 380,
+          "records_sha256": "0f9056f6194a127910df14c43301c575f151ce5b4ce621e7dc3d095e577ee06c",
+          "checkpoint_sha256": "2535534996226e565b90af3aa95b9dc3293f1b8c5612885114660bd72104e437",
+          "false_positives": 149,
+          "recovered": 3,
+          "observed_visible": 2470,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "absent": 180,
+        "reappearances": 13,
+        "v11": {
+          "box_hits": 1629,
+          "false_positives": 173,
+          "recovered": 10,
+          "records_sha256": "7c574a2f2aa03af3b98717ac3680934edbbd533250141b9c702821949efb9d28",
+          "checkpoint_sha256": "1f9f58bdafe03d591e6833101e880a0c4f22cf81a57b2508f87dbfc3d1e02b1f"
+        },
+        "vittrack": {
+          "box_hits": 879,
+          "false_positives": 166,
+          "recovered": 8
+        },
+        "nanotrack_v3": {
+          "box_hits": 699,
+          "false_positives": 169,
+          "recovered": 7
+        }
+      },
+      {
+        "key": "known:dog",
+        "sequence": "dog",
+        "group": "known",
+        "tuning_split": "non_tuning",
+        "source_sha256": "e71622406cf88a5ab3032da51b106608c70cdeed9ea4fb371df68e3726ae6b1d",
+        "annotation_sha256": "96faf202ca589dbfd8cc6cb1f51937f79800593f0ea624349867ce288f045cbf",
+        "record_count": 1829,
+        "visible": 1677,
+        "v12": {
+          "box_hits": 279,
+          "records_sha256": "08b7920e4c9335ee2a784e08760d7dc0548791c3ce3f0a4576c0dba27486a25f",
+          "checkpoint_sha256": "47c035ed0573440b3b20bd477cb0b9f1076c8d2c5e53f34500a192ee97902cf6",
+          "false_positives": 83,
+          "recovered": 9,
+          "observed_visible": 1075,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "absent": 151,
+        "reappearances": 18,
+        "v11": {
+          "box_hits": 83,
+          "false_positives": 47,
+          "recovered": 1,
+          "records_sha256": "f49b4423a6df2f16816be0fbc35748aa4d41d4b52fd2d09735b3536cba6c9deb",
+          "checkpoint_sha256": "713c9b63e390526fefaa0f12408c10b9e0580ccc7f6dc1187d5bf97dd8a2dbeb"
+        },
+        "vittrack": {
+          "box_hits": 191,
+          "false_positives": 56,
+          "recovered": 2
+        },
+        "nanotrack_v3": {
+          "box_hits": 910,
+          "false_positives": 137,
+          "recovered": 13
+        }
+      },
+      {
+        "key": "unseen:freestyle",
+        "sequence": "freestyle",
+        "group": "unseen",
+        "tuning_split": "dev32",
+        "source_sha256": "95b53a6c28c3981bfde124da52c96ebd8dbfee87a8713e5cb7bc2d6a1470f84b",
+        "annotation_sha256": "219c9f8ca607fe2b8722b422288fb8fb6d2501cd236cb202e5d3aed171ae9f97",
+        "record_count": 2256,
+        "visible": 1665,
+        "v12": {
+          "box_hits": 1085,
+          "records_sha256": "3c1173c775d0b79a14e356a31121a33e403090619b60eb49079e7736841b1fdb",
+          "checkpoint_sha256": "b07e0a0a0d909cc1c552b536bef7438fbb739a0f7230dd155db49b1b18595fed",
+          "false_positives": 300,
+          "recovered": 24,
+          "observed_visible": 1499,
+          "hits_on_first_reappearing_frame": 1
+        },
+        "absent": 590,
+        "reappearances": 27,
+        "v11": {
+          "box_hits": 730,
+          "false_positives": 331,
+          "recovered": 19,
+          "records_sha256": "416cc2a4f27362372b5f8465bd739c51297e74ac385bbddffe273f5d47e6fce6",
+          "checkpoint_sha256": "4793bf594706cdffb337a2ebea8866dd31e978eb26e718b3e56c7a8236e38e0e"
+        },
+        "vittrack": {
+          "box_hits": 762,
+          "false_positives": 307,
+          "recovered": 18
+        },
+        "nanotrack_v3": {
+          "box_hits": 1041,
+          "false_positives": 514,
+          "recovered": 22
+        }
+      },
+      {
+        "key": "new:nissan",
+        "sequence": "nissan",
+        "group": "new",
+        "tuning_split": "dev32",
+        "source_sha256": "e2e912fcd7f5e36c5725e099525bb6d0fc88d784ee3a128636aaab3ef6a795b3",
+        "annotation_sha256": "e7bfb9860a011a1f791b375e6c99348155949566a4a438f17dce453f56231752",
+        "record_count": 3800,
+        "visible": 3633,
+        "v12": {
+          "box_hits": 2615,
+          "records_sha256": "8ceda6a63cb6aa5c83bec51834500c52afa07c68f7c7be5d506cc1ffeaeb127d",
+          "checkpoint_sha256": "97abef6a27a422f0315448f7e8f91514d9e24a9447e0ee807c196014d2ca51b0",
+          "false_positives": 166,
+          "recovered": 1,
+          "observed_visible": 3621,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "absent": 166,
+        "reappearances": 1,
+        "v11": {
+          "box_hits": 948,
+          "false_positives": 113,
+          "recovered": 1,
+          "records_sha256": "3fed53fbc5e618358c1950a82adace3a5f03674cb18a3bcbb127f164cb466591",
+          "checkpoint_sha256": "77821179df3f7d308c42120d3e77b2e45a3b907865e0d9947a30828baa464edb"
+        },
+        "vittrack": {
+          "box_hits": 2385,
+          "false_positives": 155,
+          "recovered": 1
+        },
+        "nanotrack_v3": {
+          "box_hits": 3551,
+          "false_positives": 67,
+          "recovered": 1
+        }
+      },
+      {
+        "key": "novel:person7",
+        "sequence": "person7",
+        "group": "novel",
+        "tuning_split": "non_tuning",
+        "source_sha256": "06f039e1b2b1da5b9d0af1f5d90350268d15185fac8b9cf625cdd5668e58da8a",
+        "annotation_sha256": "4301be29c7e72306eceace6eb18440c0ddaf7c0d83daf30198f6a1abc9a0c7a3",
+        "record_count": 2065,
+        "visible": 1994,
+        "v12": {
+          "box_hits": 1620,
+          "records_sha256": "744e07e7997f65d38a116d88cdd13125855afbe60f89e3f6747662a42c4f71da",
+          "checkpoint_sha256": "4f2348d62ae1e1ca109892eecd7dba8cb30593d45bbd6b242364452b1baf3449",
+          "false_positives": 0,
+          "recovered": 2,
+          "observed_visible": 1677,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "absent": 70,
+        "reappearances": 2,
+        "v11": {
+          "box_hits": 1736,
+          "false_positives": 1,
+          "recovered": 2,
+          "records_sha256": "0f1942aee992191fe99815a33e838eef8775374f2d70c94b151d1a9709c14113",
+          "checkpoint_sha256": "6b21bc15f08ce259d90c5d601c32438d7b851d75224f8f977291fc45b986b80d"
+        },
+        "vittrack": {
+          "box_hits": 929,
+          "false_positives": 0,
+          "recovered": 2
+        },
+        "nanotrack_v3": {
+          "box_hits": 683,
+          "false_positives": 70,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "unseen:rollerman",
+        "sequence": "rollerman",
+        "group": "unseen",
+        "tuning_split": "non_tuning",
+        "source_sha256": "8c6de7ee9a9cea0dd13a560c67fd05f59aa9a62c6a96c7bb0cb2db5439e2870a",
+        "annotation_sha256": "7455f5cd8c0a5eaac1003b690a156602aead75ffd416c348343373fb948884d1",
+        "record_count": 1712,
+        "visible": 1220,
+        "v12": {
+          "box_hits": 1127,
+          "records_sha256": "f3bff9e34ee8c33f838fc20d594b1206c6051ab393e9e8d564d5cdad3d62a7c9",
+          "checkpoint_sha256": "2947e3c4a39be20405c83ec955997a83df7ac96d92e96279862ee3e0f8e5889b",
+          "false_positives": 391,
+          "recovered": 1,
+          "observed_visible": 1212,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "absent": 491,
+        "reappearances": 1,
+        "v11": {
+          "box_hits": 1112,
+          "false_positives": 373,
+          "recovered": 1,
+          "records_sha256": "9a7b9b25f798132f80343775e9a1edae7d478c2aa2d6dbad89c8cf4ef0c9b4f4",
+          "checkpoint_sha256": "9f973c9a1ca23d1af5ccf5b8dafbd60cf82badba4d20512510e217a92e1ad7d9"
+        },
+        "vittrack": {
+          "box_hits": 336,
+          "false_positives": 0,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 1177,
+          "false_positives": 468,
+          "recovered": 1
+        }
+      },
+      {
+        "key": "dev:sitcom",
+        "sequence": "sitcom",
+        "group": "dev",
+        "tuning_split": "dev32",
+        "source_sha256": "411db73f29a4af9f0b6215c42425685127400f130a8c0a34a5e88881f6c29da5",
+        "annotation_sha256": "dfe3ee1e126870ed4d42d80fbafac01b8810f6e326b3be795af12258fbd00280",
+        "record_count": 3898,
+        "visible": 3118,
+        "v12": {
+          "box_hits": 2201,
+          "records_sha256": "0b152238354195a828ac5898367216389b6f73021ffae2233ef8f099f11cd288",
+          "checkpoint_sha256": "9b517739dd9a3ee5e09076490b624673e1441dc7d351320e255173ce11cb4f9f",
+          "false_positives": 492,
+          "recovered": 8,
+          "observed_visible": 2719,
+          "hits_on_first_reappearing_frame": 7
+        },
+        "absent": 779,
+        "reappearances": 8,
+        "v11": {
+          "box_hits": 1860,
+          "false_positives": 382,
+          "recovered": 7,
+          "records_sha256": "bee9e79927f5bb372ac1266ca99b45f672b58c8ffb738c12f05b7492ea409b60",
+          "checkpoint_sha256": "ccf0e8ac0f0de639292b3fb146ed92f90f84e5351b25b0e2e3332187af67886a"
+        },
+        "vittrack": {
+          "box_hits": 2164,
+          "false_positives": 740,
+          "recovered": 5
+        },
+        "nanotrack_v3": {
+          "box_hits": 2523,
+          "false_positives": 722,
+          "recovered": 7
+        }
+      },
+      {
+        "key": "unseen:skiing",
+        "sequence": "skiing",
+        "group": "unseen",
+        "tuning_split": "dev32",
+        "source_sha256": "fd2f71c3842fc8e9da0c9ac6aa0ad91f61960d1b6c7b5e5f717855b309ccd6cd",
+        "annotation_sha256": "6bb2a41b9c25609a5e9a122cecc5a2b1fa8e51aa1754e4ceb6d26f8f91b319df",
+        "record_count": 2654,
+        "visible": 2171,
+        "v12": {
+          "box_hits": 1615,
+          "records_sha256": "1eeecc6d0e7874c36219e4b462bdcb2fc5967395f4f225929557fac219b13e1f",
+          "checkpoint_sha256": "2a25873a0287165fb15f932e9cd99184556e3341b3c0d7614c27a13a6f974bc9",
+          "false_positives": 265,
+          "recovered": 10,
+          "observed_visible": 2116,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "absent": 482,
+        "reappearances": 11,
+        "v11": {
+          "box_hits": 1169,
+          "false_positives": 201,
+          "recovered": 11,
+          "records_sha256": "be20608c7d3295b92a7c47f77dcfa823307a71982410239b652273936cabaf88",
+          "checkpoint_sha256": "f43d24e624ad8e85d1257f5d2de65e650e71794578a4142caaca902c7261ef68"
+        },
+        "vittrack": {
+          "box_hits": 131,
+          "false_positives": 23,
+          "recovered": 1
+        },
+        "nanotrack_v3": {
+          "box_hits": 1609,
+          "false_positives": 213,
+          "recovered": 10
+        }
+      },
+      {
+        "key": "held8:tightrope",
+        "sequence": "tightrope",
+        "group": "held8",
+        "tuning_split": "non_tuning",
+        "source_sha256": "f14f14dff55d1f6eabaaa262cb391e3d918ca1d98b38dc72f8db3849ad822ff5",
+        "annotation_sha256": "bc4a34d176aefb18a34e4703d8b3be80cf085965e963f4bf7d84baf2014874ea",
+        "record_count": 2291,
+        "visible": 1888,
+        "v12": {
+          "box_hits": 1348,
+          "records_sha256": "c196bc81031af21ca46c253790f7803424b380ca8bbe5fa8a427e360f919e090",
+          "checkpoint_sha256": "962084d0f4e0e8156c4c23f070f1ebc15341111d1b67cd0068b6dcd7e5900ce6",
+          "false_positives": 128,
+          "recovered": 16,
+          "observed_visible": 1684,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "absent": 402,
+        "reappearances": 16,
+        "v11": {
+          "box_hits": 322,
+          "false_positives": 18,
+          "recovered": 8,
+          "records_sha256": "13e441de9e2af238c257067df3073d492a68b0d5671804109634a312d820eefd",
+          "checkpoint_sha256": "0b8911f7bda7781e79ae110dfdecf74c08798439c4a4bba67174d2568267989d"
+        },
+        "vittrack": {
+          "box_hits": 904,
+          "false_positives": 253,
+          "recovered": 14
+        },
+        "nanotrack_v3": {
+          "box_hits": 743,
+          "false_positives": 231,
+          "recovered": 9
+        }
+      },
+      {
+        "key": "held8:uav1",
+        "sequence": "uav1",
+        "group": "held8",
+        "tuning_split": "non_tuning",
+        "source_sha256": "d55269d8bca52a30ce10e933a326376c44b11bc6aa6704b8e6efcc5a83b8ee08",
+        "annotation_sha256": "2f42e6be4e6c1635a6c3cf9650f8a0fb508b88bf5a11a5047d5b125bfade3679",
+        "record_count": 3469,
+        "visible": 3251,
+        "v12": {
+          "box_hits": 1769,
+          "records_sha256": "3a467a089483ee0abe80d1cb379f9f698be2df302c8466711a2f94c6e86ff5cf",
+          "checkpoint_sha256": "919b0529746965229b5823d25eaf18a748c2cb9339320ee34a7517fec16c0cdd",
+          "false_positives": 73,
+          "recovered": 3,
+          "observed_visible": 2595,
+          "hits_on_first_reappearing_frame": 0
+        },
+        "absent": 217,
+        "reappearances": 5,
+        "v11": {
+          "box_hits": 738,
+          "false_positives": 147,
+          "recovered": 0,
+          "records_sha256": "cf703f91ed437cc9c9a9e3e4c0a54aac09c0d180ffc636da60e7d59cd40b1da9",
+          "checkpoint_sha256": "9f448dc8f62c36ba8156adca2b7666470c7152bcbc327b077e0a9c4605c3ecab"
+        },
+        "vittrack": {
+          "box_hits": 964,
+          "false_positives": 213,
+          "recovered": 0
+        },
+        "nanotrack_v3": {
+          "box_hits": 918,
+          "false_positives": 0,
+          "recovered": 0
+        }
+      },
+      {
+        "key": "new:volkswagen",
+        "sequence": "volkswagen",
+        "group": "new",
+        "tuning_split": "non_tuning",
+        "source_sha256": "92050c9e10d15ac70a1603c76c1a404afb0300a80fa1c5e5f5befe136ce84e20",
+        "annotation_sha256": "4d30a683aef5e8dedc8cd0fc2df61a2912d2eeb59b0e6b516b627fada7b4f20d",
+        "record_count": 8576,
+        "visible": 5140,
+        "v12": {
+          "box_hits": 4593,
+          "records_sha256": "6d602883542c86dda2624e61111c6b6d7de9292ed2ecc155ce631235e94642a0",
+          "checkpoint_sha256": "556aef4526a9af64968c1970c94eedbc446293914a460b28aec80d7e485557a4",
+          "false_positives": 3278,
+          "recovered": 9,
+          "observed_visible": 5140,
+          "hits_on_first_reappearing_frame": 5
+        },
+        "absent": 3435,
+        "reappearances": 9,
+        "v11": {
+          "box_hits": 934,
+          "false_positives": 1395,
+          "recovered": 6,
+          "records_sha256": "f767d70a94a8fe4fcce565e79f8f0f1be300ec749cdecc38a8e83189f56af4c2",
+          "checkpoint_sha256": "e775d8bf5aa91b77ba054a4ab637655e218a6487f28a3155e46461517c40c05d"
+        },
+        "vittrack": {
+          "box_hits": 2010,
+          "false_positives": 2074,
+          "recovered": 9
+        },
+        "nanotrack_v3": {
+          "box_hits": 3582,
+          "false_positives": 800,
+          "recovered": 6
+        }
+      },
+      {
+        "key": "fresh:yamaha",
+        "sequence": "yamaha",
+        "group": "fresh",
+        "tuning_split": "dev32",
+        "source_sha256": "156029d91d4b8d4333b7b99615801647c1548327ee789f8bcbfa4de2c7d66a8e",
+        "annotation_sha256": "6f48811637db10379cfdfdb7539a6f656535eb4f9409f277b5eabeed60497290",
+        "record_count": 3143,
+        "visible": 2303,
+        "v12": {
+          "box_hits": 1604,
+          "records_sha256": "b99d8e2063bbfc17587fda52ced9254daf1418962f8391925e8793e21dcc94e1",
+          "checkpoint_sha256": "8497afebc1886a007a1b01110f130eff6661135598f69d29a07e6cf17d85e3f0",
+          "false_positives": 309,
+          "recovered": 35,
+          "observed_visible": 2062,
+          "hits_on_first_reappearing_frame": 16
+        },
+        "absent": 839,
+        "reappearances": 42,
+        "v11": {
+          "box_hits": 1151,
+          "false_positives": 378,
+          "recovered": 24,
+          "records_sha256": "99b09fee83b2fe15c1a710e290761109cd87fbdb4eddc1f1f7bc8c2a4f5726e1",
+          "checkpoint_sha256": "d92cf46c9a53c749ae3e11b70ccf89e9e981254944fe87789ad7a602f93414a2"
+        },
+        "vittrack": {
+          "box_hits": 570,
+          "false_positives": 78,
+          "recovered": 8
+        },
+        "nanotrack_v3": {
+          "box_hits": 1740,
+          "false_positives": 638,
+          "recovered": 37
+        }
+      }
+    ]
+  },
+  "resumes": [
+    {
+      "clip": "short:shaking",
+      "version": "v12",
+      "model": "hex-region-12-e1ab8dcf-ae736e44",
+      "frames": 120,
+      "split": 47,
+      "records_sha256": "2fd4b97a3bd40dd94ad841b791b1fc88b35c8b613f924f31994225c396cde0d6",
+      "checkpoint_sha256": "aaf5006c80c4e3624697217fed5243fd7c6d19ff5fc0ecd01c372d9f91808b3d",
+      "exact": true
+    },
+    {
+      "clip": "davis:lab-coat",
+      "version": "v12",
+      "model": "hex-region-12-e1ab8dcf-ae736e44",
+      "frames": 47,
+      "split": 19,
+      "records_sha256": "c85c34382f0a6c026dc37f617d1c8c8d6595b2a7d96efc017e60d7bdd32b83ab",
+      "checkpoint_sha256": "6a6d1e4b74230acf4a8f296d7651d2c6719e826a06189d939b8ec8c7260f4316",
+      "exact": true
+    },
+    {
+      "clip": "dev:sitcom",
+      "version": "v12",
+      "model": "hex-region-12-e1ab8dcf-ae736e44",
+      "frames": 160,
+      "split": 73,
+      "records_sha256": "091082ebb84af27f9ee5bfdabac36a8ac058e0bfc326d3947a4bf148a184f4ea",
+      "checkpoint_sha256": "bdc9ebff58ec6a74892e5b2807f3c94aceb5aabc42a78ef4110671888f504c6b",
+      "exact": true
+    },
+    {
+      "clip": "unseen:freestyle",
+      "version": "v12",
+      "model": "hex-region-12-e1ab8dcf-ae736e44",
+      "frames": 180,
+      "split": 95,
+      "records_sha256": "b972c54cbef6ee593deb50ec22a949ef847f243ef861d5c338f05e3c111f9298",
+      "checkpoint_sha256": "5a3636b47562b0dd63cd11f4956214246bb14aa3f1306bd23b9efab53b9d0878",
+      "exact": true
+    },
+    {
+      "clip": "known:carchase",
+      "version": "v12",
+      "model": "hex-region-12-e1ab8dcf-ae736e44",
+      "frames": 460,
+      "split": 415,
+      "records_sha256": "a95500721955c265272e47864d5386c4ff329c2a0157e55230783a7f06fa1a1b",
+      "checkpoint_sha256": "00a527f026d090b421afd8e8d92f382d670eb1ad4d444186b78a6c10f3f2e2bb",
+      "exact": true
+    },
+    {
+      "clip": "newlt:wingsuit",
+      "version": "v11",
+      "model": "hex-region-11-c17d0d94-e4d15ad1-0ce9486e",
+      "frames": 120,
+      "split": 55,
+      "exact": true
+    },
+    {
+      "clip": "newlt:wingsuit",
+      "version": "v10",
+      "model": "hex-region-10-c17d0d94-e4d15ad1-0ce9486e",
+      "frames": 120,
+      "split": 55,
+      "exact": true
+    }
+  ],
+  "cpu_timing": {
+    "alternating_809f_v11_vs_v12": {
+      "sequences": [
+        "bag",
+        "frisbee",
+        "shaking"
+      ],
+      "frames_including_initialization": 809,
+      "rounds": [
+        {
+          "round": 1,
+          "version": "v11",
+          "warmup": true,
+          "decode_seconds": 3.631551299997227,
+          "analyze_seconds": 15.511239799998293,
+          "cpu_seconds": 33.875,
+          "per_seq": {
+            "bag": {
+              "frames": 196,
+              "wall_s": 2.7688252000007196,
+              "cpu_s": 5.375,
+              "records_sha256": "27709d2f7cef72ec68eb30229a501d2c3db97527a3b39471eceae2cc94c74fe8",
+              "model": "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
+            },
+            "frisbee": {
+              "frames": 248,
+              "wall_s": 7.030670999996801,
+              "cpu_s": 15.46875,
+              "records_sha256": "6ba50f447429f0892766e3f0dec6562f84565475e816b8dc470fef998b4a3b88",
+              "model": "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
+            },
+            "shaking": {
+              "frames": 365,
+              "wall_s": 5.685939299997699,
+              "cpu_s": 13.0,
+              "records_sha256": "d0afc3ad09d9512a7957912cb629c3ab064977163a7ea8fa118e4973aaa956ea",
+              "model": "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
+            }
+          }
+        },
+        {
+          "round": 1,
+          "version": "v12",
+          "warmup": true,
+          "decode_seconds": 3.631551299997227,
+          "analyze_seconds": 14.778255900000659,
+          "cpu_seconds": 19.8125,
+          "per_seq": {
+            "bag": {
+              "frames": 196,
+              "wall_s": 2.3819752000017616,
+              "cpu_s": 2.8125,
+              "records_sha256": "25f57c144910ee92506b92842fab7c9568f1595599d4bb65096190e569753f6f",
+              "model": "hex-region-12-e1ab8dcf-ae736e44"
+            },
+            "frisbee": {
+              "frames": 248,
+              "wall_s": 7.494926600000326,
+              "cpu_s": 11.328125,
+              "records_sha256": "1cd337f6d81b3a61a5b0b90b5b16a903d7c90043910d7253319147e22a6deea7",
+              "model": "hex-region-12-e1ab8dcf-ae736e44"
+            },
+            "shaking": {
+              "frames": 365,
+              "wall_s": 4.885348200001317,
+              "cpu_s": 5.65625,
+              "records_sha256": "d1f23229811755ffa7c5b8d2e0329a5108b6abcc6619c68bd332ac734c2d1d8e",
+              "model": "hex-region-12-e1ab8dcf-ae736e44"
+            }
+          }
+        },
+        {
+          "round": 2,
+          "version": "v11",
+          "warmup": false,
+          "decode_seconds": 3.63954780000131,
+          "analyze_seconds": 15.377093899998727,
+          "cpu_seconds": 33.96875,
+          "per_seq": {
+            "bag": {
+              "frames": 196,
+              "wall_s": 2.66986960000213,
+              "cpu_s": 5.3125,
+              "records_sha256": "27709d2f7cef72ec68eb30229a501d2c3db97527a3b39471eceae2cc94c74fe8",
+              "model": "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
+            },
+            "frisbee": {
+              "frames": 248,
+              "wall_s": 6.977380500000436,
+              "cpu_s": 15.078125,
+              "records_sha256": "6ba50f447429f0892766e3f0dec6562f84565475e816b8dc470fef998b4a3b88",
+              "model": "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
+            },
+            "shaking": {
+              "frames": 365,
+              "wall_s": 5.708685400000832,
+              "cpu_s": 13.5625,
+              "records_sha256": "d0afc3ad09d9512a7957912cb629c3ab064977163a7ea8fa118e4973aaa956ea",
+              "model": "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
+            }
+          }
+        },
+        {
+          "round": 2,
+          "version": "v12",
+          "warmup": false,
+          "decode_seconds": 3.63954780000131,
+          "analyze_seconds": 15.119621100002405,
+          "cpu_seconds": 19.734375,
+          "per_seq": {
+            "bag": {
+              "frames": 196,
+              "wall_s": 2.4166683000003104,
+              "cpu_s": 2.640625,
+              "records_sha256": "25f57c144910ee92506b92842fab7c9568f1595599d4bb65096190e569753f6f",
+              "model": "hex-region-12-e1ab8dcf-ae736e44"
+            },
+            "frisbee": {
+              "frames": 248,
+              "wall_s": 7.720124500003294,
+              "cpu_s": 11.234375,
+              "records_sha256": "1cd337f6d81b3a61a5b0b90b5b16a903d7c90043910d7253319147e22a6deea7",
+              "model": "hex-region-12-e1ab8dcf-ae736e44"
+            },
+            "shaking": {
+              "frames": 365,
+              "wall_s": 4.9658535000016855,
+              "cpu_s": 5.84375,
+              "records_sha256": "d1f23229811755ffa7c5b8d2e0329a5108b6abcc6619c68bd332ac734c2d1d8e",
+              "model": "hex-region-12-e1ab8dcf-ae736e44"
+            }
+          }
+        },
+        {
+          "round": 3,
+          "version": "v12",
+          "warmup": false,
+          "decode_seconds": 3.710732299998199,
+          "analyze_seconds": 15.177689399999508,
+          "cpu_seconds": 20.34375,
+          "per_seq": {
+            "bag": {
+              "frames": 196,
+              "wall_s": 2.4208687000027567,
+              "cpu_s": 2.84375,
+              "records_sha256": "25f57c144910ee92506b92842fab7c9568f1595599d4bb65096190e569753f6f",
+              "model": "hex-region-12-e1ab8dcf-ae736e44"
+            },
+            "frisbee": {
+              "frames": 248,
+              "wall_s": 7.700921499999822,
+              "cpu_s": 11.296875,
+              "records_sha256": "1cd337f6d81b3a61a5b0b90b5b16a903d7c90043910d7253319147e22a6deea7",
+              "model": "hex-region-12-e1ab8dcf-ae736e44"
+            },
+            "shaking": {
+              "frames": 365,
+              "wall_s": 5.03873079999903,
+              "cpu_s": 6.171875,
+              "records_sha256": "d1f23229811755ffa7c5b8d2e0329a5108b6abcc6619c68bd332ac734c2d1d8e",
+              "model": "hex-region-12-e1ab8dcf-ae736e44"
+            }
+          }
+        },
+        {
+          "round": 3,
+          "version": "v11",
+          "warmup": false,
+          "decode_seconds": 3.710732299998199,
+          "analyze_seconds": 15.647859199998493,
+          "cpu_seconds": 33.703125,
+          "per_seq": {
+            "bag": {
+              "frames": 196,
+              "wall_s": 2.788091800000984,
+              "cpu_s": 5.71875,
+              "records_sha256": "27709d2f7cef72ec68eb30229a501d2c3db97527a3b39471eceae2cc94c74fe8",
+              "model": "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
+            },
+            "frisbee": {
+              "frames": 248,
+              "wall_s": 7.009086900001421,
+              "cpu_s": 15.25,
+              "records_sha256": "6ba50f447429f0892766e3f0dec6562f84565475e816b8dc470fef998b4a3b88",
+              "model": "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
+            },
+            "shaking": {
+              "frames": 365,
+              "wall_s": 5.827060300001904,
+              "cpu_s": 12.734375,
+              "records_sha256": "d0afc3ad09d9512a7957912cb629c3ab064977163a7ea8fa118e4973aaa956ea",
+              "model": "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
+            }
+          }
+        },
+        {
+          "round": 4,
+          "version": "v11",
+          "warmup": false,
+          "decode_seconds": 3.7789354999986244,
+          "analyze_seconds": 15.860196199999336,
+          "cpu_seconds": 33.90625,
+          "per_seq": {
+            "bag": {
+              "frames": 196,
+              "wall_s": 2.845093799998722,
+              "cpu_s": 5.796875,
+              "records_sha256": "27709d2f7cef72ec68eb30229a501d2c3db97527a3b39471eceae2cc94c74fe8",
+              "model": "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
+            },
+            "frisbee": {
+              "frames": 248,
+              "wall_s": 7.016199699999561,
+              "cpu_s": 14.765625,
+              "records_sha256": "6ba50f447429f0892766e3f0dec6562f84565475e816b8dc470fef998b4a3b88",
+              "model": "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
+            },
+            "shaking": {
+              "frames": 365,
+              "wall_s": 5.975633599999128,
+              "cpu_s": 13.3125,
+              "records_sha256": "d0afc3ad09d9512a7957912cb629c3ab064977163a7ea8fa118e4973aaa956ea",
+              "model": "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
+            }
+          }
+        },
+        {
+          "round": 4,
+          "version": "v12",
+          "warmup": false,
+          "decode_seconds": 3.7789354999986244,
+          "analyze_seconds": 15.2890625,
+          "cpu_seconds": 19.671875,
+          "per_seq": {
+            "bag": {
+              "frames": 196,
+              "wall_s": 2.4264239000003727,
+              "cpu_s": 2.734375,
+              "records_sha256": "25f57c144910ee92506b92842fab7c9568f1595599d4bb65096190e569753f6f",
+              "model": "hex-region-12-e1ab8dcf-ae736e44"
+            },
+            "frisbee": {
+              "frames": 248,
+              "wall_s": 7.667316299997765,
+              "cpu_s": 11.109375,
+              "records_sha256": "1cd337f6d81b3a61a5b0b90b5b16a903d7c90043910d7253319147e22a6deea7",
+              "model": "hex-region-12-e1ab8dcf-ae736e44"
+            },
+            "shaking": {
+              "frames": 365,
+              "wall_s": 5.1789444999994885,
+              "cpu_s": 5.8125,
+              "records_sha256": "d1f23229811755ffa7c5b8d2e0329a5108b6abcc6619c68bd332ac734c2d1d8e",
+              "model": "hex-region-12-e1ab8dcf-ae736e44"
+            }
+          }
+        },
+        {
+          "round": 5,
+          "version": "v12",
+          "warmup": false,
+          "decode_seconds": 3.7136520000021846,
+          "analyze_seconds": 14.808745599999384,
+          "cpu_seconds": 19.859375,
+          "per_seq": {
+            "bag": {
+              "frames": 196,
+              "wall_s": 2.3999895000015385,
+              "cpu_s": 2.78125,
+              "records_sha256": "25f57c144910ee92506b92842fab7c9568f1595599d4bb65096190e569753f6f",
+              "model": "hex-region-12-e1ab8dcf-ae736e44"
+            },
+            "frisbee": {
+              "frames": 248,
+              "wall_s": 7.535398399999394,
+              "cpu_s": 11.5,
+              "records_sha256": "1cd337f6d81b3a61a5b0b90b5b16a903d7c90043910d7253319147e22a6deea7",
+              "model": "hex-region-12-e1ab8dcf-ae736e44"
+            },
+            "shaking": {
+              "frames": 365,
+              "wall_s": 4.855660900000657,
+              "cpu_s": 5.5625,
+              "records_sha256": "d1f23229811755ffa7c5b8d2e0329a5108b6abcc6619c68bd332ac734c2d1d8e",
+              "model": "hex-region-12-e1ab8dcf-ae736e44"
+            }
+          }
+        },
+        {
+          "round": 5,
+          "version": "v11",
+          "warmup": false,
+          "decode_seconds": 3.7136520000021846,
+          "analyze_seconds": 15.312262600000395,
+          "cpu_seconds": 32.625,
+          "per_seq": {
+            "bag": {
+              "frames": 196,
+              "wall_s": 2.6650139999983367,
+              "cpu_s": 5.53125,
+              "records_sha256": "27709d2f7cef72ec68eb30229a501d2c3db97527a3b39471eceae2cc94c74fe8",
+              "model": "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
+            },
+            "frisbee": {
+              "frames": 248,
+              "wall_s": 6.9369017999997595,
+              "cpu_s": 14.515625,
+              "records_sha256": "6ba50f447429f0892766e3f0dec6562f84565475e816b8dc470fef998b4a3b88",
+              "model": "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
+            },
+            "shaking": {
+              "frames": 365,
+              "wall_s": 5.685203900000488,
+              "cpu_s": 12.546875,
+              "records_sha256": "d0afc3ad09d9512a7957912cb629c3ab064977163a7ea8fa118e4973aaa956ea",
+              "model": "hex-region-11-c17d0d94-e4d15ad1-0ce9486e"
+            }
+          }
+        }
+      ],
+      "medians_seconds": {
+        "v11": {
+          "decode_seconds": 3.7121921500001918,
+          "analyze_seconds": 15.51247654999861,
+          "cpu_seconds": 33.8046875,
+          "per_seq_wall_median": {
+            "bag": 2.728980700001557,
+            "frisbee": 6.993233700000928,
+            "shaking": 5.767872850001368
+          },
+          "per_seq_cpu_median": {
+            "bag": 5.625,
+            "frisbee": 14.921875,
+            "shaking": 13.0234375
+          }
+        },
+        "v12": {
+          "decode_seconds": 3.7121921500001918,
+          "analyze_seconds": 15.148655250000957,
+          "cpu_seconds": 19.796875,
+          "per_seq_wall_median": {
+            "bag": 2.4187685000015335,
+            "frisbee": 7.6841188999987935,
+            "shaking": 5.002292150000358
+          },
+          "per_seq_cpu_median": {
+            "bag": 2.7578125,
+            "frisbee": 11.265625,
+            "shaking": 5.828125
+          }
+        }
+      },
+      "fingerprints": {
+        "v11": {
+          "bag": "27709d2f7cef72ec68eb30229a501d2c3db97527a3b39471eceae2cc94c74fe8",
+          "frisbee": "6ba50f447429f0892766e3f0dec6562f84565475e816b8dc470fef998b4a3b88",
+          "shaking": "d0afc3ad09d9512a7957912cb629c3ab064977163a7ea8fa118e4973aaa956ea"
+        },
+        "v12": {
+          "bag": "25f57c144910ee92506b92842fab7c9568f1595599d4bb65096190e569753f6f",
+          "frisbee": "1cd337f6d81b3a61a5b0b90b5b16a903d7c90043910d7253319147e22a6deea7",
+          "shaking": "d1f23229811755ffa7c5b8d2e0329a5108b6abcc6619c68bd332ac734c2d1d8e"
+        }
+      }
+    },
+    "uncontended_8core_sitcom_3898f_v12": {
+      "wall_s": 64.835,
+      "cpu_s": 71.875,
+      "clips": {
+        "dev:sitcom": {
+          "wall_s": 64.835,
+          "cpu_s": 71.875
+        }
+      }
+    }
+  }
+}

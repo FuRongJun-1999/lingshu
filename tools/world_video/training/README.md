@@ -26,3 +26,33 @@ python train_trajectories.py youtube shape --initial shape/step-3200.pth --offse
 ```
 
 宽高比观察器的第二阶段从第 3,200 步的有效检查点重建优化器。第一阶段训练使用 cuDNN 自动选核，不同 GPU 或库版本的再次训练可产生不同权重。`static`、`motion`、`shape` 的模板和搜索图分别对应随包的 `native-*`、`native-motion-*`、`native-shape-*`。发布实验所用检查点的 SHA-256 为 `c17d0d946b233ae436dd59aa9c57b914001ce2c9ce5099a2f2779c4d46d18ef2`（图像）、`e4d15ad13542a0146906207733782cab70dab4b5fdb9d99143c2b484dfcf6f40`（时序）、`0ce9486e3a03d3fecf6f01284f49ef43b0bd6db25560cc132b2f389a6de4e8a5`（宽高比）。
+
+## v12 `HexTrackV2`（`--mode native-verified`）
+
+`--mode native-verified` 在启用 ONNX Runtime CPU 时使用单一自研骨干与双模板注意力头 `HexTrackV2`（模型版本 `hex-region-12-e1ab8dcf-ae736e44`，`0.63M` 参数，拆分 ONNX 共 `2.63 MB`：`native-v2-backbone.onnx` + `native-v2-head.onnx`）。骨干沿用灵枢七邻域错行六边形卷积 `DWHexConv`（导出折叠核）与多尺度倒残差结构，头部结合首帧锚点与动态近帧双模板交叉注意力、空间降采样自注意力、前景/背景余弦对比通道及无锚框 `(l, t, r, b)` + 在场判别 + 掩码分支；未安装 `onnxruntime` 时自动回退至 `v11` OpenCV 三分支路径，且 `v1..v11` 历史检查点保持逐位兼容。
+
+### v12 零泄漏训练数据（共 244,079 张 `224×224` 各向同性 RGBA 裁剪）
+
+所有视频语料均按全部 129 段评测视频（VOT2018 60、VOT2019 12、VOT2021 4、DAVIS-val 30、VOT-LT2019 23，共 9,436 条画面缩略图签名及其水平镜像）执行严格近重复与序列名筛查，评测视频和标注不进入梯度更新：
+
+- **YouTube-VOS 2018 完整训练集**：筛查全部 3,471 段，排除 386 段，保留 **3,085 段**，提取 **102,086** 张掩码裁剪（5,368 条训练轨迹 / 298 条内部验证轨迹）。
+- **DAVIS 2017 官方训练集**：筛查全部 60 段，排除 13 段，保留 **47 段**，提取 **7,214** 张掩码裁剪（105 条训练轨迹 / 4 条内部验证轨迹）。
+- **COCO 2017 `val2017` + `train2017`**：保留多边形实例掩码与类别 ID（用于 55% 同类难负样本干扰物合成），分别提取 **14,779** 张与 **120,000** 张裁剪。
+
+### v12 复现与权重摘要
+
+训练在 RTX 4060 Laptop GPU（PyTorch 2.11.0+cu128，ONNX 1.23.2 opset 17）上从随机初始化共训练 45,000 步（`batch=32`、余弦学习率 `1.2e-3`、前段 BF16 / 后段 FP32+TF32、EMA 权重），最后对 `ckpt-35000 / 40000 / 45000` 按 `0.25 / 0.35 / 0.40` 做 SWA Model Soup 权重平均并刷新 BatchNorm 统计量后导出随包 ONNX：
+
+```sh
+python prepare_hexv2_corpora.py eval-index --out eval_all129.npz <eval_video_dirs...>
+python prepare_hexv2_corpora.py davis --archive DAVIS-2017-trainval-480p.zip --eval-index eval_all129.npz --out corpora/data_davis_224
+python prepare_hexv2_corpora.py youtube --archive Youtube_vos_train.zip --eval-index eval_all129.npz --out corpora/data_ytvos_full_224
+python prepare_hexv2_corpora.py coco --split val2017 --images-zip val2017.zip --annotations-zip annotations_trainval2017.zip --out corpora/data_coco_val_224 --max-per-image 4
+python prepare_hexv2_corpora.py coco --split train2017 --images-zip train2017.zip --annotations-zip annotations_trainval2017.zip --out corpora/data_coco_train_224 --max-per-image 3 --max-total 120000
+python train_hexv2.py --corpora corpora --out run_v2 --steps 45000 --batch 32 --lr 1.2e-3 --video-ratio 0.50 --save-every 5000
+python train_hexv2.py --corpora corpora --out onnx_soup --soup run_v2/ckpt-35000.pth run_v2/ckpt-40000.pth run_v2/ckpt-45000.pth --soup-weights 0.25 0.35 0.40
+```
+
+随包权重 SHA-256：
+- `lingshu/world_video/assets/native-v2-backbone.onnx`（`1,353,203` 字节）：`e1ab8dcf5a21aa1f8732217199ca3574424e70ade35cee0785e87c8613787be0`
+- `lingshu/world_video/assets/native-v2-head.onnx`（`1,276,385` 字节）：`ae736e4495a32c3850f0504a45da9e99fb1a456bd07f156733d2b25dd8c3c305`

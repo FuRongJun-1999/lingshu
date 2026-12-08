@@ -13,12 +13,22 @@ from pathlib import Path
 
 from lingshu.world.forecast_evaluation import ForecastComparison
 from .engine import VideoWorld
-from .geometry import center
+from .geometry import MIN_TARGET_SIDE, MIN_VERIFIED_TARGET_SIDE, center
 
 SCHEMA = 1
 NATIVE_MODES = ("native", "native-longterm", "native-verified")
 REGION_MODES = ("target", *NATIVE_MODES)
 MIN_INDEXED_RESUME = 96
+
+
+def minimum_roi_side(mode):
+    """新会话的框选下限与实际跟踪后端一致。"""
+    if mode == "native-verified":
+        from .native_tracker import verified_v12_available
+
+        if verified_v12_available():
+            return MIN_VERIFIED_TARGET_SIDE
+    return MIN_TARGET_SIDE
 
 
 def __getattr__(name):
@@ -691,7 +701,7 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
             else:
                 target = RegionTracker(roi_boxes[0], data.get("region"))
         if native:
-            from .native_tracker import NativeTracker, scene_features
+            from .native_tracker import NativeTracker, scene_features, scene_features_fast
 
             if is_multi:
                 saved_regions = data.get("regions")
@@ -716,9 +726,22 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
                     verify_identity=mode == "native-verified",
                 )
 
+            # 同类跟踪器共享一份帧特征；历史检查点可能混用后端。
+            tracker_group = targets if targets is not None else [target]
+            needs_fast = any(tracker._v2 is not None for tracker in tracker_group)
+            needs_legacy = any(tracker._v2 is None for tracker in tracker_group)
+
+            def extract_native_features(frame):
+                features = {}
+                if needs_fast:
+                    features[True] = scene_features_fast(frame)
+                if needs_legacy:
+                    features[False] = scene_features(frame)
+                return features
+
             def read_native():
                 ok, frame = cap.read()
-                return ok, frame, scene_features(frame) if ok else None
+                return ok, frame, extract_native_features(frame) if ok else None
 
         detector = ObjectDetector() if mode == "objects" else None
         if last >= 0:
@@ -799,14 +822,15 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
                 upcoming = decoder.submit(read_native)
             if native:
                 if targets is not None:
-                    shared_features = features if features is not None else scene_features(frame)
+                    shared_features = features if features is not None else extract_native_features(frame)
                     readings = []
                     for idx, tracker in enumerate(targets):
                         tid = f"T{idx + 1:05d}"
-                        for item in tracker.observe(frame, features=shared_features):
+                        for item in tracker.observe(frame, features=shared_features[tracker._v2 is not None]):
                             readings.append(dict(item, template_id=tid))
                 else:
-                    readings = target.observe(frame, features=features)
+                    target_features = None if features is None else features[target._v2 is not None]
+                    readings = target.observe(frame, features=target_features)
             elif targets is not None:
                 readings = []
                 for idx, tracker in enumerate(targets):

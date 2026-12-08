@@ -240,7 +240,7 @@ def test_native_recovers_relocated_target_after_an_empty_shot(video_backend):
 def test_native_edge_search_confirms_after_resume(video_backend):
     import cv2
     from lingshu.world_video.geometry import iou
-    from lingshu.world_video.native_tracker import NativeTracker, V7_MODEL_VERSION
+    from lingshu.world_video.native_tracker import NativeTracker, V11_MODEL_VERSION, V7_MODEL_VERSION
 
     rng = np.random.default_rng(4821)
     texture = cv2.resize(rng.integers(20, 255, (8, 6, 3), dtype=np.uint8),
@@ -249,7 +249,7 @@ def test_native_edge_search_confirms_after_resume(video_backend):
     first, returned = empty.copy(), empty.copy()
     first[22:54, :24] = returned[85:117, 142:166] = texture
     roi = [0, 22, 24, 32]
-    tracker = NativeTracker(roi, verify_identity=True)
+    tracker = NativeTracker(roi, model=V11_MODEL_VERSION)
     assert tracker.observe(first)
     assert tracker.observe(empty) == []
     assert tracker.observe(empty) == []
@@ -282,7 +282,7 @@ def test_native_edge_search_confirms_after_resume(video_backend):
 def test_foreground_reentry_waits_for_local_loss_and_survives_resume(video_backend, monkeypatch):
     import cv2
     from lingshu.world_video.geometry import iou
-    from lingshu.world_video.native_tracker import NativeTracker, V8_MODEL_VERSION
+    from lingshu.world_video.native_tracker import NativeTracker, V11_MODEL_VERSION, V8_MODEL_VERSION
 
     roi = [16, 18, 28, 32]
     target_box = [111, 78, 28, 32]
@@ -292,7 +292,7 @@ def test_foreground_reentry_waits_for_local_loss_and_survives_resume(video_backe
     empty = np.full((144, 192, 3), 110, dtype=np.uint8)
     first, returned = empty.copy(), empty.copy()
     first[18:50, 16:44] = returned[78:110, 111:139] = texture
-    tracker = NativeTracker(roi, verify_identity=True)
+    tracker = NativeTracker(roi, model=V11_MODEL_VERSION)
     tracker.observe(first)
     # Exercise the fallback independently of the original template search.
     monkeypatch.setattr(NativeTracker, "_find_after_cut", lambda *args, **kwargs: None)
@@ -312,10 +312,10 @@ def test_foreground_reentry_waits_for_local_loss_and_survives_resume(video_backe
     assert resumed.state() == tracker.state() and "edge_search" not in tracker.state()
 
 
-@pytest.mark.parametrize("historical", [False, True], ids=["current", "v10"])
+@pytest.mark.parametrize("historical", [False, True], ids=["v11", "v10"])
 def test_small_target_recheck_confirms_stationary_candidates_across_resume(video_backend, monkeypatch, historical):
     import cv2
-    from lingshu.world_video.native_tracker import NativeTracker, V10_MODEL_VERSION
+    from lingshu.world_video.native_tracker import NativeTracker, V10_MODEL_VERSION, V11_MODEL_VERSION
 
     roi = [24, 24, 24, 24]
     background = np.full((144, 192, 3), 100, dtype=np.uint8)
@@ -325,7 +325,7 @@ def test_small_target_recheck_confirms_stationary_candidates_across_resume(video
     )
     first = background.copy()
     first[24:48, 24:48] = target
-    tracker = NativeTracker(roi, verify_identity=True)
+    tracker = NativeTracker(roi, model=V11_MODEL_VERSION)
     assert tracker.observe(first)
     if historical:
         tracker = NativeTracker(roi, dict(tracker.state(), model=V10_MODEL_VERSION))
@@ -392,7 +392,7 @@ def test_small_target_recheck_confirms_stationary_candidates_across_resume(video
 
 def test_longterm_color_evidence_hides_background_and_refines_a_visible_box(video_backend):
     from lingshu.world_video.geometry import center, iou
-    from lingshu.world_video.native_tracker import CONTEXT, LONGTERM_MODEL_VERSION, NativeTracker, _appearance, _crop
+    from lingshu.world_video.native_tracker import CONTEXT, LONGTERM_MODEL_VERSION, NativeTracker, V11_MODEL_VERSION, _appearance, _crop
 
     rng = np.random.default_rng(71)
     background = rng.integers(20, 70, (96, 128, 3), dtype=np.uint8)
@@ -400,7 +400,7 @@ def test_longterm_color_evidence_hides_background_and_refines_a_visible_box(vide
     roi = [36, 30, 32, 30]
     first = background.copy()
     first[30:60, 36:68] = target
-    tracker = NativeTracker(roi, verify_identity=True)
+    tracker = NativeTracker(roi, model=V11_MODEL_VERSION)
     assert tracker.observe(first)[0]["box"] == roi
     saved = tracker.state()
     resumed = NativeTracker(roi, json.loads(json.dumps(saved)))
@@ -423,11 +423,11 @@ def test_longterm_color_evidence_hides_background_and_refines_a_visible_box(vide
 
 
 def test_appearance_memory_is_bounded_and_restores_recent_samples(video_backend):
-    from lingshu.world_video.native_tracker import NativeTracker, V5_MODEL_VERSION
+    from lingshu.world_video.native_tracker import NativeTracker, V11_MODEL_VERSION, V5_MODEL_VERSION
 
     roi = [20, 16, 32, 28]
     image = np.random.default_rng(43).integers(0, 255, (64, 80, 3), dtype=np.uint8)
-    tracker = NativeTracker(roi, verify_identity=True)
+    tracker = NativeTracker(roi, model=V11_MODEL_VERSION)
     for _ in range(29):
         assert tracker.observe(image)
     saved = tracker.state()
@@ -1170,3 +1170,116 @@ def test_desktop_opens_demo_and_shows_analysis_panels(video_backend):
         assert studio.panel is None and studio.review_id is None
     finally:
         root.destroy()
+
+
+@pytest.mark.parametrize("has_ort,side,accepted", [(False, 5, False), (False, 8, True), (True, 5, True), (True, 4, False)])
+def test_desktop_verified_roi_matches_effective_backend(monkeypatch, video_backend, has_ort, side, accepted):
+    from lingshu.world_video import gui, native_tracker
+
+    monkeypatch.setattr(native_tracker, "find_spec", lambda _: object() if has_ort else None)
+    calls = []
+    studio = SimpleNamespace(
+        anchor=(10, 10), mapping=(0, 0, 1), frame=SimpleNamespace(shape=(80, 80, 3)),
+        mode=SimpleNamespace(get=lambda: "遮挡核验"), roi=None, db="previous",
+        complete=True, close_panel=lambda: calls.append("close"),
+        reset_controls=lambda: calls.append("reset"), paint=lambda: calls.append("paint"),
+        status=SimpleNamespace(set=lambda _: None),
+    )
+    gui.Studio.end_box(studio, SimpleNamespace(x=18, y=10 + side))
+    assert (studio.roi is not None) is accepted
+    assert studio.db == (None if accepted else "previous")
+    assert calls == (["close", "reset", "paint"] if accepted else ["paint"])
+
+
+def test_verified_small_roi_initializes_and_resumes(tmp_path, video_backend):
+    from lingshu.world_video.native_tracker import VERIFIED_MODEL_VERSION
+
+    pytest.importorskip("onnxruntime")
+    video = make_demo(tmp_path / "small.avi", 18, 8, True)
+    roi = [43, 25, 8, 5]
+    with pytest.raises(ValueError, match="至少 8 像素"):
+        session.analyze(video, tmp_path / "longterm.sqlite", "native-longterm", roi)
+    with pytest.raises(ValueError, match="至少 5 像素"):
+        session.analyze(video, tmp_path / "too-small.sqlite", "native-verified", [43, 25, 8, 4])
+    whole, resumed = tmp_path / "whole.sqlite", tmp_path / "resumed.sqlite"
+    assert session.analyze(video, whole, "native-verified", roi)["complete"]
+    paused = session.analyze(video, resumed, "native-verified", roi, limit=4)
+    assert paused["last_frame"] == 3 and not paused["complete"]
+    assert session.get_frame(resumed, 0)["objects"][0]["box"] == roi
+    with closing(session.connect(resumed, True)) as connection:
+        checkpoint = json.loads(connection.execute("SELECT checkpoint FROM session").fetchone()[0])
+    assert checkpoint["region"]["model"] == VERIFIED_MODEL_VERSION
+    assert session.analyze(video, resumed, "native-verified", roi)["complete"]
+    assert rows(whole) == rows(resumed)
+
+
+def test_hexv2_checkpoint_validation_and_opencv_fallback(video_backend, monkeypatch):
+    from lingshu.world_video import native_tracker as native
+
+    pytest.importorskip("onnxruntime")
+    roi = [43, 25, 17, 17]
+    with session.video_reader(ASSETS / "real-demo.avi") as cap:
+        ok, frame = cap.read()
+        assert ok
+    h, w = frame.shape[:2]
+    box = [w // 3, h // 3, w // 4, h // 4]
+    live = native.NativeTracker(box, verify_identity=True)
+    assert live.model == native.VERIFIED_MODEL_VERSION
+    assert live.state() is None
+    assert live.observe(frame)[0]["box"] == box
+    saved = json.loads(json.dumps(live.state()))
+    resumed = native.NativeTracker(box, saved)
+    assert resumed.state() == saved
+    for invalid in (
+        dict(saved, backend="opencv"),
+        dict(saved, frames=0),
+        dict(saved, frames=True),
+        dict(saved, misses=-1),
+        dict(saved, misses=False),
+        dict(saved, last_update=0),
+        dict(saved, last_update=saved["frames"] + 1),
+        dict(saved, has_recent=1),
+        dict(saved, xy=[float("nan"), 1.0]),
+        dict(saved, velocity=[True, 0.0]),
+        dict(saved, size=[0.0, 10.0]),
+        dict(saved, init_size=[-5.0, 10.0]),
+        dict(saved, size_bias=[float("inf"), 1.0]),
+        dict(saved, anchor_keys="bad"),
+        dict(saved, recent_keys="bad"),
+        dict(saved, background="bad"),
+    ):
+        with pytest.raises(ValueError):
+            native.NativeTracker(box, invalid)
+
+    monkeypatch.setattr(native, "find_spec", lambda _: None)
+    fallback = native.NativeTracker(box, verify_identity=True)
+    assert fallback.model == native.V11_MODEL_VERSION and fallback.backend == "opencv"
+    with pytest.raises(ValueError, match="ONNX Runtime"):
+        native.NativeTracker(box, saved)
+
+
+def test_hexv2_real_video_pause_resume_exact(video_backend):
+    from lingshu.world_video.native_tracker import NativeTracker
+
+    pytest.importorskip("onnxruntime")
+    with session.video_reader(ASSETS / "real-demo.avi") as cap:
+        frames = []
+        for _ in range(36):
+            ok, frame = cap.read()
+            assert ok
+            frames.append(frame)
+    h, w = frames[0].shape[:2]
+    roi = [w // 3, h // 3, w // 4, h // 4]
+    live = NativeTracker(roi, verify_identity=True)
+    assert live.observe(frames[0])[0]["box"] == roi
+    outputs = []
+    snapshots = {}
+    for idx in range(1, len(frames)):
+        outputs.append(live.observe(frames[idx]))
+        if idx in (5, 14, 25):
+            snapshots[idx] = json.loads(json.dumps(live.state()))
+    for split, snap in snapshots.items():
+        resumed = NativeTracker(roi, snap)
+        tail = [resumed.observe(frames[j]) for j in range(split + 1, len(frames))]
+        assert tail == outputs[split:]
+        assert resumed.state() == live.state()
