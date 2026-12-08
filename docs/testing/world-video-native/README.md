@@ -1,5 +1,7 @@
 # 原生框选跟踪实验
 
+[v12 HexTrackV2 遮挡核验、129 段公开数据集复测与 CPU 计时](verified-v12.md)
+
 [v11 遮挡核验、公开数据集复测与 CPU 计时](verified-v11.md)
 
 [v10 多数据集复核与小目标重现](verified-v10.md)

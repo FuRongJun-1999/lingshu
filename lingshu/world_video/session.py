@@ -13,12 +13,22 @@ from pathlib import Path
 
 from lingshu.world.forecast_evaluation import ForecastComparison
 from .engine import VideoWorld
-from .geometry import center
+from .geometry import MIN_TARGET_SIDE, MIN_VERIFIED_TARGET_SIDE, center
 
 SCHEMA = 1
 NATIVE_MODES = ("native", "native-longterm", "native-verified")
 REGION_MODES = ("target", *NATIVE_MODES)
 MIN_INDEXED_RESUME = 96
+
+
+def minimum_roi_side(mode):
+    """新会话的框选下限与实际跟踪后端一致。"""
+    if mode == "native-verified":
+        from .native_tracker import verified_v12_available
+
+        if verified_v12_available():
+            return MIN_VERIFIED_TARGET_SIDE
+    return MIN_TARGET_SIDE
 
 
 def __getattr__(name):
@@ -386,16 +396,17 @@ def _analyze(source, db, mode, roi, stop, progress, limit):
         world = VideoWorld(w, h, data.get("world"))
         target = RegionTracker(roi, data.get("region")) if mode == "target" else None
         if native:
-            from .native_tracker import NativeTracker, scene_features
+            from .native_tracker import NativeTracker, scene_features, scene_features_fast
 
             target = NativeTracker(
                 roi, data.get("region"),
                 longterm=mode == "native-longterm", verify_identity=mode == "native-verified",
             )
+            extract_scene = scene_features_fast if target._v2 is not None else scene_features
 
             def read_native():
                 ok, frame = cap.read()
-                return ok, frame, scene_features(frame) if ok else None
+                return ok, frame, extract_scene(frame) if ok else None
 
         detector = ObjectDetector() if mode == "objects" else None
         if last >= 0:
