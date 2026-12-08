@@ -4,14 +4,17 @@ import math
 from statistics import median
 
 from lingshu.world.forecast_evaluation import ForecastComparison as ForecastComparison
-from lingshu.world.time_core import cred_blend
+from lingshu.world.time_core import cred_blend, cred_factor
 from lingshu.world.world_model import UnifiedWorldModel
 from .geometry import center, iou
 
+FORECAST_MODES = ("hold", "velocity", "world", "recent", "kinematic", "damped", "ensemble")
 
-def _error_radius(residuals, box):
+
+def _error_radius(residuals, box, radius_scale=1.0):
     if not residuals:
-        return max(3.0, 0.25 * max(box[2:]))
+        scale = radius_scale if math.isfinite(radius_scale) and radius_scale > 0 else 1.0
+        return max(3.0, 0.25 * max(box[2:]) * scale)
     # Linear 90th percentile of at most 32 samples, also defined for one sample.
     ordered = sorted(residuals)
     rank = 0.9 * (len(ordered) - 1)
@@ -29,19 +32,108 @@ def _association_cost(box, loc, prior_box, expected, limit):
     return math.inf
 
 
+def _damped_rollout_steps(steps, decay_rate=0.08):
+    """Cumulative exponentially damped step multiplier via time_core.cred_factor."""
+    total = 0.0
+    for k in range(steps):
+        total += cred_factor(decay_rate, float(k))
+    return total
+
+
+def _clamp_point(point, width, height):
+    return [
+        round(max(0.0, min(maxv - 1, coord)), 5)
+        for maxv, coord in zip((width, height), point)
+    ]
+
+
+def _depth_cue(box, width, height, prev_scale, init_scale, prev_looming, contiguous):
+    """Pure-CPU uncalibrated pseudo-3D relative depth and perspective looming cues."""
+    x, y, w, h = box
+    area = max(1.0, float(w) * float(h))
+    scale = math.sqrt(area)
+    base_scale = init_scale if init_scale and init_scale > 0 else scale
+    ground_contact = max(0.0, min(1.0, (y + h) / max(1.0, float(height))))
+    min_dim = max(1.0, float(min(width, height)))
+    size_norm = max(0.0, min(1.0, scale / min_dim))
+    # Lower relative_depth means closer to camera (0.0 nearest .. 1.0 farthest).
+    relative_depth = max(0.0, min(1.0, 1.0 - 0.65 * ground_contact - 0.35 * size_norm))
+    if contiguous and prev_scale and prev_scale > 0:
+        raw_looming = math.log(scale / prev_scale)
+        looming = cred_blend(prev_looming, 0.35 * raw_looming, 0.65)
+    else:
+        looming = 0.0
+    if looming > 0.025:
+        motion_z = "approaching"
+    elif looming < -0.025:
+        motion_z = "receding"
+    else:
+        motion_z = "steady"
+    return (
+        {
+            "relative_depth": round(relative_depth, 4),
+            "ground_contact": round(ground_contact, 4),
+            "scale_ratio": round(scale / base_scale, 4),
+            "looming_rate": round(looming, 4),
+            "depth_trend": motion_z,
+            "calibrated": False,
+        },
+        scale,
+        base_scale,
+        looming,
+    )
+
+
+def _validate_priors(priors):
+    if priors is None:
+        return None
+    if not isinstance(priors, dict):
+        raise ValueError("校准先验必须为字典")
+    clean = {}
+    raw_errors = priors.get("mode_errors")
+    if isinstance(raw_errors, dict):
+        mode_errors = {}
+        for k, v in raw_errors.items():
+            if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool):
+                fv = float(v)
+                if math.isfinite(fv) and fv >= 0.0:
+                    mode_errors[k] = round(fv, 6)
+        if mode_errors:
+            clean["mode_errors"] = mode_errors
+    rs = priors.get("radius_scale", 1.0)
+    if isinstance(rs, (int, float)) and not isinstance(rs, bool) and math.isfinite(float(rs)):
+        clean["radius_scale"] = round(max(0.75, min(1.50, float(rs))), 4)
+    else:
+        clean["radius_scale"] = 1.0
+    rec = priors.get("recommended_mode")
+    if isinstance(rec, str) and rec in FORECAST_MODES:
+        clean["recommended_mode"] = rec
+    sessions_used = priors.get("sessions_used", 0)
+    if isinstance(sessions_used, int) and not isinstance(sessions_used, bool) and sessions_used >= 0:
+        clean["sessions_used"] = sessions_used
+    if "source" in priors and isinstance(priors["source"], str):
+        clean["source"] = priors["source"]
+    return clean if clean else None
+
+
 class VideoWorld:
     EPOCH = 48
     MAX_GAP = 12
 
-    def __init__(self, width, height, state=None):
+    def __init__(self, width, height, state=None, *, priors=None):
         self.width, self.height = width, height
         self.units = 28.0 / max(width, height)
         self.graph = None
         self.tracks = {} if state is None else state["tracks"]
         self.next_id = 1 if state is None else state["next_id"]
+        saved_priors = state.get("priors") if isinstance(state, dict) else None
+        self.priors = _validate_priors(saved_priors if saved_priors is not None else priors)
 
     def state(self):
-        return {"tracks": self.tracks, "next_id": self.next_id}
+        out = {"tracks": self.tracks, "next_id": self.next_id}
+        if self.priors is not None:
+            out["priors"] = self.priors
+        return out
 
     def project(self, number, observations):
         # Reinitialize at reproducible epoch boundaries. The full timeline lives in SQLite.
@@ -74,6 +166,20 @@ class VideoWorld:
             for key, p in native.items()
         }
 
+    def _latent_prediction(self, track, gap):
+        """Bounded exponentially-damped latent rollout for an unseen track (never fabricated as observed)."""
+        last = track["path"][-1]
+        steps = min(gap, len(track["path"]))
+        scale = _damped_rollout_steps(steps, decay_rate=0.08)
+        step_dx = track["forecast"][0] - last[1]
+        step_dy = track["forecast"][1] - last[2]
+        dx, dy = scale * step_dx, scale * step_dy
+        expected = _clamp_point([last[1] + dx, last[2] + dy], self.width, self.height)
+        speed = math.hypot(step_dx, step_dy)
+        base_radius = track.get("radius", max(3.0, 0.25 * max(track["box"][2:])))
+        latent_radius = round(base_radius + gap * max(1.5, 0.35 * speed), 4)
+        return expected, dx, dy, latent_radius
+
     def associate(self, number, detections):
         edges = []
         fixed = {d["template_id"] for d in detections if d.get("template_id")}
@@ -88,11 +194,8 @@ class VideoWorld:
             gap = number - last[0]
             if gap > self.MAX_GAP:
                 continue
-            # Across a short occlusion continue the selected motion for at most
-            # the length of its observed history. A hold forecast stays still.
-            steps = min(gap, len(t["path"]))
-            dx, dy = (steps * (f - p) for f, p in zip(t["forecast"], last[1:3]))
-            expected = [last[1] + dx, last[2] + dy]
+            # Across a short occlusion continue damped motion for at most observed history length.
+            expected, dx, dy, _ = self._latent_prediction(t, gap)
             x, y, w, h = t["box"]
             projected = [x + dx, y + dy, w, h]
             limit = max(18.0, max(w, h) * (1.25 + 0.12 * gap))
@@ -125,19 +228,158 @@ class VideoWorld:
             obs.append(dict(d, id=eid))
         return obs
 
+    def _prior_preferred_mode(self):
+        if not self.priors:
+            return None
+        rec = self.priors.get("recommended_mode")
+        if rec and rec not in ("hold", "ensemble"):
+            return rec
+        me = self.priors.get("mode_errors")
+        if not me or "hold" not in me:
+            return None
+        candidates = {k: v for k, v in me.items() if k not in ("hold", "ensemble")}
+        if not candidates:
+            return None
+        best = min(candidates, key=candidates.get)
+        if candidates[best] + 0.15 < 0.92 * me["hold"]:
+            return best
+        return None
+
+    def _pair_interactions(self, number, readings, missing_ids):
+        """Compute deterministic pairwise spatial proximity, overlap, and front/back occlusion ordering."""
+        interactions = []
+        by_id = {obs["id"]: obs for obs in readings}
+        ordered = sorted(readings, key=lambda o: o["id"])
+        for i in range(len(ordered)):
+            a = ordered[i]
+            box_a = a["box"]
+            ca = center(box_a)
+            ta = self.tracks[a["id"]]
+            for j in range(i + 1, len(ordered)):
+                b = ordered[j]
+                box_b = b["box"]
+                cb = center(box_b)
+                tb = self.tracks[b["id"]]
+                overlap = iou(box_a, box_b)
+                dist = math.dist(ca, cb)
+                near_limit = 0.75 * (max(box_a[2:]) + max(box_b[2:]))
+                if overlap <= 0.0 and dist > near_limit:
+                    continue
+                # Closing speed if both were observed on the previous frame.
+                closing = None
+                if (
+                    len(ta["path"]) >= 2
+                    and len(tb["path"]) >= 2
+                    and ta["path"][-2][0] == number - 1
+                    and tb["path"][-2][0] == number - 1
+                ):
+                    prev_dist = math.dist(ta["path"][-2][1:3], tb["path"][-2][1:3])
+                    closing = round(dist - prev_dist, 4)
+                if overlap > 0.02:
+                    relation = "overlapping"
+                elif closing is not None and closing < -0.5:
+                    relation = "approaching"
+                elif closing is not None and closing > 0.5:
+                    relation = "separating"
+                else:
+                    relation = "near"
+                entry = {
+                    "pair": [a["id"], b["id"]],
+                    "relation": relation,
+                    "distance_px": round(dist, 3),
+                    "overlap_iou": round(overlap, 4),
+                    "closing_px": closing,
+                }
+                if overlap > 0.02:
+                    # Combine auditable pure-CPU front/back occlusion cues (uncalibrated).
+                    cues = []
+                    da = a["depth"]["ground_contact"]
+                    db = b["depth"]["ground_contact"]
+                    ground_delta = da - db  # positive -> A has lower bottom edge (closer)
+                    cues.append("ground_contact")
+                    score_vote = 0.0
+                    sa = float(a.get("score", 1.0))
+                    sb = float(b.get("score", 1.0))
+                    sa_ema = ta.get("score_ema", sa)
+                    sb_ema = tb.get("score_ema", sb)
+                    if sa_ema > 1e-4 and sb_ema > 1e-4:
+                        drop_a = max(0.0, (sa_ema - sa) / sa_ema)
+                        drop_b = max(0.0, (sb_ema - sb) / sb_ema)
+                        if abs(drop_b - drop_a) > 0.08:
+                            score_vote = 0.75 * (drop_b - drop_a)
+                            cues.append("appearance_retention")
+                    size_delta = (
+                        a["depth"]["relative_depth"] - b["depth"]["relative_depth"]
+                    )  # negative -> A is closer
+                    combined = 1.2 * ground_delta + score_vote - 0.35 * size_delta
+                    if abs(combined) >= 0.03:
+                        front_id = a["id"] if combined > 0 else b["id"]
+                        back_id = b["id"] if combined > 0 else a["id"]
+                        entry["front_id"] = front_id
+                        entry["back_id"] = back_id
+                        entry["depth_confidence"] = round(min(1.0, abs(combined) * 2.0), 4)
+                        entry["depth_cues"] = cues
+                        entry["calibrated"] = False
+                interactions.append(entry)
+
+        # Causal occlusion attribution for unseen tracks that disappeared right next to a visible track.
+        for eid in missing_ids:
+            t = self.tracks[eid]
+            occ_by = t.get("occluded_by")
+            if occ_by is None and t["path"]:
+                last_box = t["box"]
+                last_loc = t["path"][-1][1:3]
+                best_occ, best_score = None, 0.0
+                for obs in readings:
+                    ov = iou(last_box, obs["box"])
+                    ox, oy, ow, oh = obs["box"]
+                    pad = 0.25 * max(ow, oh)
+                    inside_pad = (
+                        ox - pad <= last_loc[0] <= ox + ow + pad
+                        and oy - pad <= last_loc[1] <= oy + oh + pad
+                    )
+                    if ov > 0.05 or inside_pad:
+                        # Prefer higher overlap and closer visible track.
+                        closeness = 1.0 - obs["depth"]["relative_depth"]
+                        s = ov + (0.20 if inside_pad else 0.0) + 0.10 * closeness
+                        if s > best_score:
+                            best_score = s
+                            best_occ = obs["id"]
+                if best_occ is not None:
+                    t["occluded_by"] = best_occ
+                    occ_by = best_occ
+            if occ_by is not None and occ_by in by_id:
+                interactions.append(
+                    {
+                        "pair": [occ_by, eid],
+                        "relation": "occluding",
+                        "front_id": occ_by,
+                        "back_id": eid,
+                        "back_unseen": True,
+                        "calibrated": False,
+                    }
+                )
+        return interactions
+
     def step(self, number, pts, detections):
         readings = self.associate(number, detections)
         native = self.project(number, readings)
+        radius_scale = self.priors.get("radius_scale", 1.0) if self.priors else 1.0
+        prior_mode = self._prior_preferred_mode()
         for obs in readings:
             eid = obs["id"]
             t = self.tracks[eid]
             loc = center(obs["box"])
             prior = t.get("proposals", {})
             contiguous = bool(t["path"] and t["path"][-1][0] == number - 1)
+            last_errs = {}
             if contiguous:
                 for name, guess in prior.items():
                     error = math.dist(guess, loc)
-                    t["errors"][name] = cred_blend(t["errors"].get(name, error), 0.20 * error, 0.80)
+                    last_errs[name] = error
+                    t["errors"][name] = cred_blend(
+                        t["errors"].get(name, error), 0.20 * error, 0.80
+                    )
                 error = math.dist(t["forecast"], loc)
                 obs["verified"] = {
                     "error_px": error,
@@ -152,58 +394,151 @@ class VideoWorld:
                     t["residuals"] = []
                     t["errors"] = {}
                     t["path"] = []
+                t.pop("occluded_by", None)
+
+            score_val = float(obs.get("score", 1.0))
+            if contiguous and "score_ema" in t:
+                score_ema = cred_blend(t["score_ema"], 0.25 * score_val, 0.75)
+            else:
+                score_ema = score_val
+
+            depth_info, cur_scale, init_scale, looming = _depth_cue(
+                obs["box"],
+                self.width,
+                self.height,
+                t.get("scale"),
+                t.get("init_scale"),
+                t.get("looming", 0.0),
+                contiguous,
+            )
+
             path = (t["path"] + [[number, *loc, pts]])[-8:]
             recent = path[-4:]
-            velocities = [[b[j] - a[j] for j in (1, 2)] for a, b in zip(recent, recent[1:])]
+            velocities = [
+                [b[j] - a[j] for j in (1, 2)] for a, b in zip(recent, recent[1:])
+            ]
             vel = (
                 [median(v[j] for v in velocities) for j in (0, 1)]
                 if velocities
                 else [0.0, 0.0]
             )
             last_velocity = velocities[-1] if velocities else [0.0, 0.0]
+            if len(velocities) >= 2:
+                acc = [velocities[-1][j] - velocities[-2][j] for j in (0, 1)]
+                v_mag = max(math.hypot(*last_velocity), math.hypot(*velocities[-2]), 1.0)
+                a_mag = math.hypot(*acc)
+                if a_mag > 1.5 * v_mag:
+                    scale_a = 1.5 * v_mag / a_mag
+                    acc = [acc[0] * scale_a, acc[1] * scale_a]
+                kinematic = [loc[j] + last_velocity[j] + acc[j] for j in (0, 1)]
+            else:
+                kinematic = [loc[j] + 0.75 * last_velocity[j] for j in (0, 1)]
+            damped = [loc[j] + 0.50 * vel[j] for j in (0, 1)]
+
             prop = {
                 "hold": loc,
                 "velocity": [loc[j] + vel[j] for j in (0, 1)],
                 "world": native[eid],
                 "recent": [loc[j] + 0.75 * last_velocity[j] for j in (0, 1)],
+                "kinematic": kinematic,
+                "damped": damped,
             }
             prop = {
-                k: [
-                    round(max(0, min(maxv - 1, coord)), 5)
-                    for maxv, coord in zip((self.width, self.height), point)
-                ]
+                k: _clamp_point(point, self.width, self.height)
                 for k, point in prop.items()
             }
             mode = "hold"
-            if len(t["residuals"]) >= 3:
-                option = min(prop, key=lambda k: t["errors"].get(k, float("inf")))
-                if t["errors"].get(option, 0) + 0.15 < 0.95 * t["errors"].get(
-                    "hold", 0
-                ):
-                    mode = option
-            radius = _error_radius(t["residuals"], obs["box"])
+            forecast = prop["hold"]
+            n_res = len(t["residuals"])
+            if n_res >= 3:
+                best = min(prop, key=lambda k: t["errors"].get(k, float("inf")))
+                best_err = t["errors"].get(best, 0.0)
+                hold_err = t["errors"].get("hold", 0.0)
+                if best != "hold" and best_err + 0.15 < 0.95 * hold_err:
+                    if last_errs.get(best, float("inf")) <= 0.35:
+                        mode = best
+                        forecast = prop[best]
+                    else:
+                        cutoff = min(hold_err, 1.35 * best_err + 0.35)
+                        tau = max(0.25, 0.45 * best_err)
+                        weights = {
+                            k: cred_factor(1.0 / tau, max(0.0, t["errors"].get(k, float("inf")) - best_err))
+                            for k in prop
+                            if k != "hold" and t["errors"].get(k, float("inf")) <= cutoff
+                        }
+                        wsum = sum(weights.values())
+                        if wsum > 0:
+                            forecast = _clamp_point(
+                                [
+                                    sum(w * prop[k][j] for k, w in weights.items()) / wsum
+                                    for j in (0, 1)
+                                ],
+                                self.width,
+                                self.height,
+                            )
+                            mode = "ensemble" if len(weights) >= 2 else best
+                        else:
+                            mode = best
+                            forecast = prop[best]
+            elif n_res >= 1 and prior_mode in prop and len(velocities) >= 1:
+                # Memory-calibrated fast adaptation: prior proposes, live observation verifies!
+                # Requires both live motion evidence and that the prior-preferred mode beats hold.
+                pm_err = t["errors"].get(prior_mode, float("inf"))
+                hold_err = t["errors"].get("hold", 0.0)
+                if pm_err + 0.15 < 0.92 * hold_err:
+                    mode = prior_mode
+                    forecast = prop[prior_mode]
+
+            radius = _error_radius(t["residuals"], obs["box"], radius_scale=radius_scale)
             t.update(
                 path=path,
                 box=obs["box"],
-                forecast=prop[mode],
+                forecast=forecast,
                 proposals=prop,
                 mode=mode,
                 radius=round(radius, 4),
+                scale=cur_scale,
+                init_scale=init_scale,
+                looming=looming,
+                score_ema=score_ema,
             )
             obs.update(
                 next_xy=t["forecast"],
                 radius_px=t["radius"],
                 mode=mode,
-                evidence=len(t["residuals"]),
+                evidence=n_res,
                 native_next_xy=prop["world"],
+                depth=depth_info,
             )
+
         observed = {r["id"] for r in readings}
         missing = []
+        latent = {}
         for eid in list(self.tracks):
             if eid in observed:
                 continue
-            if number - self.tracks[eid]["path"][-1][0] > self.MAX_GAP:
+            gap = number - self.tracks[eid]["path"][-1][0]
+            if gap > self.MAX_GAP:
                 del self.tracks[eid]
             else:
                 missing.append(eid)
-        return {"n": number, "time": pts, "objects": readings, "unseen": missing}
+        interactions = self._pair_interactions(number, readings, missing)
+        for eid in missing:
+            t = self.tracks[eid]
+            gap = number - t["path"][-1][0]
+            expected, _, _, latent_radius = self._latent_prediction(t, gap)
+            latent[eid] = {
+                "gap_frames": gap,
+                "expected_xy": expected,
+                "radius_px": latent_radius,
+                "observed": False,
+                "occluded_by": t.get("occluded_by"),
+            }
+        return {
+            "n": number,
+            "time": pts,
+            "objects": readings,
+            "unseen": missing,
+            "latent": latent,
+            "interactions": interactions,
+        }
