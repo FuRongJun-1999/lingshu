@@ -138,6 +138,7 @@ STDLIB_ALLOWED = frozenset({
     # Optional video workbench, CSV export and platform-specific SQLite writer locks.
     "csv", "statistics", "tkinter", "fcntl", "msvcrt",
     "concurrent",  # native video tracking uses concurrent.futures
+    "zlib",  # world_video camera ego-motion checkpoint compression (stdlib)
 })
 # (b) 已知第三方依赖（pyproject extras 声明；显式列出 + 理由）
 THIRD_PARTY_ALLOWED = frozenset({

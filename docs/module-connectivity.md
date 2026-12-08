@@ -104,7 +104,7 @@
 | `lingshu/world/motion.py` | `world` | `main_chain`（核心主入口可达） | core.py, WorldModel | 3（`lingshu/world/physics_predict.py`, `lingshu/world/world_learner.py`, `lingshu/world/world_model.py`） | 0 |
 | `lingshu/world/motion_groups.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/__init__.py`） | 0 |
 | `lingshu/world/multiview.py` | `world` | `main_chain`（核心主入口可达） | core.py, WorldModel | 2（`lingshu/world/reconstruction.py`, `lingshu/world/world3d.py`） | 0 |
-| `lingshu/world/physics.py` | `world` | `main_chain`（核心主入口可达） | core.py, WorldModel | 4（`lingshu/world/camera_calibrate.py`, `lingshu/world/mesh_gen.py`, `lingshu/world/physics_predict.py`, `lingshu/world/scene_simulator.py`） | 0 |
+| `lingshu/world/physics.py` | `world` | `main_chain`（核心主入口可达） | core.py, WorldModel | 5（`lingshu/world/camera_calibrate.py`, `lingshu/world/mesh_gen.py`, `lingshu/world/physics_predict.py`, `lingshu/world/scene_simulator.py` 等 5 处） | 0 |
 | `lingshu/world/physics_predict.py` | `world` | `main_chain`（核心主入口可达） | core.py, WorldModel | 1（`lingshu/world/world_model.py`） | 3 |
 | `lingshu/world/prediction.py` | `world` | `main_chain`（核心主入口可达） | core.py | 1（`lingshu/core/core.py`） | 0 |
 | `lingshu/world/process_ops.py` | `world` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world/__init__.py`） | 1 |
@@ -203,7 +203,7 @@
 | `lingshu/world_video/identity.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world_video/native_tracker.py`） | 1 |
 | `lingshu/world_video/native_tracker.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world_video/session.py`） | 4 |
 | `lingshu/world_video/perception.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world_video/gui.py`, `lingshu/world_video/session.py`） | 3 |
-| `lingshu/world_video/session.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world_video/__main__.py`, `lingshu/world_video/gui.py`） | 6 |
+| `lingshu/world_video/session.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world_video/__main__.py`, `lingshu/world_video/gui.py`） | 7 |
 
 ## 四、包初始化模块（10 个 `__init__.py`）
 

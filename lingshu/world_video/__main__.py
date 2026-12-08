@@ -39,6 +39,14 @@ def main(argv=None):
     forecasts.add_argument("--track", help="仅评估指定目标编号")
     forecasts.add_argument("--start", type=int, default=0, help="首个发出预测的帧号")
     forecasts.add_argument("--end", type=int, help="最后一个发出预测的帧号，含该帧")
+    phys = sub.add_parser("physics", help="使用 lingshu.world.physics 对视频轨迹做相机补偿物理定律拟合与外推")
+    phys.add_argument("session", type=Path)
+    phys.add_argument("--track", help="仅分析指定目标编号")
+    phys.add_argument("--start", type=int, default=0, help="起始帧号")
+    phys.add_argument("--end", type=int, help="结束帧号（含）")
+    phys.add_argument("--horizon", type=int, default=5, help="向后外推验证步数（默认 5）")
+    phys.add_argument("--no-ego", action="store_true", help="禁用相机自运动补偿，直接使用像素轨迹")
+    phys.add_argument("--pixels-per-meter", type=float, help="可选标定比例（像素/米），提供后启用真实重力抛体判别")
     exp = sub.add_parser("export", help="导出 CSV 或 JSONL")
     exp.add_argument("session", type=Path)
     exp.add_argument("destination", type=Path)
@@ -106,6 +114,18 @@ def main(argv=None):
             from .session import review_forecasts
 
             result = review_forecasts(args.session, args.track, start=args.start, end=args.end)
+        elif args.command == "physics":
+            from .session import review_physics
+
+            result = review_physics(
+                args.session,
+                args.track,
+                ego_compensated=not args.no_ego,
+                start=args.start,
+                end=args.end,
+                horizon=args.horizon,
+                pixels_per_meter=args.pixels_per_meter,
+            )
         elif args.command == "simulate":
             from .session import simulate
 
