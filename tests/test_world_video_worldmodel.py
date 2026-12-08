@@ -343,3 +343,40 @@ def test_memory_sync_distinguishes_rois_but_deduplicates_session_copy(tmp_path):
         assert len(memory.store.get_nodes_by_tag("forecast_calibration", limit=10)) == 2
     finally:
         memory.close()
+
+
+
+def test_memory_sync_reads_one_committed_snapshot_during_resume(tmp_path, monkeypatch):
+    pytest.importorskip("cv2")
+    video = tmp_path / "resume-during-sync.avi"
+    roi, _ = _make_two_target_video(video, frames=26)
+    db = tmp_path / "session.sqlite"
+    paused = session.analyze(video, db, "native-verified", roi, limit=7)
+    assert paused["last_frame"] == 6 and not paused["complete"]
+    assert session.review_forecasts(db)["overall"]["verified"] == 6
+    original = session._session_info
+    resumed = False
+
+    def read_then_resume(con):
+        nonlocal resumed
+        info = original(con)
+        if not resumed:
+            resumed = True
+            assert info["last_frame"] == 6
+            assert session.analyze(video, db, "native-verified", roi)["complete"]
+        return info
+
+    memory = SpacetimeMemoryEngine(str(tmp_path / "memory.sqlite"))
+    try:
+        monkeypatch.setattr(session, "_session_info", read_then_resume)
+        first = session.sync_memory(db, memory)
+        nodes = memory.store.get_nodes_by_tag(first["session_key"], limit=10)
+        calibration = next(n.spatial_coordinates for n in nodes if "forecast_calibration" in n.tags)
+        assert resumed and session.session_info(db)["last_frame"] == 25
+        assert (calibration["frames"], calibration["verified"]) == (7, 6)
+        assert calibration["mean_error_px"] is not None
+        second = session.sync_memory(db, memory)
+        assert second["session_key"] != first["session_key"] and not second["skipped_duplicate"]
+        assert len(memory.store.get_nodes_by_tag("forecast_calibration", limit=10)) == 2
+    finally:
+        memory.close()

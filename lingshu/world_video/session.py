@@ -129,30 +129,34 @@ def summary(db):
 
 def review_tracks(db, track_id=None, *, stop=None):
     """Index observation gaps and verified one-frame errors in one committed snapshot."""
+    with closing(connect(db, True)) as con:
+        return _review_tracks(con, track_id, stop=stop)
+
+
+def _review_tracks(con, track_id=None, *, stop=None):
     tracks = {}
     last_frame = -1
-    with closing(connect(db, True)) as con:
-        for n, record in con.execute("SELECT n,record FROM frames ORDER BY n"):
-            if stop and stop():
-                raise InterruptedError("轨迹复盘已关闭")
-            last_frame = n
-            for obj in json.loads(record)["objects"]:
-                eid = obj["id"]
-                if track_id is not None and eid != track_id:
-                    continue
-                if eid not in tracks:
-                    tracks[eid] = dict(label=obj["label"], first_frame=n, last_frame=n,
-                                       observations=0, gaps=[], peak_error=None)
-                track = tracks[eid]
-                previous = track["last_frame"]
-                if previous + 1 < n:
-                    track["gaps"].append(dict(start=previous + 1, end=n - 1, reappeared=n))
-                track["last_frame"] = n
-                track["observations"] += 1
-                verified = obj["verified"]
-                peak = track["peak_error"]
-                if verified and (peak is None or verified["error_px"] > peak["error_px"]):
-                    track["peak_error"] = dict(frame=n, error_px=verified["error_px"])
+    for n, record in con.execute("SELECT n,record FROM frames ORDER BY n"):
+        if stop and stop():
+            raise InterruptedError("轨迹复盘已关闭")
+        last_frame = n
+        for obj in json.loads(record)["objects"]:
+            eid = obj["id"]
+            if track_id is not None and eid != track_id:
+                continue
+            if eid not in tracks:
+                tracks[eid] = dict(label=obj["label"], first_frame=n, last_frame=n,
+                                   observations=0, gaps=[], peak_error=None)
+            track = tracks[eid]
+            previous = track["last_frame"]
+            if previous + 1 < n:
+                track["gaps"].append(dict(start=previous + 1, end=n - 1, reappeared=n))
+            track["last_frame"] = n
+            track["observations"] += 1
+            verified = obj["verified"]
+            peak = track["peak_error"]
+            if verified and (peak is None or verified["error_px"] > peak["error_px"]):
+                track["peak_error"] = dict(frame=n, error_px=verified["error_px"])
     if track_id is not None and track_id not in tracks:
         raise ValueError(f"会话中没有目标 {track_id}")
     for track in tracks.values():
@@ -165,39 +169,43 @@ def review_forecasts(db, track_id=None, *, start=0, end=None):
     """Compare stored forecasts issued in [start, end] to the next committed exposure."""
     if type(start) is not int or start < 0 or (end is not None and (type(end) is not int or end < start)):
         raise ValueError("预测起止帧必须是递增或相等的非负整数")
-    scores = ForecastComparison("pixels")
     with closing(connect(db, True)) as con:
         con.execute("BEGIN")
-        info = _session_info(con)
-        last = info["last_frame"]
-        if end is None:
-            end = last
-        if end > last or (start > last and not (start == 0 and last == -1)):
-            raise ValueError("预测区间超出已提交的视频帧")
+        return _review_forecasts(con, _session_info(con), track_id, start=start, end=end)
 
-        previous = {}
-        previous_frame = None
-        for n, record in con.execute("SELECT n,record FROM frames WHERE n BETWEEN ? AND ? ORDER BY n",
-                                     (start, min(end + 1, last))):
-            objects = {o["id"]: o for o in json.loads(record)["objects"]
-                       if track_id is None or o["id"] == track_id}
-            for eid, forecast in previous.items():
-                if n == previous_frame + 1 and eid in objects:
-                    scores.verify(forecast["mode"], forecast["next_xy"],
-                                  center(forecast["box"]), center(objects[eid]["box"]))
-                else:
-                    scores.miss(forecast["mode"], "unobserved")
-            previous = objects if n <= end else {}
-            previous_frame = n
 
-        # An exposure at the end of the requested window can still use its next frame.
-        if previous:
-            if previous_frame < last:
-                reason = "unobserved"
+def _review_forecasts(con, info, track_id=None, *, start=0, end=None):
+    scores = ForecastComparison("pixels")
+    last = info["last_frame"]
+    if end is None:
+        end = last
+    if end > last or (start > last and not (start == 0 and last == -1)):
+        raise ValueError("预测区间超出已提交的视频帧")
+
+    previous = {}
+    previous_frame = None
+    for n, record in con.execute("SELECT n,record FROM frames WHERE n BETWEEN ? AND ? ORDER BY n",
+                                 (start, min(end + 1, last))):
+        objects = {o["id"]: o for o in json.loads(record)["objects"]
+                   if track_id is None or o["id"] == track_id}
+        for eid, forecast in previous.items():
+            if n == previous_frame + 1 and eid in objects:
+                scores.verify(forecast["mode"], forecast["next_xy"],
+                              center(forecast["box"]), center(objects[eid]["box"]))
             else:
-                reason = "beyond_end" if info["complete"] else "pending"
-            for forecast in previous.values():
-                scores.miss(forecast["mode"], reason)
+                scores.miss(forecast["mode"], "unobserved")
+        previous = objects if n <= end else {}
+        previous_frame = n
+
+    # An exposure at the end of the requested window can still use its next frame.
+    if previous:
+        if previous_frame < last:
+            reason = "unobserved"
+        else:
+            reason = "beyond_end" if info["complete"] else "pending"
+        for forecast in previous.values():
+            scores.miss(forecast["mode"], reason)
+
 
     if track_id is not None and not scores.groups:
         raise ValueError(f"指定预测区间内没有目标 {track_id}")
@@ -419,10 +427,6 @@ def sync_memory(db, memory, *, source="world_video"):
     from lingshu.core.core import ConditionSpace
 
     db_path = Path(db).resolve()
-    info = session_info(db_path)
-    fc = review_forecasts(db_path)
-    trk = review_tracks(db_path)
-
     verified = covered = 0
     surprises = []
     occlusions = []
@@ -430,6 +434,11 @@ def sync_memory(db, memory, *, source="world_video"):
     seen_occ_pairs = set()
     seen_ov_pairs = set()
     with closing(connect(db_path, True)) as con:
+        # 同一读事务固定元数据、复盘及统计，避免并行续跑混入新帧。
+        con.execute("BEGIN")
+        info = _session_info(con)
+        fc = _review_forecasts(con, info)
+        trk = _review_tracks(con)
         for n, line in con.execute("SELECT n, record FROM frames ORDER BY n"):
             row = json.loads(line)
             for obj in row.get("objects", []):
