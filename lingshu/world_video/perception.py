@@ -1,6 +1,8 @@
 """Pixel observations. Boxes use half-open source-pixel coordinates throughout."""
 
 import base64
+import math
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -320,3 +322,207 @@ class RegionTracker:
         return [
             dict(label="target", box=self.box.copy(), score=score, template_id="T00001")
         ]
+
+
+def _identity_camera_motion(*, valid=False, inliers=0, confidence=0.0):
+    return {
+        "valid": bool(valid),
+        "model": "similarity",
+        "dx": 0.0,
+        "dy": 0.0,
+        "scale": 1.0,
+        "rotation_rad": 0.0,
+        "inliers": int(inliers),
+        "confidence": round(float(confidence), 4),
+        "matrix": [1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+    }
+
+
+class CameraMotionEstimator:
+    """Pure-CPU sparse LK optical-flow + RANSAC similarity ego-motion estimator with bit-exact checkpoints."""
+
+    MAX_SIDE = 160
+    MIN_INLIERS = 8
+    MIN_INLIER_RATIO = 0.40
+
+    def __init__(self, state=None):
+        self.prev_gray = None
+        self.frame_size = None
+        if state is not None:
+            self._load_state(state)
+
+    def _load_state(self, state):
+        if not isinstance(state, dict):
+            raise ValueError("相机运动检查点格式无效")
+        shape = state.get("shape")
+        frame_size = state.get("frame_size")
+        encoded = state.get("gray")
+        if shape is None and frame_size is None and encoded is None:
+            self.prev_gray = None
+            self.frame_size = None
+            return
+        if (
+            not isinstance(shape, list)
+            or len(shape) != 2
+            or not all(type(v) is int and v > 0 for v in shape)
+            or not isinstance(frame_size, list)
+            or len(frame_size) != 2
+            or not all(type(v) is int and v > 0 for v in frame_size)
+            or not isinstance(encoded, str)
+        ):
+            raise ValueError("相机运动检查点尺寸或灰度缓冲无效")
+        try:
+            raw = zlib.decompress(base64.b64decode(encoded.encode("ascii")))
+        except Exception as exc:
+            raise ValueError("相机运动检查点数据损坏") from exc
+        if len(raw) != shape[0] * shape[1]:
+            raise ValueError("相机运动检查点灰度尺寸不匹配")
+        self.prev_gray = np.frombuffer(raw, dtype=np.uint8).reshape(shape[0], shape[1]).copy()
+        self.frame_size = (frame_size[0], frame_size[1])
+
+    def state(self):
+        if self.prev_gray is None or self.frame_size is None:
+            return {"shape": None, "frame_size": None, "gray": None}
+        payload = zlib.compress(self.prev_gray.tobytes(), level=1)
+        return {
+            "shape": [int(self.prev_gray.shape[0]), int(self.prev_gray.shape[1])],
+            "frame_size": [int(self.frame_size[0]), int(self.frame_size[1])],
+            "gray": base64.b64encode(payload).decode("ascii"),
+        }
+
+    @classmethod
+    def _downsample_gray(cls, frame):
+        import cv2
+
+        h, w = frame.shape[:2]
+        scale = min(1.0, cls.MAX_SIDE / max(1, h, w))
+        sw = max(16, round(w * scale))
+        sh = max(16, round(h * scale))
+        small = cv2.resize(frame, (sw, sh), interpolation=cv2.INTER_AREA) if (sw != w or sh != h) else frame
+        gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if small.ndim == 3 else small.copy()
+        return gray, (w, h)
+
+    def update(self, frame, *, exclude_boxes=None):
+        """Estimate prev->cur 2D similarity ego-motion in full-frame pixels (fail-closed)."""
+        import cv2
+
+        gray, size = self._downsample_gray(frame)
+        if self.prev_gray is None or self.prev_gray.shape != gray.shape or self.frame_size != size:
+            self.prev_gray = gray
+            self.frame_size = size
+            return _identity_camera_motion(valid=False, inliers=0)
+
+        w, h = size
+        sh, sw = gray.shape
+        sx, sy = w / float(sw), h / float(sh)
+        mask = None
+        if exclude_boxes:
+            mask = np.full((sh, sw), 255, dtype=np.uint8)
+            for box in exclude_boxes:
+                bx, by, bw, bh = box
+                x0 = max(0, int(math.floor((bx - 4.0) / sx)))
+                y0 = max(0, int(math.floor((by - 4.0) / sy)))
+                x1 = min(sw, int(math.ceil((bx + bw + 4.0) / sx)))
+                y1 = min(sh, int(math.ceil((by + bh + 4.0) / sy)))
+                if x1 > x0 and y1 > y0:
+                    mask[y0:y1, x0:x1] = 0
+            if int(np.count_nonzero(mask)) < int(0.25 * sw * sh):
+                mask = None
+
+        pts0 = cv2.goodFeaturesToTrack(
+            self.prev_gray,
+            maxCorners=100,
+            qualityLevel=0.02,
+            minDistance=8,
+            blockSize=5,
+            mask=mask,
+        )
+        if pts0 is None or len(pts0) < self.MIN_INLIERS:
+            self.prev_gray = gray
+            return _identity_camera_motion(valid=False, inliers=0)
+
+        lk_params = dict(
+            winSize=(15, 15),
+            maxLevel=2,
+            criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, 0.03),
+        )
+        pts1, st1, _ = cv2.calcOpticalFlowPyrLK(self.prev_gray, gray, pts0, None, **lk_params)
+        if pts1 is None or st1 is None:
+            self.prev_gray = gray
+            return _identity_camera_motion(valid=False, inliers=0)
+
+        pts_back, st2, _ = cv2.calcOpticalFlowPyrLK(gray, self.prev_gray, pts1, None, **lk_params)
+        if pts_back is None or st2 is None:
+            self.prev_gray = gray
+            return _identity_camera_motion(valid=False, inliers=0)
+
+        fb_err = np.linalg.norm(pts0.reshape(-1, 2) - pts_back.reshape(-1, 2), axis=1)
+        good = (st1.ravel() == 1) & (st2.ravel() == 1) & (fb_err <= 1.2)
+        p0 = pts0.reshape(-1, 2)[good]
+        p1 = pts1.reshape(-1, 2)[good]
+        self.prev_gray = gray
+
+        if len(p0) < self.MIN_INLIERS:
+            return _identity_camera_motion(valid=False, inliers=0)
+
+        mat, inlier_mask = cv2.estimateAffinePartial2D(
+            p0,
+            p1,
+            method=cv2.RANSAC,
+            ransacReprojThreshold=1.8,
+            maxIters=500,
+            confidence=0.99,
+        )
+        if mat is None or inlier_mask is None or not np.isfinite(mat).all():
+            return _identity_camera_motion(valid=False, inliers=0)
+
+        inliers = int(inlier_mask.ravel().sum())
+        ratio = inliers / float(len(p0))
+        if inliers < self.MIN_INLIERS or ratio < self.MIN_INLIER_RATIO:
+            return _identity_camera_motion(valid=False, inliers=inliers, confidence=ratio)
+
+        a = float(mat[0, 0])
+        b = float(mat[1, 0])
+        tx_s = float(mat[0, 2])
+        ty_s = float(mat[1, 2])
+        scale = math.hypot(a, b)
+        rot = math.atan2(b, a)
+
+        m00 = a
+        m01 = -b * (sx / sy)
+        m02 = sx * tx_s
+        m10 = b * (sy / sx)
+        m11 = a
+        m12 = sy * ty_s
+        cx, cy = 0.5 * w, 0.5 * h
+        dx = m00 * cx + m01 * cy + m02 - cx
+        dy = m10 * cx + m11 * cy + m12 - cy
+
+        if (
+            not (0.85 <= scale <= 1.18)
+            or abs(rot) > 0.35
+            or math.hypot(dx, dy) > 0.35 * max(w, h)
+        ):
+            return _identity_camera_motion(valid=False, inliers=inliers, confidence=ratio)
+
+        if math.hypot(dx, dy) < 0.05 and abs(scale - 1.0) < 0.001 and abs(rot) < 0.001:
+            return _identity_camera_motion(valid=True, inliers=inliers, confidence=ratio)
+
+        return {
+            "valid": True,
+            "model": "similarity",
+            "dx": round(dx, 4),
+            "dy": round(dy, 4),
+            "scale": round(scale, 5),
+            "rotation_rad": round(rot, 5),
+            "inliers": inliers,
+            "confidence": round(ratio, 4),
+            "matrix": [
+                round(m00, 6),
+                round(m01, 6),
+                round(m02, 4),
+                round(m10, 6),
+                round(m11, 6),
+                round(m12, 4),
+            ],
+        }

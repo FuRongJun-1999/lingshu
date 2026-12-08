@@ -380,3 +380,387 @@ def test_memory_sync_reads_one_committed_snapshot_during_resume(tmp_path, monkey
         assert len(memory.store.get_nodes_by_tag("forecast_calibration", limit=10)) == 2
     finally:
         memory.close()
+
+
+def _make_textured_canvas(seed=20261208, h=300, w=560):
+    import cv2
+
+    rng = np.random.default_rng(seed)
+    canvas = rng.integers(35, 220, (h, w, 3), dtype=np.uint8)
+    canvas = cv2.GaussianBlur(canvas, (3, 3), 0)
+    for _ in range(160):
+        cx, cy = int(rng.integers(16, w - 16)), int(rng.integers(16, h - 16))
+        rad = int(rng.integers(4, 13))
+        col = tuple(int(v) for v in rng.integers(10, 245, 3))
+        cv2.circle(canvas, (cx, cy), rad, col, -1)
+    return canvas
+
+
+def test_camera_egomotion_estimator_accuracy_masking_and_fail_closed_checkpoint():
+    import cv2
+    from lingshu.world_video.perception import CameraMotionEstimator
+
+    canvas = _make_textured_canvas(seed=101, h=260, w=420)
+    f0 = canvas[40:220, 40:280].copy()
+    # Shift camera window right by +10 px, down by +6 px -> background moves (-10, -6) px in image space
+    f1 = canvas[46:226, 50:290].copy()
+    # Paint a large fast-moving foreground object moving in the opposite direction to test exclude_boxes
+    fg_box = [70, 50, 72, 72]
+    f0[50:122, 70:142] = np.flip(f0[50:122, 70:142], axis=1)
+    f1[50:122, 120:192] = f0[50:122, 70:142]
+
+    est = CameraMotionEstimator()
+    m0 = est.update(f0)
+    assert m0["valid"] is False
+    saved = json.loads(json.dumps(est.state()))
+    restored = CameraMotionEstimator(saved)
+
+    m1 = est.update(f1, exclude_boxes=[fg_box])
+    m1_res = restored.update(f1, exclude_boxes=[fg_box])
+    assert m1 == m1_res
+    assert m1["valid"] is True and m1["inliers"] >= 8
+    assert abs(m1["dx"] - (-10.0)) < 0.75
+    assert abs(m1["dy"] - (-6.0)) < 0.75
+    assert abs(m1["scale"] - 1.0) < 0.02
+
+    # Solid featureless frame fails closed to valid=False
+    blank = np.full_like(f0, 120)
+    est_blank = CameraMotionEstimator()
+    est_blank.update(blank)
+    assert est_blank.update(blank)["valid"] is False
+
+    # Corrupt checkpoints must fail closed
+    for bad in (
+        "not-a-dict",
+        {"shape": [0, 10], "frame_size": [240, 180], "gray": saved["gray"]},
+        {"shape": [10, 10], "frame_size": [240, 180], "gray": "!!!invalid!!!"},
+        {"shape": [10, 10], "frame_size": [240, 180], "gray": saved["gray"]},
+    ):
+        with pytest.raises(ValueError):
+            CameraMotionEstimator(bad)
+
+
+def test_camera_egomotion_improves_panning_forecasts_and_latent_occlusion_rollout():
+    pytest.importorskip("cv2")
+    from lingshu.world_video.perception import CameraMotionEstimator
+
+    canvas = _make_textured_canvas(seed=202, h=300, w=620)
+    w_v, h_v = 240, 180
+    cam_xs = []
+    ox = 20.0
+    for n in range(34):
+        cam_xs.append(ox)
+        ox += 6.0 + 3.5 * math.sin(n * 0.28)
+
+    est = CameraMotionEstimator()
+    w_no_ego = VideoWorld(w_v, h_v)
+    w_ego = VideoWorld(w_v, h_v)
+    errs_no, errs_ego = [], []
+    lat_no, lat_ego = [], []
+    ego_modes = set()
+
+    for n, x_cam in enumerate(cam_xs):
+        ix = int(round(x_cam))
+        frame = canvas[50 : 50 + h_v, ix : ix + w_v].copy()
+        sx = 250.0 - float(ix)
+        dets = (
+            []
+            if 18 <= n <= 22
+            else [{"label": "car", "box": [sx - 12, 78, 24, 24], "score": 0.95}]
+        )
+        cm = est.update(frame, exclude_boxes=[d["box"] for d in dets])
+        r0 = w_no_ego.step(n, n / 25.0, dets)
+        r1 = w_ego.step(n, n / 25.0, dets, camera_motion=cm)
+        if r1["objects"]:
+            ego_modes.add(r1["objects"][0]["mode"])
+            if r1["objects"][0]["verified"] is not None:
+                errs_no.append(r0["objects"][0]["verified"]["error_px"])
+                errs_ego.append(r1["objects"][0]["verified"]["error_px"])
+        if 18 <= n <= 22:
+            assert r1["objects"] == []
+            lat = r1["latent"]["T00001"]
+            assert lat["observed"] is False and lat["ego_compensated"] is True
+            lat_no.append(math.dist(r0["latent"]["T00001"]["expected_xy"], [sx, 90.0]))
+            lat_ego.append(math.dist(lat["expected_xy"], [sx, 90.0]))
+        if n == 23:
+            # Target reappearing after 5-frame panning occlusion keeps original ID!
+            assert r1["objects"][0]["id"] == "T00001"
+
+    assert sum(errs_ego) / len(errs_ego) < sum(errs_no) / len(errs_no)
+    assert sum(lat_ego) / len(lat_ego) < 0.35 * (sum(lat_no) / len(lat_no))
+    assert sum(lat_ego) / len(lat_ego) < 1.0
+    assert "ego_hold" in ego_modes or "ego_kinematic" in ego_modes or "ensemble" in ego_modes
+
+
+def test_review_physics_classifies_laws_ego_stabilizes_panning_and_runs_bare_stdlib(tmp_path):
+    import subprocess
+    import sys
+    from contextlib import closing
+
+    db = tmp_path / "physics_suite.sqlite"
+    fps = 20.0
+    width, height = 320, 240
+    info = {
+        "schema": 1,
+        "sha256": "0" * 64,
+        "mode": "objects",
+        "roi": None,
+        "source": "synthetic.avi",
+        "fps": fps,
+        "width": width,
+        "height": height,
+        "advertised_frames": 30,
+    }
+    with closing(session.connect(db)) as con, con:
+        con.execute("INSERT INTO session VALUES(1,?,29,'{}',1)", (session.encode(info),))
+        for n in range(30):
+            t = n / fps
+            # Camera pans right by +5 px/frame -> image-space background shifts dx = -5 px/frame
+            cam = {
+                "valid": True,
+                "model": "similarity",
+                "dx": -5.0 if n > 0 else 0.0,
+                "dy": 0.0,
+                "scale": 1.0,
+                "rotation_rad": 0.0,
+                "inliers": 40,
+                "confidence": 0.95,
+                "matrix": [1.0, 0.0, -5.0 if n > 0 else 0.0, 0.0, 1.0, 0.0],
+            }
+            # T00001: world-stationary object (apparent x shifts -5*n in image coords)
+            x_stat = 220.0 - 5.0 * n
+            # T00002: uniform world velocity (+40 px/s in x -> +2 px/frame in world, -3 px/frame in image)
+            x_uni = 120.0 + 40.0 * t - 5.0 * n
+            # T00003: ballistic drop with g = 9.80665 m/s^2 at 20 px/m (ay_world = -196.133 px/s^2 -> y_img += 0.5*196.133*t^2)
+            x_proj = 160.0 + 20.0 * t - 5.0 * n
+            y_proj = 30.0 - 50.0 * t + 0.5 * (9.80665 * 20.0) * t * t
+            # T00004: 2D circular orbit in world coordinates (center 160, 120, radius 40, omega=2.5 rad/s)
+            x_circ = 160.0 + 40.0 * math.cos(2.5 * t) - 5.0 * n
+            y_circ = 120.0 + 40.0 * math.sin(2.5 * t)
+            # T00005: damped deceleration in world x: x(t) = 200 - 80 * exp(-2.2 * t)
+            x_damp = 200.0 - 80.0 / math.exp(2.2 * t) - 5.0 * n
+
+            objs = [
+                {"id": "T00001", "label": "post", "box": [x_stat - 6, 100, 12, 12], "score": 0.95, "mode": "hold", "next_xy": [x_stat, 106], "radius_px": 4.0, "verified": None},
+                {"id": "T00002", "label": "car", "box": [x_uni - 6, 120, 12, 12], "score": 0.95, "mode": "velocity", "next_xy": [x_uni, 126], "radius_px": 4.0, "verified": None},
+                {"id": "T00003", "label": "ball", "box": [x_proj - 6, y_proj - 6, 12, 12], "score": 0.95, "mode": "kinematic", "next_xy": [x_proj, y_proj], "radius_px": 4.0, "verified": None},
+                {"id": "T00004", "label": "drone", "box": [x_circ - 6, y_circ - 6, 12, 12], "score": 0.95, "mode": "kinematic", "next_xy": [x_circ, y_circ], "radius_px": 4.0, "verified": None},
+                {"id": "T00005", "label": "puck", "box": [x_damp - 6, 150, 12, 12], "score": 0.95, "mode": "damped", "next_xy": [x_damp, 156], "radius_px": 4.0, "verified": None},
+            ]
+            if n < 3:
+                objs.append({"id": "T00006", "label": "brief", "box": [40, 40, 10, 10], "score": 0.9, "mode": "hold", "next_xy": [45, 45], "radius_px": 4.0, "verified": None})
+            rec = {"n": n, "time": t, "objects": objs, "unseen": [], "latent": {}, "interactions": [], "camera": cam}
+            con.execute("INSERT INTO frames VALUES(?,?)", (n, session.encode(rec)))
+
+    # 1) Uncalibrated ego-compensated physics classification (frames 0..24, verified against frame 29)
+    rep = session.review_physics(db, ego_compensated=True, start=0, end=24, horizon=5)
+    assert rep["calibrated"] is False and rep["units"] == "pixels" and rep["ego_frames_used"] == 29
+    assert rep["tracks"]["T00001"]["kind"] == "static"
+    assert rep["tracks"]["T00002"]["kind"] == "uniform"
+    assert rep["tracks"]["T00003"]["kind"] == "accelerated" and rep["tracks"]["T00003"]["ballistic_like"] is True
+    assert rep["tracks"]["T00004"]["kind"] == "circular"
+    assert rep["tracks"]["T00005"]["kind"] == "damped"
+    assert rep["tracks"]["T00006"]["kind"] == "insufficient_samples"
+    # Multi-step 5-frame future verification against committed frame 29 must be near-zero error!
+    for tid in ("T00001", "T00002", "T00003", "T00004", "T00005"):
+        fc = rep["tracks"][tid]["future_check"]
+        assert fc["status"] == "observed" and fc["error_px"] < 0.25
+
+    # Without ego compensation, world-stationary T00001 looks uniform (panning artifact)!
+    rep_no_ego = session.review_physics(db, "T00001", ego_compensated=False, start=0, end=24)
+    assert rep_no_ego["tracks"]["T00001"]["kind"] == "uniform"
+
+    # 2) Calibrated metric physics classification recovers true gravity projectile (g = 9.80665 m/s^2)!
+    rep_cal = session.review_physics(db, "T00003", ego_compensated=True, start=0, end=24, pixels_per_meter=20.0)
+    assert rep_cal["calibrated"] is True and rep_cal["units"] == "meters"
+    assert rep_cal["tracks"]["T00003"]["kind"] == "projectile"
+
+    # 3) sync_memory writes physics_law nodes into SpacetimeMemoryEngine
+    mem = SpacetimeMemoryEngine(str(tmp_path / "phys_mem.sqlite"))
+    try:
+        receipt = session.sync_memory(db, mem)
+        assert receipt["physics_laws"]["T00001"] == "static"
+        assert receipt["physics_laws"]["T00002"] == "uniform"
+        law_nodes = mem.store.get_nodes_by_tag("physics_law", limit=10)
+        assert len(law_nodes) >= 1
+    finally:
+        mem.close()
+
+    # 4) Bare stdlib CLI (`python -E -S`) must execute `physics` with zero third-party packages!
+    root = Path(__file__).resolve().parents[1]
+    run = subprocess.run(
+        [sys.executable, "-E", "-S", "-X", "utf8", "-m", "lingshu.world_video", "physics", str(db), "--end", "24", "--horizon", "5"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    cli_out = json.loads(run.stdout)
+    assert cli_out["tracks"]["T00004"]["kind"] == "circular"
+
+    # 5) Shot-cut transition (valid=True -> valid=False) must split segments & fail-closed future_check,
+    # while continuous valid=False featureless clips preserve contiguous segments!
+    cut_db = tmp_path / "physics_cut.sqlite"
+    with closing(session.connect(cut_db)) as con, con:
+        con.execute("INSERT INTO session VALUES(1,?,15,'{}',1)", (session.encode(info),))
+        for n in range(16):
+            t = n / fps
+            cam_valid = n != 12
+            cam = {
+                "valid": cam_valid,
+                "model": "similarity",
+                "dx": -2.0 if (n > 0 and cam_valid) else 0.0,
+                "dy": 0.0,
+                "scale": 1.0,
+                "rotation_rad": 0.0,
+                "inliers": 30 if cam_valid else 0,
+                "confidence": 0.9 if cam_valid else 0.0,
+                "matrix": [1.0, 0.0, -2.0 if (n > 0 and cam_valid) else 0.0, 0.0, 1.0, 0.0],
+            }
+            x = 180.0 - 2.0 * n if n < 12 else 90.0 + 3.0 * (n - 12)
+            rec = {
+                "n": n,
+                "time": t,
+                "objects": [{"id": "T00001", "label": "car", "box": [x - 5, 80, 10, 10], "score": 0.9, "mode": "hold", "next_xy": [x, 85], "radius_px": 4.0, "verified": None}],
+                "unseen": [],
+                "latent": {},
+                "interactions": [],
+                "camera": cam,
+            }
+            con.execute("INSERT INTO frames VALUES(?,?)", (n, session.encode(rec)))
+    cut_rep = session.review_physics(cut_db, "T00001", ego_compensated=True, start=0, end=11, horizon=3)
+    assert cut_rep["tracks"]["T00001"]["kind"] == "static"
+    assert cut_rep["tracks"]["T00001"]["future_check"]["status"] == "camera_break"
+    cut_full = session.review_physics(cut_db, "T00001", ego_compensated=True, start=0, end=15, horizon=2)
+    assert cut_full["tracks"]["T00001"]["segment_frames"] == [0, 11]
+
+
+def test_multi_target_parallel_matches_serial_bit_exact(tmp_path, monkeypatch):
+    pytest.importorskip("cv2")
+    pytest.importorskip("onnxruntime")
+    from lingshu.world_video.perception import ASSETS
+
+    video = ASSETS / "real-demo.avi"
+    import cv2
+
+    with session.video_reader(video) as cap:
+        ok, frame0 = cap.read()
+        assert ok
+    h, w = frame0.shape[:2]
+    rois = [
+        [w // 6, h // 4, w // 6, h // 4],
+        [w // 2, h // 4, w // 6, h // 4],
+        [w // 5, h // 2, w // 6, h // 4],
+        [w // 2, h // 2, w // 6, h // 4],
+    ]
+    par_db = tmp_path / "par.sqlite"
+    ser_db = tmp_path / "ser.sqlite"
+    assert session.analyze(video, par_db, "native-verified", rois, limit=24)["last_frame"] == 23
+
+    orig_tpe = session.ThreadPoolExecutor
+
+    class SerialTargetPool(orig_tpe):
+        def __init__(self, max_workers=None, thread_name_prefix="", *args, **kwargs):
+            if thread_name_prefix == "world-video-targets":
+                max_workers = 1
+            super().__init__(max_workers=max_workers, thread_name_prefix=thread_name_prefix, *args, **kwargs)
+
+    monkeypatch.setattr(session, "ThreadPoolExecutor", SerialTargetPool)
+    assert session.analyze(video, ser_db, "native-verified", rois, limit=24)["last_frame"] == 23
+    assert _rows(par_db) == _rows(ser_db)
+    from contextlib import closing
+
+    with closing(sqlite3.connect(par_db)) as c1, closing(sqlite3.connect(ser_db)) as c2:
+        assert c1.execute("SELECT checkpoint FROM session WHERE id=1").fetchone() == c2.execute(
+            "SELECT checkpoint FROM session WHERE id=1"
+        ).fetchone()
+
+
+def test_gui_multi_roi_latent_occlusion_and_physics_review(tmp_path):
+    import sys
+    import time
+    from types import SimpleNamespace
+    from lingshu.world_video import gui
+    from lingshu.world_video.demo import make_demo
+
+    pytest.importorskip("cv2")
+    if gui.tk is None:
+        pytest.skip("Tk is not installed")
+    try:
+        root = gui.tk.Tk()
+    except gui.tk.TclError:
+        if sys.platform == "win32":
+            raise
+        pytest.skip("The desktop test requires a display")
+    root.withdraw()
+    try:
+        video = make_demo(tmp_path / "gui_demo.avi", 16, 8, True)
+        db = tmp_path / "gui_demo.sqlite"
+        assert session.analyze(video, db, "shapes")["complete"]
+
+        studio = gui.Studio(root, demo=video)
+        studio.load_source(video, "native-verified")
+        root.update()
+        # Normal drag sets first ROI; Shift+drag appends second ROI cleanly
+        ox, oy, sc = studio.mapping
+        studio.begin_box(SimpleNamespace(x=ox + 10 * sc, y=oy + 10 * sc))
+        studio.end_box(SimpleNamespace(x=ox + 30 * sc, y=oy + 30 * sc, state=0))
+        assert len(studio.roi) == 4 and isinstance(studio.roi[0], int)
+        studio.begin_box(SimpleNamespace(x=ox + 50 * sc, y=oy + 20 * sc))
+        studio.end_box(SimpleNamespace(x=ox + 70 * sc, y=oy + 40 * sc, state=0x0001))
+        assert isinstance(studio.roi, list) and len(studio.roi) == 2
+
+        # Paint with latent occlusion + ego-motion + front/back interaction must render without error
+        synthetic_rec = {
+            "n": 4,
+            "time": 0.5,
+            "objects": [
+                {
+                    "id": "T00001",
+                    "label": "target",
+                    "box": [20, 20, 20, 20],
+                    "score": 0.95,
+                    "next_xy": [34.0, 30.0],
+                    "radius_px": 4.0,
+                    "mode": "ego_hold",
+                    "verified": {"error_px": 0.8, "hold_error_px": 3.5, "inside": True, "previous_mode": "ego_hold"},
+                    "depth": {"relative_depth": 0.4, "depth_trend": "steady", "calibrated": False},
+                }
+            ],
+            "unseen": ["T00002"],
+            "latent": {
+                "T00002": {
+                    "gap_frames": 2,
+                    "expected_xy": [42.0, 32.0],
+                    "radius_px": 7.5,
+                    "observed": False,
+                    "occluded_by": "T00001",
+                    "ego_compensated": True,
+                }
+            },
+            "interactions": [
+                {"pair": ["T00001", "T00002"], "relation": "occluding", "front_id": "T00001", "back_id": "T00002", "calibrated": False}
+            ],
+            "camera": {"valid": True, "dx": -3.2, "dy": 0.4, "scale": 1.0, "rotation_rad": 0.0},
+        }
+        studio.show(studio.frame, synthetic_rec, 4)
+        root.update()
+        detail_text = studio.details.get()
+        assert "镜头静止补偿" in detail_text and "镜头补偿" in detail_text and "T00001 在 T00002 前" in detail_text
+
+        # Open Track Review panel on real analyzed DB and confirm physics law line renders
+        studio.db = db
+        studio.complete = True
+        studio.open_review()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            root.update()
+            if studio.review_id is not None:
+                break
+            time.sleep(0.05)
+        assert studio.review_id is not None
+        labels = [w.cget("text") for w in studio.panel.winfo_children() if isinstance(w, gui.tk.Label)]
+        assert any("物理规律" in text for text in labels)
+    finally:
+        root.destroy()

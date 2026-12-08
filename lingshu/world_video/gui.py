@@ -22,6 +22,7 @@ from .session import (
     export,
     get_frames,
     minimum_roi_side,
+    review_physics,
     review_tracks,
     session_info,
     simulate,
@@ -38,13 +39,35 @@ POLICIES = {
     "world": "世界图",
     "kinematic": "物理动力",
     "damped": "阻尼速度",
+    "ego_hold": "镜头静止补偿",
+    "ego_kinematic": "镜头补偿动力",
     "ensemble": "模型融合",
+}
+PHYSICS_LABELS = {
+    "static": "静止",
+    "uniform": "匀速直线",
+    "accelerated": "匀加速",
+    "projectile": "重力抛体",
+    "damped": "阻尼减速",
+    "circular": "平面圆周",
+    "insufficient_samples": "样本不足",
 }
 INK = "#212722"
 PAPER = "#f4f5ef"
 ACCENT = "#176954"
 MINT = "#79dfb5"
 AMBER = "#ffbf64"
+CORAL = "#ff8566"
+
+
+def _iter_roi_boxes(roi):
+    if not roi:
+        return []
+    if isinstance(roi, (list, tuple)) and len(roi) == 4 and all(isinstance(v, (int, float)) for v in roi):
+        return [list(roi)]
+    if isinstance(roi, (list, tuple)) and all(isinstance(b, (list, tuple)) and len(b) == 4 for b in roi):
+        return [list(b) for b in roi]
+    return []
 
 
 def clock_text(t):
@@ -452,11 +475,18 @@ class Studio:
         minimum = minimum_roi_side(MODES[self.mode.get()])
         if min(box[2:]) >= minimum:
             self.close_panel()
-            self.roi = box
+            append_multi = bool(getattr(e, "state", 0) & 0x0001) and bool(self.roi)
+            if append_multi:
+                existing = _iter_roi_boxes(self.roi)
+                existing.append(box)
+                self.roi = existing
+                self.status.set(f"已选定 {len(existing)} 个目标框（Shift+拖拽可继续追加）")
+            else:
+                self.roi = box
+                self.status.set(f"目标框已选定  ·  {box[2]} × {box[3]} px（Shift+拖拽可追加多目标）")
             self.db = None
             self.complete = False
             self.reset_controls()
-            self.status.set(f"目标框已选定  ·  {box[2]} × {box[3]} px")
         self.paint()
 
     def run_or_pause(self):
@@ -614,18 +644,36 @@ class Studio:
                 if isinstance(depth, dict) and "relative_depth" in depth
                 else ""
             )
+            cam = (self.record or {}).get("camera")
+            cam_line = (
+                f"\n镜头补偿  dx={cam['dx']:+.1f}, dy={cam['dy']:+.1f} px"
+                if isinstance(cam, dict) and cam.get("valid") and (abs(cam.get("dx", 0.0)) >= 0.25 or abs(cam.get("dy", 0.0)) >= 0.25)
+                else ""
+            )
+            occ_lines = []
+            for inter in (self.record or {}).get("interactions") or []:
+                if inter.get("front_id") and (obj["id"] in inter.get("pair", [])):
+                    occ_lines.append(f"{inter['front_id']} 在 {inter['back_id']} 前")
+            occ_line = ("\n遮挡序  " + "；".join(occ_lines[:2])) if occ_lines else ""
             self.details.set(
                 f"下一帧  ({x:.1f}, {y:.1f})\n预测方式  {policy_label}\n经验误差半径  {obj['radius_px']:.1f} px\n上帧误差  "
                 + ("待验证" if err is None else f"{err:.1f} px")
                 + depth_line
+                + cam_line
+                + occ_line
             )
         else:
             lost = (self.record or {}).get("unseen", [])
-            self.details.set(
-                "未观测到  " + ", ".join(lost)
-                if lost
-                else ("本帧没有观察" if self.record else "等待分析")
-            )
+            latent = (self.record or {}).get("latent") or {}
+            if lost:
+                parts = []
+                for eid in lost:
+                    lat = latent.get(eid) or {}
+                    occ = lat.get("occluded_by")
+                    parts.append(f"{eid}（被 {occ} 遮挡）" if occ else eid)
+                self.details.set("遮挡外推  " + "，".join(parts))
+            else:
+                self.details.set("本帧没有观察" if self.record else "等待分析")
 
     def paint(self):
         if self.frame is None:
@@ -666,16 +714,43 @@ class Studio:
             py = oy + py * s
             c.create_line(px - 5, py, px + 5, py, fill=AMBER, width=2)
             c.create_line(px, py - 5, px, py + 5, fill=AMBER, width=2)
-        if self.roi and self.number == 0 and not objects:
-            x, y, bw, bh = self.roi
-            c.create_rectangle(
-                ox + x * s,
-                oy + y * s,
-                ox + (x + bw) * s,
-                oy + (y + bh) * s,
-                outline=MINT,
+        for eid, lat in ((self.record or {}).get("latent") or {}).items():
+            ex, ey = lat["expected_xy"]
+            rad = max(4.0, float(lat.get("radius_px", 8.0)) * s)
+            lx, ly = ox + ex * s, oy + ey * s
+            c.create_oval(
+                lx - rad,
+                ly - rad,
+                lx + rad,
+                ly + rad,
+                outline=CORAL,
                 width=2,
+                dash=(4, 3),
             )
+            c.create_line(lx - 4, ly, lx + 4, ly, fill=CORAL, width=1)
+            c.create_line(lx, ly - 4, lx, ly + 4, fill=CORAL, width=1)
+            occ = lat.get("occluded_by")
+            tag = f"{eid} ← {occ}" if occ else f"{eid} 遮挡外推"
+            c.create_text(lx + 4, ly - rad - 2, text=tag, fill=CORAL, anchor="sw")
+        if self.roi and self.number == 0 and not objects:
+            boxes = _iter_roi_boxes(self.roi)
+            for idx, (x, y, bw, bh) in enumerate(boxes):
+                c.create_rectangle(
+                    ox + x * s,
+                    oy + y * s,
+                    ox + (x + bw) * s,
+                    oy + (y + bh) * s,
+                    outline=MINT,
+                    width=2,
+                )
+                if len(boxes) > 1:
+                    c.create_text(
+                        ox + x * s + 3,
+                        oy + y * s + 2,
+                        text=f"T{idx + 1:05d}",
+                        fill=MINT,
+                        anchor="nw",
+                    )
 
     def playback_record(self, n):
         try:
@@ -890,6 +965,11 @@ class Studio:
         def read():
             try:
                 report = review_tracks(db, stop=cancel.is_set)
+                try:
+                    phys = review_physics(db)
+                    report = dict(report, physics=phys.get("tracks", {}))
+                except self.session_errors:
+                    report = dict(report, physics={})
             except self.session_errors as exc:
                 report = str(exc)
             if not cancel.is_set():
@@ -961,8 +1041,15 @@ class Studio:
             track = tracks[self.review_id]
             worst = track["peak_error"]
             error = f"最大误差 {worst['error_px']:.1f} px · 第 {worst['frame']} 帧" if worst else "暂无已验证误差"
+            pinfo = (report.get("physics") or {}).get(self.review_id)
+            phys_line = ""
+            if isinstance(pinfo, dict) and pinfo.get("kind") and pinfo["kind"] != "insufficient_samples":
+                kind_zh = PHYSICS_LABELS.get(pinfo["kind"], pinfo["kind"])
+                rms = pinfo.get("residual_rms")
+                rms_str = f" (rms {rms:.2f})" if isinstance(rms, (int, float)) else ""
+                phys_line = f"\n物理规律 {kind_zh}{rms_str}"
             details.set(f"{track['label']}  ·  观测 {track['observations']} 帧\n"
-                        f"首帧 {track['first_frame']}  ·  末次观测 {track['last_frame']}\n{error}")
+                        f"首帧 {track['first_frame']}  ·  末次观测 {track['last_frame']}\n{error}{phys_line}")
             peak.configure(state="normal" if worst else "disabled")
             gap_count.set(f"未观测区间（{len(track['gaps'])}）")
             gaps.selection_clear(0, "end")

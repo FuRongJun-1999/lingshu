@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 
+from lingshu.world import physics as world_physics
 from lingshu.world.forecast_evaluation import ForecastComparison
 from .engine import VideoWorld
 from .geometry import MIN_TARGET_SIDE, MIN_VERIFIED_TARGET_SIDE, center
@@ -221,6 +222,330 @@ def _review_forecasts(con, info, track_id=None, *, start=0, end=None):
         raise ValueError(f"指定预测区间内没有目标 {track_id}")
     return {"start_frame": start, "end_frame": end, "last_frame": last, "complete": info["complete"],
             "track": track_id, "group_by": "forecast_mode", **scores.report()}
+
+
+def _invert_affine_2x3(mat):
+    """Exact inverse of a 2D affine matrix [m00, m01, m02, m10, m11, m12]."""
+    m00, m01, m02, m10, m11, m12 = [float(v) for v in mat]
+    det = m00 * m11 - m01 * m10
+    if not math.isfinite(det) or abs(det) < 1e-9:
+        return None
+    inv_det = 1.0 / det
+    i00 = m11 * inv_det
+    i01 = -m01 * inv_det
+    i10 = -m10 * inv_det
+    i11 = m00 * inv_det
+    i02 = -(i00 * m02 + i01 * m12)
+    i12 = -(i10 * m02 + i11 * m12)
+    out = [i00, i01, i02, i10, i11, i12]
+    return out if all(math.isfinite(v) for v in out) else None
+
+
+def _compose_affine_2x3(a, b):
+    """Return affine composition A(B(x)) for 6-element 2x3 matrices."""
+    return [
+        a[0] * b[0] + a[1] * b[3],
+        a[0] * b[1] + a[1] * b[4],
+        a[0] * b[2] + a[1] * b[5] + a[2],
+        a[3] * b[0] + a[4] * b[3],
+        a[3] * b[1] + a[4] * b[4],
+        a[3] * b[2] + a[4] * b[5] + a[5],
+    ]
+
+
+def _apply_affine_2x3(mat, pt):
+    x, y = float(pt[0]), float(pt[1])
+    return (mat[0] * x + mat[1] * y + mat[2], mat[3] * x + mat[4] * y + mat[5])
+
+
+def _fit_track_physics(segment, height, fps, *, horizon=5, pixels_per_meter=None):
+    """Fit lingshu.world.physics motion laws to a contiguous track segment (fail-closed)."""
+    n_pts = len(segment)
+    first_n, last_n = segment[0][0], segment[-1][0]
+    if n_pts < 4:
+        return {
+            "kind": "insufficient_samples",
+            "reason": f"连续观测仅 {n_pts} 帧（至少需要 4 帧才做物理定律拟合）",
+            "segment_frames": [first_n, last_n],
+            "n_samples": n_pts,
+            "calibrated": pixels_per_meter is not None,
+            "units": "meters" if pixels_per_meter is not None else "pixels",
+            "residual_rms": None,
+            "residuals": {},
+            "parameters": {},
+            "ballistic_like": False,
+            "predicted_world_xy": None,
+        }
+
+    scale_inv = (1.0 / float(pixels_per_meter)) if pixels_per_meter is not None else 1.0
+    dt_fallback = 1.0 / max(1.0, float(fps))
+    samples_y_up = []
+    prev_t = None
+    for idx, (fn, pts, wx, wy) in enumerate(segment):
+        t = float(pts) if isinstance(pts, (int, float)) and math.isfinite(float(pts)) else fn * dt_fallback
+        if prev_t is not None and t <= prev_t:
+            t = prev_t + dt_fallback
+        prev_t = t
+        samples_y_up.append((t, (wx * scale_inv, (height - wy) * scale_inv, 0.0)))
+
+    rel_gain = 1.6
+    abs_tol = 1e-9
+    calibrated = pixels_per_meter is not None
+    if calibrated:
+        cls = world_physics.classify(samples_y_up, gravity=world_physics.DEFAULT_G, up=1, rel_gain=rel_gain, abs_tol=abs_tol)
+        best_kind = cls["kind"]
+        best_model = cls["model"]
+        reason = cls["reason"]
+        residuals = {k: round(float(v), 6) for k, v in cls["residuals"].items()}
+        best_r = float(best_model["residual_rms"])
+    else:
+        # Uncalibrated pixel trajectories: never assert metric g = 9.80665 m/s^2!
+        models = {}
+        raw_res = {}
+        for kind in ("static", "uniform", "accelerated", "damped"):
+            try:
+                m = world_physics.fit_model(kind, samples_y_up, up=1)
+                models[kind] = m
+                raw_res[kind] = float(m["residual_rms"])
+            except world_physics.PhysicsError:
+                continue
+        best_kind = "static"
+        best_model = models["static"]
+        best_r = raw_res["static"]
+        reason = f"无标定像素轨迹：静止基线 rms={best_r:.4g}"
+        if best_r > abs_tol:
+            for kind in ("uniform", "accelerated"):
+                if kind in raw_res and best_r > abs_tol and raw_res[kind] * rel_gain <= best_r:
+                    best_kind, best_model, best_r = kind, models[kind], raw_res[kind]
+                    reason = f"无标定像素轨迹：{kind} 残差 rms={best_r:.4g} 显著优于更简模型（>={rel_gain}x）"
+                else:
+                    break
+            if "damped" in raw_res and best_r > abs_tol and raw_res["damped"] * rel_gain <= best_r:
+                prev_kind = best_kind
+                best_kind, best_model, best_r = "damped", models["damped"], raw_res["damped"]
+                reason = f"无标定像素轨迹：阻尼减速 rms={best_r:.4g} 显著优于 {prev_kind}（>={rel_gain}x）"
+        residuals = {k: round(float(v), 6) for k, v in raw_res.items()}
+
+    # Also test 2D image-plane circular orbit (up=2 -> XY plane perpendicular to Z).
+    try:
+        circ = world_physics.fit_circular(samples_y_up, up=2)
+        circ_r = float(circ["residual_rms"])
+        residuals["circular"] = round(circ_r, 6)
+        if best_r > abs_tol and circ_r * rel_gain <= best_r and abs(float(circ["omega"])) > 1e-3:
+            best_kind = "circular"
+            best_model = circ
+            best_r = circ_r
+            reason = f"平面圆周运动拟合 rms={circ_r:.4g} 显著优于直线/抛物模型（>={rel_gain}x）"
+    except world_physics.PhysicsError:
+        pass
+
+    ballistic_like = best_kind == "projectile"
+    if not calibrated and best_kind == "accelerated":
+        ax, ay = float(best_model["a"][0]), float(best_model["a"][1])
+        # In Y-up world coordinates, downward gravity means ay < 0 with small horizontal acceleration.
+        if ay < -1.0 and abs(ax) <= 0.25 * abs(ay):
+            ballistic_like = True
+
+    params = {}
+    for key in ("v0", "a", "k", "radius", "omega"):
+        if key in best_model:
+            val = best_model[key]
+            if isinstance(val, (tuple, list)):
+                params[key] = [round(float(x), 5) for x in val[:2]]
+            else:
+                params[key] = round(float(val), 5)
+
+    t_last = samples_y_up[-1][0]
+    t_future = t_last + float(horizon) * dt_fallback
+    pred_world_xy = None
+    try:
+        pos_f, _ = world_physics.predict_at(best_model, t_future)
+        pred_world_xy = [
+            round(float(pos_f[0]) / scale_inv, 4),
+            round(height - float(pos_f[1]) / scale_inv, 4),
+        ]
+    except world_physics.PhysicsError:
+        pred_world_xy = None
+
+    return {
+        "kind": best_kind,
+        "reason": reason,
+        "segment_frames": [first_n, last_n],
+        "n_samples": n_pts,
+        "calibrated": calibrated,
+        "units": "meters" if calibrated else "pixels",
+        "residual_rms": round(best_r, 6),
+        "residuals": residuals,
+        "parameters": params,
+        "ballistic_like": ballistic_like,
+        "predicted_world_xy": pred_world_xy,
+    }
+
+
+def review_physics(
+    db,
+    track_id=None,
+    *,
+    ego_compensated=True,
+    start=0,
+    end=None,
+    horizon=5,
+    pixels_per_meter=None,
+):
+    """Fit lingshu.world.physics laws to committed video trajectories in one snapshot."""
+    if type(start) is not int or start < 0 or (end is not None and (type(end) is not int or end < start)):
+        raise ValueError("物理分析起止帧必须是递增或相等的非负整数")
+    if type(horizon) is not int or not 1 <= horizon <= 60:
+        raise ValueError("物理预测步数 horizon 必须在 1..60 之间")
+    if pixels_per_meter is not None:
+        if (
+            type(pixels_per_meter) is bool
+            or not isinstance(pixels_per_meter, (int, float))
+            or not math.isfinite(float(pixels_per_meter))
+            or float(pixels_per_meter) <= 0.0
+        ):
+            raise ValueError("pixels_per_meter 必须为有限正数")
+    with closing(connect(db, True)) as con:
+        con.execute("BEGIN")
+        return _review_physics(
+            con,
+            _session_info(con),
+            track_id,
+            ego_compensated=ego_compensated,
+            start=start,
+            end=end,
+            horizon=horizon,
+            pixels_per_meter=pixels_per_meter,
+        )
+
+
+def _review_physics(
+    con,
+    info,
+    track_id=None,
+    *,
+    ego_compensated=True,
+    start=0,
+    end=None,
+    horizon=5,
+    pixels_per_meter=None,
+):
+    last = info["last_frame"]
+    if end is None:
+        end = last
+    if end > last or (start > last and not (start == 0 and last == -1)):
+        raise ValueError("物理分析区间超出已提交的视频帧")
+
+    height = float(info.get("height", 1.0))
+    fps = float(info.get("fps", 25.0))
+    identity = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
+    world_from_frame = identity
+    ego_active = False
+    cam_epoch = 0
+    frame_transforms = {}
+    ego_frames_used = 0
+    segments_by_track = {}
+    labels_by_track = {}
+    obs_world_by_frame = {}
+
+    query_end = min(end + horizon, last)
+    for n, line in con.execute(
+        "SELECT n, record FROM frames WHERE n BETWEEN ? AND ? ORDER BY n", (start, query_end)
+    ):
+        row = json.loads(line)
+        pts = row.get("time")
+        cam = row.get("camera") if ego_compensated else None
+        broke_camera = False
+        if ego_compensated and n > start:
+            if isinstance(cam, dict) and cam.get("valid") and isinstance(cam.get("matrix"), list) and len(cam["matrix"]) == 6:
+                inv = _invert_affine_2x3(cam["matrix"])
+                if inv is not None:
+                    world_from_frame = _compose_affine_2x3(world_from_frame, inv)
+                    ego_frames_used += 1
+                    ego_active = True
+                elif ego_active:
+                    world_from_frame = identity
+                    ego_active = False
+                    broke_camera = True
+                    cam_epoch += 1
+            elif isinstance(cam, dict) and ego_active:
+                # Only split segments when valid camera tracking actually drops out (e.g. shot cut),
+                # not when every frame is continuously unestimated (e.g. static featureless scenes).
+                world_from_frame = identity
+                ego_active = False
+                broke_camera = True
+                cam_epoch += 1
+        frame_transforms[n] = list(world_from_frame)
+
+        for obj in row.get("objects", []):
+            eid = obj["id"]
+            if track_id is not None and eid != track_id:
+                continue
+            labels_by_track[eid] = obj["label"]
+            loc = center(obj["box"])
+            wx, wy = _apply_affine_2x3(world_from_frame, loc)
+            obs_world_by_frame[(eid, n)] = (cam_epoch, wx, wy)
+            if n > end:
+                continue
+            segs = segments_by_track.setdefault(eid, [])
+            if not segs or broke_camera or segs[-1][1][-1][0] != n - 1:
+                segs.append((cam_epoch, [(n, pts, wx, wy)]))
+            else:
+                segs[-1][1].append((n, pts, wx, wy))
+
+    if track_id is not None and track_id not in labels_by_track:
+        raise ValueError(f"指定区间内没有目标 {track_id}")
+
+    tracks_out = {}
+    for eid in sorted(labels_by_track):
+        segs = segments_by_track.get(eid, [])
+        if segs:
+            best_epoch, best_seg = max(segs, key=lambda item: (len(item[1]), item[1][-1][0]))
+        else:
+            best_epoch, best_seg = 0, []
+        fit = _fit_track_physics(
+            best_seg, height, fps, horizon=horizon, pixels_per_meter=pixels_per_meter
+        )
+        target_frame = (best_seg[-1][0] + horizon) if best_seg else None
+        future_check = None
+        if target_frame is not None and fit["predicted_world_xy"] is not None:
+            if target_frame > last:
+                future_check = {"status": "beyond_end" if info["complete"] else "pending", "target_frame": target_frame}
+            elif (eid, target_frame) in obs_world_by_frame:
+                obs_epoch, obs_wx, obs_wy = obs_world_by_frame[(eid, target_frame)]
+                if obs_epoch != best_epoch:
+                    future_check = {"status": "camera_break", "target_frame": target_frame}
+                else:
+                    obs_w = (obs_wx, obs_wy)
+                    err_px = math.dist(fit["predicted_world_xy"], obs_w)
+                    hold_err_px = math.dist((best_seg[-1][2], best_seg[-1][3]), obs_w)
+                    future_check = {
+                        "status": "observed",
+                        "target_frame": target_frame,
+                        "error_px": round(err_px, 4),
+                        "hold_error_px": round(hold_err_px, 4),
+                    }
+            else:
+                future_check = {"status": "unobserved", "target_frame": target_frame}
+        tracks_out[eid] = dict(
+            label=labels_by_track[eid],
+            horizon=horizon,
+            future_check=future_check,
+            **fit,
+        )
+
+    return {
+        "start_frame": start,
+        "end_frame": end,
+        "last_frame": last,
+        "complete": info["complete"],
+        "track": track_id,
+        "ego_compensated": bool(ego_compensated),
+        "ego_frames_used": ego_frames_used,
+        "calibrated": pixels_per_meter is not None,
+        "units": "meters" if pixels_per_meter is not None else "pixels",
+        "tracks": tracks_out,
+    }
 
 
 def _future_observation(con, number, end, source_id, info):
@@ -449,6 +774,7 @@ def sync_memory(db, memory, *, source="world_video"):
         info = _session_info(con)
         fc = _review_forecasts(con, info)
         trk = _review_tracks(con)
+        phys = _review_physics(con, info) if info["last_frame"] >= 0 else {"tracks": {}}
         for n, line in con.execute("SELECT n, record FROM frames ORDER BY n"):
             row = json.loads(line)
             for obj in row.get("objects", []):
@@ -590,6 +916,39 @@ def sync_memory(db, memory, *, source="world_video"):
             )
             episode_ids.append(ep.id)
 
+        physics_laws = {}
+        for eid, pinfo in sorted((phys.get("tracks") or {}).items()):
+            kind = pinfo.get("kind")
+            if not kind or kind == "insufficient_samples" or pinfo.get("n_samples", 0) < 6:
+                continue
+            physics_laws[eid] = kind
+            if len(physics_laws) <= 3:
+                ep = engine.add_perception(
+                    content=(
+                        f"视频物理规律拟合: 目标{eid}({pinfo['label']}) "
+                        f"模型={kind} rms={pinfo['residual_rms']} "
+                        f"(连续{pinfo['n_samples']}帧, ego_compensated={phys.get('ego_compensated')}, calibrated={pinfo['calibrated']})"
+                    ),
+                    modality="text",
+                    spatial_coordinates={
+                        "track_id": eid,
+                        "kind": kind,
+                        "residual_rms": pinfo["residual_rms"],
+                        "n_samples": pinfo["n_samples"],
+                        "parameters": pinfo["parameters"],
+                        "ballistic_like": pinfo["ballistic_like"],
+                        "calibrated": pinfo["calibrated"],
+                        "ego_compensated": bool(phys.get("ego_compensated")),
+                    },
+                    condition_space=cs,
+                    importance=0.72,
+                    tags=["world_video", "video_episode", "physics_law", f"law:{kind}", f"mode:{info['mode']}", session_key],
+                    entities=[eid],
+                    skip_dedup=True,
+                    source=source,
+                )
+                episode_ids.append(ep.id)
+
         gap_recorded = None
         if verified > 0 and coverage is not None:
             surprise_rate = max(0.0, min(1.0, 1.0 - coverage))
@@ -603,6 +962,7 @@ def sync_memory(db, memory, *, source="world_video"):
             "empirical_coverage": coverage,
             "recommended_mode": recommended,
             "radius_scale": radius_scale,
+            "physics_laws": physics_laws,
         }
     finally:
         if owned and hasattr(engine, "close"):
@@ -616,7 +976,7 @@ def analyze(source, db, mode="objects", roi=None, stop=None, progress=None, limi
 
 def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memory=None):
     import cv2
-    from .perception import ObjectDetector, RegionTracker, shape_observations
+    from .perception import CameraMotionEstimator, ObjectDetector, RegionTracker, shape_observations
 
     source, db = Path(source).resolve(), Path(db).resolve()
     if mode not in ("objects", "shapes", *REGION_MODES) or source == db:
@@ -685,6 +1045,7 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
         if done:
             return session_info(db)
         world = VideoWorld(w, h, data.get("world"), priors=stored.get("priors"))
+        camera = CameraMotionEstimator(data.get("camera"))
         target = None
         targets = None
         if mode == "target":
@@ -744,6 +1105,24 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
                 return ok, frame, extract_native_features(frame) if ok else None
 
         detector = ObjectDetector() if mode == "objects" else None
+        parallel_targets = (
+            targets is not None
+            and len(targets) >= 2
+            and (
+                (native and all(tracker._v2 is not None for tracker in targets))
+                or mode == "target"
+            )
+        )
+        target_pool = (
+            resources.enter_context(
+                ThreadPoolExecutor(
+                    max_workers=min(len(targets), 4),
+                    thread_name_prefix="world-video-targets",
+                )
+            )
+            if parallel_targets
+            else None
+        )
         if last >= 0:
             epoch = last - last % world.EPOCH
             for number, rec in con.execute(
@@ -777,6 +1156,7 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
             state = {
                 "world": world.state(),
                 "region": target.state() if target else None,
+                "camera": camera.state(),
                 "time": previous,
             }
             if targets is not None:
@@ -820,22 +1200,46 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
             # Sample this frame's PTS first and join the reader before releasing it.
             if decoder is not None and (limit is None or count + 1 < limit):
                 upcoming = decoder.submit(read_native)
+            exclude_boxes = [
+                track["box"] for track in world.tracks.values() if "box" in track
+            ]
+            cam_motion = camera.update(frame, exclude_boxes=exclude_boxes)
             if native:
                 if targets is not None:
                     shared_features = features if features is not None else extract_native_features(frame)
+                    if target_pool is not None:
+                        futures = [
+                            target_pool.submit(
+                                tracker.observe,
+                                frame,
+                                features=shared_features[tracker._v2 is not None],
+                            )
+                            for tracker in targets
+                        ]
+                        per_target = [fut.result() for fut in futures]
+                    else:
+                        per_target = [
+                            tracker.observe(frame, features=shared_features[tracker._v2 is not None])
+                            for tracker in targets
+                        ]
                     readings = []
-                    for idx, tracker in enumerate(targets):
+                    for idx, items in enumerate(per_target):
                         tid = f"T{idx + 1:05d}"
-                        for item in tracker.observe(frame, features=shared_features[tracker._v2 is not None]):
+                        for item in items:
                             readings.append(dict(item, template_id=tid))
                 else:
                     target_features = None if features is None else features[target._v2 is not None]
                     readings = target.observe(frame, features=target_features)
             elif targets is not None:
+                if target_pool is not None:
+                    futures = [target_pool.submit(tracker.observe, frame) for tracker in targets]
+                    per_target = [fut.result() for fut in futures]
+                else:
+                    per_target = [tracker.observe(frame) for tracker in targets]
                 readings = []
-                for idx, tracker in enumerate(targets):
+                for idx, items in enumerate(per_target):
                     tid = f"T{idx + 1:05d}"
-                    for item in tracker.observe(frame):
+                    for item in items:
                         readings.append(dict(item, template_id=tid))
             elif target:
                 readings = target.observe(frame)
@@ -843,7 +1247,7 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
                 readings = detector(frame)
             else:
                 readings = shape_observations(frame)
-            rec = world.step(n, previous, readings)
+            rec = world.step(n, previous, readings, camera_motion=cam_motion)
             con.execute("INSERT INTO frames VALUES(?,?)", (n, encode(rec)))
             n += 1
             count += 1

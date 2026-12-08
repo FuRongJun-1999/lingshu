@@ -8,7 +8,46 @@ from lingshu.world.time_core import cred_blend, cred_factor
 from lingshu.world.world_model import UnifiedWorldModel
 from .geometry import center, iou
 
-FORECAST_MODES = ("hold", "velocity", "world", "recent", "kinematic", "damped", "ensemble")
+FORECAST_MODES = (
+    "hold",
+    "velocity",
+    "world",
+    "recent",
+    "kinematic",
+    "damped",
+    "ego_hold",
+    "ego_kinematic",
+    "ensemble",
+)
+
+
+def _apply_camera(point, camera_motion):
+    """Warp a 2D pixel coordinate by a validated prev->cur similarity matrix."""
+    if not isinstance(camera_motion, dict) or not camera_motion.get("valid"):
+        return [float(point[0]), float(point[1])]
+    mat = camera_motion.get("matrix")
+    if not isinstance(mat, (list, tuple)) or len(mat) != 6:
+        return [float(point[0]), float(point[1])]
+    x, y = float(point[0]), float(point[1])
+    nx = mat[0] * x + mat[1] * y + mat[2]
+    ny = mat[3] * x + mat[4] * y + mat[5]
+    if not (math.isfinite(nx) and math.isfinite(ny)):
+        return [x, y]
+    return [nx, ny]
+
+
+def _camera_is_moving(camera_motion):
+    if not isinstance(camera_motion, dict) or not camera_motion.get("valid"):
+        return False
+    dx = float(camera_motion.get("dx", 0.0))
+    dy = float(camera_motion.get("dy", 0.0))
+    scale = float(camera_motion.get("scale", 1.0))
+    rot = float(camera_motion.get("rotation_rad", 0.0))
+    return (
+        math.hypot(dx, dy) >= 0.75
+        or abs(scale - 1.0) >= 0.008
+        or abs(rot) >= 0.008
+    )
 
 
 def _error_radius(residuals, box, radius_scale=1.0):
@@ -166,21 +205,47 @@ class VideoWorld:
             for key, p in native.items()
         }
 
-    def _latent_prediction(self, track, gap):
+    def _latent_prediction(self, track, gap, *, camera_motion=None):
         """Bounded exponentially-damped latent rollout for an unseen track (never fabricated as observed)."""
         last = track["path"][-1]
+        base_radius = track.get("radius", max(3.0, 0.25 * max(track["box"][2:])))
+        ego_step = track.get("ego_step")
+        if ego_step is None:
+            ego_step = [track["forecast"][0] - last[1], track["forecast"][1] - last[2]]
+        speed = math.hypot(ego_step[0], ego_step[1])
+        latent_radius = round(base_radius + gap * max(1.5, 0.35 * speed), 4)
+        if camera_motion is not None and camera_motion.get("valid"):
+            prev_xy = track.get("latent_xy") if gap > 1 else last[1:3]
+            if prev_xy is None:
+                prev_xy = last[1:3]
+            warped = _apply_camera(prev_xy, camera_motion)
+            if gap <= len(track["path"]):
+                factor = cred_factor(0.08, float(gap - 1))
+                pred_xy = [warped[0] + factor * ego_step[0], warped[1] + factor * ego_step[1]]
+            else:
+                pred_xy = warped
+            expected = _clamp_point(pred_xy, self.width, self.height)
+            dx, dy = expected[0] - last[1], expected[1] - last[2]
+            return expected, dx, dy, latent_radius
+        if gap > 1 and track.get("latent_xy") is not None:
+            prev_xy = track["latent_xy"]
+            if gap <= len(track["path"]):
+                factor = cred_factor(0.08, float(gap - 1))
+                pred_xy = [prev_xy[0] + factor * ego_step[0], prev_xy[1] + factor * ego_step[1]]
+            else:
+                pred_xy = list(prev_xy)
+            expected = _clamp_point(pred_xy, self.width, self.height)
+            dx, dy = expected[0] - last[1], expected[1] - last[2]
+            return expected, dx, dy, latent_radius
         steps = min(gap, len(track["path"]))
         scale = _damped_rollout_steps(steps, decay_rate=0.08)
         step_dx = track["forecast"][0] - last[1]
         step_dy = track["forecast"][1] - last[2]
         dx, dy = scale * step_dx, scale * step_dy
         expected = _clamp_point([last[1] + dx, last[2] + dy], self.width, self.height)
-        speed = math.hypot(step_dx, step_dy)
-        base_radius = track.get("radius", max(3.0, 0.25 * max(track["box"][2:])))
-        latent_radius = round(base_radius + gap * max(1.5, 0.35 * speed), 4)
         return expected, dx, dy, latent_radius
 
-    def associate(self, number, detections):
+    def associate(self, number, detections, *, camera_motion=None):
         edges = []
         fixed = {d["template_id"] for d in detections if d.get("template_id")}
         candidates = {}
@@ -194,16 +259,19 @@ class VideoWorld:
             gap = number - last[0]
             if gap > self.MAX_GAP:
                 continue
-            # Across a short occlusion continue damped motion for at most observed history length.
-            expected, dx, dy, _ = self._latent_prediction(t, gap)
+            # Across a short occlusion continue damped motion (with camera ego-motion when available).
+            expected, dx, dy, _ = self._latent_prediction(t, gap, camera_motion=camera_motion)
             x, y, w, h = t["box"]
             projected = [x + dx, y + dy, w, h]
             limit = max(18.0, max(w, h) * (1.25 + 0.12 * gap))
             for j, box, loc in candidates[t["label"]]:
                 cost = _association_cost(box, loc, projected, expected, limit)
                 if gap > 1:
-                    # Allow a target that stopped while it was out of sight.
-                    stopped = _association_cost(box, loc, t["box"], last[1:3], limit)
+                    # Allow a target that stopped in scene coordinates while out of sight.
+                    base_stopped = t.get("stopped_xy") or last[1:3]
+                    stopped_ref = _apply_camera(base_stopped, camera_motion)
+                    sdx, sdy = stopped_ref[0] - last[1], stopped_ref[1] - last[2]
+                    stopped = _association_cost(box, loc, [x + sdx, y + sdy, w, h], stopped_ref, limit)
                     cost = min(cost, stopped + 0.65)
                 if math.isfinite(cost):
                     edges.append((cost, ti, j))
@@ -361,8 +429,10 @@ class VideoWorld:
                 )
         return interactions
 
-    def step(self, number, pts, detections):
-        readings = self.associate(number, detections)
+    def step(self, number, pts, detections, *, camera_motion=None):
+        cam_valid = isinstance(camera_motion, dict) and bool(camera_motion.get("valid"))
+        cam_moving = _camera_is_moving(camera_motion)
+        readings = self.associate(number, detections, camera_motion=camera_motion)
         native = self.project(number, readings)
         radius_scale = self.priors.get("radius_scale", 1.0) if self.priors else 1.0
         prior_mode = self._prior_preferred_mode()
@@ -372,6 +442,7 @@ class VideoWorld:
             loc = center(obs["box"])
             prior = t.get("proposals", {})
             contiguous = bool(t["path"] and t["path"][-1][0] == number - 1)
+            prev_loc = t["path"][-1][1:3] if contiguous else None
             last_errs = {}
             if contiguous:
                 for name, guess in prior.items():
@@ -394,7 +465,10 @@ class VideoWorld:
                     t["residuals"] = []
                     t["errors"] = {}
                     t["path"] = []
+                    t["ego_v"] = []
                 t.pop("occluded_by", None)
+            t.pop("latent_xy", None)
+            t.pop("stopped_xy", None)
 
             score_val = float(obs.get("score", 1.0))
             if contiguous and "score_ema" in t:
@@ -435,6 +509,17 @@ class VideoWorld:
                 kinematic = [loc[j] + 0.75 * last_velocity[j] for j in (0, 1)]
             damped = [loc[j] + 0.50 * vel[j] for j in (0, 1)]
 
+            ego_hist = list(t.get("ego_v", [])) if contiguous else []
+            if contiguous and prev_loc is not None:
+                warped_prev = _apply_camera(prev_loc, camera_motion) if cam_valid else list(prev_loc)
+                ego_v_now = [loc[0] - warped_prev[0], loc[1] - warped_prev[1]]
+                ego_hist = (ego_hist + [ego_v_now])[-4:]
+            ego_vel = (
+                [median(v[j] for v in ego_hist) for j in (0, 1)]
+                if ego_hist
+                else [0.0, 0.0]
+            )
+
             prop = {
                 "hold": loc,
                 "velocity": [loc[j] + vel[j] for j in (0, 1)],
@@ -443,6 +528,20 @@ class VideoWorld:
                 "kinematic": kinematic,
                 "damped": damped,
             }
+            if cam_moving:
+                ego_hold = _apply_camera(loc, camera_motion)
+                if len(ego_hist) >= 2:
+                    ego_acc = [ego_hist[-1][j] - ego_hist[-2][j] for j in (0, 1)]
+                    ev_mag = max(math.hypot(*ego_hist[-1]), math.hypot(*ego_hist[-2]), 1.0)
+                    ea_mag = math.hypot(*ego_acc)
+                    if ea_mag > 1.5 * ev_mag:
+                        scale_ea = 1.5 * ev_mag / ea_mag
+                        ego_acc = [ego_acc[0] * scale_ea, ego_acc[1] * scale_ea]
+                    ego_next_local = [loc[j] + ego_hist[-1][j] + ego_acc[j] for j in (0, 1)]
+                else:
+                    ego_next_local = [loc[j] + ego_vel[j] for j in (0, 1)]
+                prop["ego_hold"] = ego_hold
+                prop["ego_kinematic"] = _apply_camera(ego_next_local, camera_motion)
             prop = {
                 k: _clamp_point(point, self.width, self.height)
                 for k, point in prop.items()
@@ -488,8 +587,17 @@ class VideoWorld:
                 if pm_err + 0.15 < 0.92 * hold_err:
                     mode = prior_mode
                     forecast = prop[prior_mode]
+            elif cam_moving and n_res >= 1:
+                # During cold start, only pure camera warp (ego_hold) may fire early;
+                # ego_kinematic waits for the standard n_res >= 3 verification gate.
+                eh_err = t["errors"].get("ego_hold", float("inf"))
+                hold_err = t["errors"].get("hold", 0.0)
+                if eh_err + 0.25 < 0.85 * hold_err:
+                    mode = "ego_hold"
+                    forecast = prop["ego_hold"]
 
             radius = _error_radius(t["residuals"], obs["box"], radius_scale=radius_scale)
+            ego_step = ego_vel if cam_valid else [forecast[0] - loc[0], forecast[1] - loc[1]]
             t.update(
                 path=path,
                 box=obs["box"],
@@ -501,6 +609,8 @@ class VideoWorld:
                 init_scale=init_scale,
                 looming=looming,
                 score_ema=score_ema,
+                ego_v=ego_hist,
+                ego_step=[round(ego_step[0], 5), round(ego_step[1], 5)],
             )
             obs.update(
                 next_xy=t["forecast"],
@@ -510,6 +620,8 @@ class VideoWorld:
                 native_next_xy=prop["world"],
                 depth=depth_info,
             )
+            if cam_valid:
+                obs["ego_velocity_px"] = [round(ego_vel[0], 4), round(ego_vel[1], 4)]
 
         observed = {r["id"] for r in readings}
         missing = []
@@ -526,15 +638,21 @@ class VideoWorld:
         for eid in missing:
             t = self.tracks[eid]
             gap = number - t["path"][-1][0]
-            expected, _, _, latent_radius = self._latent_prediction(t, gap)
+            expected, _, _, latent_radius = self._latent_prediction(t, gap, camera_motion=camera_motion)
+            t["latent_xy"] = expected
+            prev_stopped = t.get("stopped_xy") if gap > 1 else t["path"][-1][1:3]
+            if prev_stopped is None:
+                prev_stopped = t["path"][-1][1:3]
+            t["stopped_xy"] = _clamp_point(_apply_camera(prev_stopped, camera_motion), self.width, self.height) if cam_valid else list(prev_stopped)
             latent[eid] = {
                 "gap_frames": gap,
                 "expected_xy": expected,
                 "radius_px": latent_radius,
                 "observed": False,
                 "occluded_by": t.get("occluded_by"),
+                "ego_compensated": bool(cam_moving),
             }
-        return {
+        rec = {
             "n": number,
             "time": pts,
             "objects": readings,
@@ -542,3 +660,6 @@ class VideoWorld:
             "latent": latent,
             "interactions": interactions,
         }
+        if camera_motion is not None:
+            rec["camera"] = camera_motion
+        return rec
