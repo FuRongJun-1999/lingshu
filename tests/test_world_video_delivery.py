@@ -1172,6 +1172,25 @@ def test_desktop_opens_demo_and_shows_analysis_panels(video_backend):
         root.destroy()
 
 
+@pytest.mark.parametrize("has_ort,side,accepted", [(False, 5, False), (False, 8, True), (True, 5, True), (True, 4, False)])
+def test_desktop_verified_roi_matches_effective_backend(monkeypatch, video_backend, has_ort, side, accepted):
+    from lingshu.world_video import gui, native_tracker
+
+    monkeypatch.setattr(native_tracker, "find_spec", lambda _: object() if has_ort else None)
+    calls = []
+    studio = SimpleNamespace(
+        anchor=(10, 10), mapping=(0, 0, 1), frame=SimpleNamespace(shape=(80, 80, 3)),
+        mode=SimpleNamespace(get=lambda: "遮挡核验"), roi=None, db="previous",
+        complete=True, close_panel=lambda: calls.append("close"),
+        reset_controls=lambda: calls.append("reset"), paint=lambda: calls.append("paint"),
+        status=SimpleNamespace(set=lambda _: None),
+    )
+    gui.Studio.end_box(studio, SimpleNamespace(x=18, y=10 + side))
+    assert (studio.roi is not None) is accepted
+    assert studio.db == (None if accepted else "previous")
+    assert calls == (["close", "reset", "paint"] if accepted else ["paint"])
+
+
 def test_verified_small_roi_initializes_and_resumes(tmp_path, video_backend):
     from lingshu.world_video.native_tracker import VERIFIED_MODEL_VERSION
 

@@ -604,6 +604,11 @@ class _Observer:
         self._refresh_search()
 
 
+def verified_v12_available():
+    """与新建遮挡核验会话共用 ONNX Runtime 探测。"""
+    return find_spec("onnxruntime") is not None
+
+
 class NativeTracker:
     """Follow a single ROI using appearance, video-pair and aspect-preserving observers."""
 
@@ -623,7 +628,7 @@ class NativeTracker:
             return
         if state is None and (
             model == VERIFIED_MODEL_VERSION
-            or (model is None and verify_identity and find_spec("onnxruntime") is not None)
+            or (model is None and verify_identity and verified_v12_available())
         ):
             if find_spec("onnxruntime") is None:
                 raise ValueError("此会话需要 ONNX Runtime CPU，请安装 lingshu[video]")

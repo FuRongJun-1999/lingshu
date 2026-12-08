@@ -21,6 +21,16 @@ REGION_MODES = ("target", *NATIVE_MODES)
 MIN_INDEXED_RESUME = 96
 
 
+def minimum_roi_side(mode):
+    """新会话的框选下限与实际跟踪后端一致。"""
+    if mode == "native-verified":
+        from .native_tracker import verified_v12_available
+
+        if verified_v12_available():
+            return MIN_VERIFIED_TARGET_SIDE
+    return MIN_TARGET_SIDE
+
+
 def __getattr__(name):
     # Preserve historical session imports without loading the camera stack for readers.
     if name in ("ObjectDetector", "RegionTracker", "shape_observations"):

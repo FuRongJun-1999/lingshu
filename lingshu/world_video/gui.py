@@ -17,12 +17,11 @@ except ModuleNotFoundError as exc:
 
 from .perception import ASSETS
 from .session import (
-    MIN_TARGET_SIDE,
-    MIN_VERIFIED_TARGET_SIDE,
     REGION_MODES,
     analyze,
     export,
     get_frames,
+    minimum_roi_side,
     review_tracks,
     session_info,
     simulate,
@@ -442,11 +441,7 @@ class Studio:
             self.frame.shape[1],
             self.frame.shape[0],
         )
-        minimum = (
-            MIN_VERIFIED_TARGET_SIDE
-            if MODES[self.mode.get()] == "native-verified"
-            else MIN_TARGET_SIDE
-        )
+        minimum = minimum_roi_side(MODES[self.mode.get()])
         if min(box[2:]) >= minimum:
             self.close_panel()
             self.roi = box
