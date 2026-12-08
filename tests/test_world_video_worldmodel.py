@@ -764,3 +764,29 @@ def test_gui_multi_roi_latent_occlusion_and_physics_review(tmp_path):
         assert any("物理规律" in text for text in labels)
     finally:
         root.destroy()
+
+
+
+def test_review_physics_excludes_tracks_only_seen_after_fit_window(tmp_path):
+    from contextlib import closing
+
+    db = tmp_path / "future-only.sqlite"
+    info = {"schema": 1, "sha256": "0" * 64, "mode": "objects", "roi": None,
+            "source": "synthetic.avi", "fps": 20.0, "width": 320, "height": 240,
+            "advertised_frames": 10}
+    with closing(session.connect(db)) as con, con:
+        con.execute("INSERT INTO session VALUES(1,?,9,'{}',1)", (session.encode(info),))
+        for n in range(10):
+            objects = [{"id": "T00001", "label": "present", "box": [2 * n, 10, 4, 4]}]
+            if n > 5:
+                objects.append({"id": "T00002", "label": "future-only", "box": [30, 30, 4, 4]})
+            con.execute("INSERT INTO frames VALUES(?,?)", (n, session.encode(
+                {"n": n, "time": n / 20, "objects": objects}
+            )))
+    report = session.review_physics(db, start=0, end=5, horizon=3)
+    assert set(report["tracks"]) == {"T00001"}
+    assert report["tracks"]["T00001"]["future_check"] == {
+        "status": "observed", "target_frame": 8, "error_px": 0.0, "hold_error_px": 6.0,
+    }
+    with pytest.raises(ValueError, match="T00002"):
+        session.review_physics(db, "T00002", start=0, end=5, horizon=3)

@@ -481,12 +481,12 @@ def _review_physics(
             eid = obj["id"]
             if track_id is not None and eid != track_id:
                 continue
-            labels_by_track[eid] = obj["label"]
             loc = center(obj["box"])
             wx, wy = _apply_affine_2x3(world_from_frame, loc)
             obs_world_by_frame[(eid, n)] = (cam_epoch, wx, wy)
             if n > end:
                 continue
+            labels_by_track[eid] = obj["label"]
             segs = segments_by_track.setdefault(eid, [])
             if not segs or broke_camera or segs[-1][1][-1][0] != n - 1:
                 segs.append((cam_epoch, [(n, pts, wx, wy)]))
@@ -498,11 +498,9 @@ def _review_physics(
 
     tracks_out = {}
     for eid in sorted(labels_by_track):
-        segs = segments_by_track.get(eid, [])
-        if segs:
-            best_epoch, best_seg = max(segs, key=lambda item: (len(item[1]), item[1][-1][0]))
-        else:
-            best_epoch, best_seg = 0, []
+        best_epoch, best_seg = max(
+            segments_by_track[eid], key=lambda item: (len(item[1]), item[1][-1][0])
+        )
         fit = _fit_track_physics(
             best_seg, height, fps, horizon=horizon, pixels_per_meter=pixels_per_meter
         )
