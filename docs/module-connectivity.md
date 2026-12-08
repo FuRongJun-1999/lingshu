@@ -44,7 +44,7 @@
 | `lingshu/core/component_resolver.py` | `core` | `main_chain`（核心主入口可达） | core.py | 1（`lingshu/core/core.py`） | 1 |
 | `lingshu/core/condition_normalize.py` | `core` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/core/verdict.py`） | 0 |
 | `lingshu/core/contradiction.py` | `core` | `main_chain`（核心主入口可达） | core.py | 1（`lingshu/core/core.py`） | 1 |
-| `lingshu/core/core.py` | `core` | `main_chain`（核心主入口可达） | core.py | 3（`lingshu/core/longterm_gate.py`, `lingshu/core/structure_service.py`, `lingshu/core/structure_writer.py`） | 21 |
+| `lingshu/core/core.py` | `core` | `main_chain`（核心主入口可达） | core.py | 4（`lingshu/core/longterm_gate.py`, `lingshu/core/structure_service.py`, `lingshu/core/structure_writer.py`, `lingshu/world_video/session.py`） | 21 |
 | `lingshu/core/evidence.py` | `core` | `main_chain`（核心主入口可达） | core.py | 2（`lingshu/core/core.py`, `lingshu/core/tms.py`） | 0 |
 | `lingshu/core/longterm_gate.py` | `core` | `main_chain`（核心主入口可达） | core.py | 1（`lingshu/core/core.py`） | 1 |
 | `lingshu/core/provenance.py` | `core` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |
@@ -203,7 +203,7 @@
 | `lingshu/world_video/identity.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world_video/native_tracker.py`） | 1 |
 | `lingshu/world_video/native_tracker.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world_video/session.py`） | 4 |
 | `lingshu/world_video/perception.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world_video/gui.py`, `lingshu/world_video/session.py`） | 3 |
-| `lingshu/world_video/session.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world_video/__main__.py`, `lingshu/world_video/gui.py`） | 5 |
+| `lingshu/world_video/session.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world_video/__main__.py`, `lingshu/world_video/gui.py`） | 6 |
 
 ## 四、包初始化模块（10 个 `__init__.py`）
 

@@ -38,7 +38,7 @@ python -m lingshu.world_video approach --target right --target-motion patrol --s
 
 点击开始分析并选择会话数据库。暂停会提交当前批次。重新打开会话时，请选择内容相同的源视频。工作台通过 SHA-256 校验视频内容。界面中的绿色框是本帧观测，黄色十字是下一帧预报。右栏显示上一次可验证预报的像素误差。误差半径来自近期观测残差，其覆盖率随场景变化。中间丢帧或目标消失时，未验证项保持空。
 
-工作台将保持位置、按最近三步的中位速度外推、沿最近一步位移外推 75% 和灵枢世界图作为下一帧的四种候选预测。连续观测积累三次误差后，才会依据已验证的误差选择其他预测。目标短暂消失时，工作台用先前的运动或最后出现的位置关联重新出现的目标，空缺帧保持未验证。每 48 帧重新建立一次局部世界图，历史观测逐帧保存在 SQLite 中。XY 为输入图像像素，视频没有提供深度或相机标定时不推断物理距离。
+工作台将保持位置（`hold`）、最近三步中位速度（`velocity`）、最近一步 75% 位移（`recent`）、灵枢世界图（`world`）、二阶有界加速度外推（`kinematic`）、阻尼速度（`damped`）以及按已验证误差加权的模型融合（`ensemble`）作为下一帧预测机制。连续观测积累三次误差后，才会依据已验证的误差选择其他预测；若提供来自时空记忆库的先验校准，则在首帧核验通过且实测优于保持位置时可提前切换。目标短暂消失时，工作台仅在 `latent` 中维护带指数阻尼与递增不确定半径的潜态期望（显式标记 `observed: false`，不编造未观测帧的已提交观测），并在多目标重叠或刚在另一可见目标旁消失时输出未标定的相对深度趋势与前后遮挡序（显式标记 `calibrated: false`）。每 48 帧重新建立一次局部世界图，历史观测逐帧保存在 SQLite 中。XY 为输入图像像素，视频没有提供深度或相机标定时不推断物理距离。
 
 在“轨迹复盘”里选择目标编号，可以跳到首次、末次观测和已验证预测误差最大的帧。误差相同取最早一帧。列表显示这个编号首次出现以后缺少观测的连续区间，首尾帧均计入。可以跳到缺失起点，已有后续观测时也可以跳到重现帧。打开复盘时只读取当时已提交的记录，暂停会话追加新帧后可重新打开刷新。
 
@@ -56,6 +56,11 @@ python -m lingshu.world_video approach --target right --target-motion patrol --s
 python -m lingshu.world_video analyze input.mp4 native.sqlite --mode native --roi 100 80 60 50
 python -m lingshu.world_video analyze input.mp4 longterm.sqlite --mode native-longterm --roi 100 80 60 50
 python -m lingshu.world_video analyze input.mp4 verified.sqlite --mode native-verified --roi 100 80 60 50
+# 多目标框选（可重复传入多个 --roi，每帧共享场景特征并分配稳定 T00001/T00002… 编号，可直接配合 simulate 与遮挡序）
+python -m lingshu.world_video analyze input.mp4 multi.sqlite --mode native-verified --roi 40 80 48 64 --roi 180 60 44 58
+# 闭环记忆核验与先验校准：把已提交残差与因果遮挡写入 SpacetimeMemoryEngine，并在后续会话冷启动时读取校准先验
+python -m lingshu.world_video sync-memory verified.sqlite brain_memory.sqlite
+python -m lingshu.world_video analyze next_clip.mp4 next.sqlite --mode native-verified --roi 90 70 55 50 --memory brain_memory.sqlite
 ```
 
 在解压目录运行。输入支持 OpenCV 随包 FFmpeg 可解码的视频。验收覆盖 AVI、WebM、Matroska 和 MP4。

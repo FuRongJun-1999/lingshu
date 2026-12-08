@@ -31,7 +31,15 @@ from .session import (
 
 MODES = {"常见物体": "objects", "框选跟踪": "target", "几何图形": "shapes",
          "原生框选": "native", "长时框选": "native-longterm", "遮挡核验": "native-verified"}
-POLICIES = {"hold": "保持位置", "velocity": "速度外推", "recent": "近期位移", "world": "世界图"}
+POLICIES = {
+    "hold": "保持位置",
+    "velocity": "速度外推",
+    "recent": "近期位移",
+    "world": "世界图",
+    "kinematic": "物理动力",
+    "damped": "阻尼速度",
+    "ensemble": "模型融合",
+}
 INK = "#212722"
 PAPER = "#f4f5ef"
 ACCENT = "#176954"
@@ -599,9 +607,17 @@ class Studio:
         if obj:
             x, y = obj["next_xy"]
             err = (obj["verified"] or {}).get("error_px")
+            policy_label = POLICIES.get(obj["mode"], obj["mode"])
+            depth = obj.get("depth")
+            depth_line = (
+                f"\n相对深度  {depth['relative_depth']:.2f} ({depth['depth_trend']})"
+                if isinstance(depth, dict) and "relative_depth" in depth
+                else ""
+            )
             self.details.set(
-                f"下一帧  ({x:.1f}, {y:.1f})\n预测方式  {POLICIES[obj['mode']]}\n经验误差半径  {obj['radius_px']:.1f} px\n上帧误差  "
+                f"下一帧  ({x:.1f}, {y:.1f})\n预测方式  {policy_label}\n经验误差半径  {obj['radius_px']:.1f} px\n上帧误差  "
                 + ("待验证" if err is None else f"{err:.1f} px")
+                + depth_line
             )
         else:
             lost = (self.record or {}).get("unseen", [])
