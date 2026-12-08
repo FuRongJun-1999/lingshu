@@ -26,7 +26,7 @@
 不重叠——本件只钉二阶特征，且自带不依赖既有守卫的夹具）：
   G1 与标准二阶差分逐字一致：构造 d1[-1]-d1[0] 与 d1[-1]-d1[-2] 取值不同的序列，
      断言 `_d_second()` == vals[-1] - 2·vals[-2] + vals[-3]（旧式在此处给出
-     d1[-1]-d1[0] = −0.15 ⇒ 红）。
+     d1[-1]-d1[0] = −0.12 ⇒ 红）。
   G2 **窗口起点无关**：在历史前面追加更早样本（使窗口首元素变化）后，最近三点的
      二阶差分不变；旧式随窗口首元素变化 ⇒ 红。
   G3 Δ²T 同根：`_trust_second()` 亦为标准二阶差分（经 trust_history 真写入路径）。
@@ -49,7 +49,9 @@ from lingshu.core.core import SpacetimeMemoryEngine  # noqa: E402
 
 def _gate_with_gap(vals):
     e = SpacetimeMemoryEngine(":memory:")
-    e._gap_history = [{"d_norm": v} for v in vals]
+    # 写入已提交样本，避免绕过运行缓存与 SQLite 的同步契约。
+    for value in vals:
+        e.record_info_gap(d_norm=value)
     return e, e._ensure_gate()
 
 
@@ -60,7 +62,7 @@ def _textbook(vals):
 
 def test_g1_matches_textbook_second_difference():
     """G1：Δ²D 必须等于最近一点的标准二阶差分（旧式给出跨窗差 ⇒ 红）。"""
-    vals = [0.0, 0.2, 0.4, 0.45, 0.5]
+    vals = [0.0, 0.2, 0.4, 0.45, 0.53]
     d1 = [vals[i + 1] - vals[i] for i in range(len(vals) - 1)]
     old = d1[-1] - d1[0]
     new = d1[-1] - d1[-2]
@@ -76,7 +78,7 @@ def test_g1_matches_textbook_second_difference():
 
 def test_g2_independent_of_window_start():
     """G2：二阶差分只依赖最近三点——在历史前面追加更早样本不得改变结果。"""
-    tail = [0.4, 0.45, 0.5]
+    tail = [0.4, 0.45, 0.53]
     _e1, g1 = _gate_with_gap([0.0, 0.2] + tail)      # 窗口首元素 0.0
     _e2, g2 = _gate_with_gap([0.35, 0.36] + tail)    # 窗口首元素 0.35（更近）
     v1, v2 = g1._d_second(), g2._d_second()

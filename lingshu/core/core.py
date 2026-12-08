@@ -7769,6 +7769,8 @@ class SpacetimeMemoryEngine:
         # 各持各的锁，竞态面仍在——issue 口径是「同一引擎实例多线程」
         # （复现即此形态），多实例属另一件。
         self._m5_dedup_lock = threading.RLock()
+        self._context_max_val: int = self.DEFAULT_CONTEXT_MAX
+        self._context_max_token = None
         self._context_max = self._load_context_max()  # M4 情境层 FIFO 上限（参照 AEIS）
                                                       # #246：跨进程持久化（见 _load_context_max）
         self._embedding_provider = None    # M1 语义检索提供者（duck-typed 注入，D-005）
@@ -7785,6 +7787,8 @@ class SpacetimeMemoryEngine:
         # 终裁结果仅存于内存 ⇒ 重启即失效（盘上 `verifier_standards` 的 approved
         # 行仍在，却不再生效）。
         self._replay_verifier_standards()
+        self._gap_history_val: List[Dict] = []
+        self._gap_history_token = None
         self._gap_history: List[Dict] = self._load_gap_history()
         self._resource_history: List[Dict] = []
         self._seed_escalation_points()
@@ -9440,6 +9444,42 @@ class SpacetimeMemoryEngine:
 
     def get_recent_context(self, limit: int = 20) -> List[STNode]:
         return self.store.get_recent_context(limit)
+
+    @property
+    def _context_max(self) -> int:
+        store = getattr(self, "store", None)
+        if store is not None and not getattr(store, "_closed", False):
+            with store._lock:
+                if not getattr(store, "_closed", False) and not store.conn.in_transaction:
+                    token = store._dedup_state_locked()
+                    if token != getattr(self, "_context_max_token", None):
+                        self._context_max_val = self._load_context_max()
+                        self._context_max_token = token
+        return self._context_max_val
+
+    @_context_max.setter
+    def _context_max(self, value: int):
+        self._context_max_val = value
+        # Never pair a value already read with a newly sampled version.
+        self._context_max_token = None
+
+    @property
+    def _gap_history(self) -> List[Dict]:
+        store = getattr(self, "store", None)
+        if store is not None and not getattr(store, "_closed", False):
+            with store._lock:
+                if not getattr(store, "_closed", False) and not store.conn.in_transaction:
+                    token = store._dedup_state_locked()
+                    if token != getattr(self, "_gap_history_token", None):
+                        self._gap_history_val = self._load_gap_history()
+                        self._gap_history_token = token
+        return self._gap_history_val
+
+    @_gap_history.setter
+    def _gap_history(self, value: List[Dict]):
+        self._gap_history_val = value
+        # Never pair a value already read with a newly sampled version.
+        self._gap_history_token = None
 
     def _load_context_max(self) -> int:
         """读情境层容量上限（`engine_meta` key `context_max`，跨进程持久）。
@@ -14064,6 +14104,97 @@ class SpacetimeMemoryEngine:
                   "action_logs", "engine_meta", "gap_history", "flywheel_reuse",
                   "designer_todos", "archive_state")
 
+    #: Issue #1503 (Slice 1): persistent table ownership registry separating
+    #: M13 logical backup scope from extension authoritative tables, derived
+    #: FTS views, and SQLite internal bookkeeping tables.
+    PERSISTENCE_TABLE_OWNERS = {
+        "m13_core": M13_TABLES,
+        "evidence_tms": ("evidence", "justifications", "justification_premises"),
+        "structure_writer": (
+            "structure_events",
+            "structure_proposals",
+            "structure_reviews",
+            "structure_records",
+            "structure_heads",
+        ),
+        "activation_sidecar": ("activation_nodes",),
+        "fts_derived": (
+            "nodes_fts",
+            "nodes_fts_data",
+            "nodes_fts_idx",
+            "nodes_fts_content",
+            "nodes_fts_docsize",
+            "nodes_fts_config",
+            "nodes_fts_map",
+            "nodes_fts_dirty",
+        ),
+        "sqlite_internal": ("sqlite_sequence", "sqlite_stat1", "sqlite_stat4"),
+    }
+    _AUTHORITATIVE_NON_M13_OWNERS = ("evidence_tms", "structure_writer", "activation_sidecar")
+
+    def persistence_inventory(self) -> Dict:
+        """Read-only inventory of live SQLite tables, owners, and M13 backup coverage.
+
+        Issue #1503 (Slice 1): makes explicit which authoritative tables live
+        outside M13_TABLES (such as EvidenceLedger/TMS and StructureWriter) so
+        callers can verify physical-backup requirements and detect marker-only
+        partial restores.
+        """
+        with self.store._lock:
+            existing = self._existing_tables()
+            meta = self.store.get_meta() if "engine_meta" in existing else {}
+        owner_of = {
+            table: owner
+            for owner, tables in self.PERSISTENCE_TABLE_OWNERS.items()
+            for table in tables
+        }
+        tables_by_owner = {owner: [] for owner in self.PERSISTENCE_TABLE_OWNERS}
+        unregistered = []
+        for table in sorted(existing):
+            owner = owner_of.get(table)
+            if owner is None:
+                unregistered.append(table)
+            else:
+                tables_by_owner[owner].append(table)
+        m13_set = set(self.M13_TABLES)
+        m13_covered = sorted(existing & m13_set)
+        m13_missing = sorted(set(LayeredStore._SCHEMA_TABLES) - existing)
+        excluded_authoritative = sorted(
+            table
+            for owner in self._AUTHORITATIVE_NON_M13_OWNERS
+            for table in tables_by_owner[owner]
+        )
+        sw_expected = list(self.PERSISTENCE_TABLE_OWNERS["structure_writer"])
+        sw_present = list(tables_by_owner["structure_writer"])
+        sw_missing = sorted(set(sw_expected) - set(sw_present))
+        sw_marker = meta.get("structure_writer_schema")
+        if sw_marker is None:
+            sw_complete = len(sw_present) == 0
+        else:
+            sw_complete = (sw_marker == "1") and (len(sw_missing) == 0)
+        requires_physical = bool(
+            excluded_authoritative
+            or unregistered
+            or (sw_marker is not None and not sw_complete)
+        )
+        return {
+            "schema_version": meta.get("_schema_version"),
+            "tables_by_owner": tables_by_owner,
+            "m13_covered": m13_covered,
+            "m13_missing_from_db": m13_missing,
+            "m13_excluded_authoritative": excluded_authoritative,
+            "unregistered_tables": unregistered,
+            "structure_writer": {
+                "schema_marker": sw_marker,
+                "expected_tables": sw_expected,
+                "present_tables": sw_present,
+                "missing_tables": sw_missing,
+                "complete": sw_complete,
+            },
+            "requires_physical_backup": requires_physical,
+            "meta_keys": sorted(meta.keys()),
+        }
+
     def _existing_tables(self) -> Set[str]:
         """当前库实际存在的表名（以 sqlite_master 为准，不假设 DDL 全集）。"""
         return {r[0] for r in self.store.conn.execute(
@@ -14975,26 +15106,18 @@ class SpacetimeMemoryEngine:
             if len(_unreadable_sample) < 20:
                 _unreadable_sample.extend(_unreadable[:20 - len(_unreadable_sample)])
         self._commit_locked()
-        # #493：导入后把运行期容量状态随盘面刷新（与「启动时从库读」同口径）：
-        # 上方逐表 INSERT OR REPLACE 已把备份的 engine_meta（含 context_max）落库，
-        # 但 self._context_max 仍是构造期读到的旧值；而 enforce_context_cap 的 FIFO
-        # 淘汰作用于**整库**情境层 ⇒ 下一次 add_context 会按旧上限（默认 200）静默批量
-        # 删掉备份里多出的情境记忆（灾备恢复等于无效）。复用既有读数路径
-        # _load_context_max（不触发淘汰，语义与构造期一致）；读点置于本次写事务提交
-        # 之后，读到的是已落定状态。不覆盖 set_context_cap 的显式设置语义，也不改
-        # enforce_context_cap 的裁剪判据。判据来源：公开 issue #493。
-        self._context_max = self._load_context_max()
-        # #1141（与上方 #493 同一条口径的漏网面）：`gap_history` 已进 `M13_TABLES`
-        # 且上方分支已把备份行落库（`imported["gap_history"]` 如实计数），但
-        # `self._gap_history` 仍是构造期 `_load_gap_history()` 读到的那份（`__init__`
-        # 一次性装载）⇒ **灾备恢复到同一进程**时表有 N 行、内存 0 行，
-        # `get_gap_trend()` 读内存窗口（`_gap_history`）返回 `trend="insufficient"`，
-        # 长期记忆门的 Δ²D 特征同步归零，**必须重启进程**才回到盘面读数（同一份库
-        # 两个读数，且导入返回值无任何提示）。修法与 #493 逐字同款：复用构造期读数
-        # 路径 `_load_gap_history()`（只读、尾 100 条窗口、不触发写入），读点置于
-        # 本次写事务提交之后，读到的是已落定状态；不覆盖 `record_info_gap` 的追加
-        # 语义，也不动 100 条窗口上限。判据来源：公开 issue #1141（`#270` 余项）。
-        self._gap_history = self._load_gap_history()
+        # #493 / #1141 / #1503 (Slice 2): publish committed runtime state only
+        # when the outermost transaction actually committed. Inside a
+        # caller-owned outer transaction (`in_transaction=True`), leave the
+        # committed cache untouched and invalidate the version tokens so a
+        # subsequent rollback never leaves stale values in memory, while commit
+        # refreshes on the next read on both this and other open instances.
+        if not self.store.conn.in_transaction:
+            self._context_max = self._load_context_max()
+            self._gap_history = self._load_gap_history()
+        else:
+            self._context_max_token = None
+            self._gap_history_token = None
         # 恢复自检：导入后跑 `PRAGMA foreign_key_check` 体检。经上方 #93 预筛，正常
         # 路径下应恒为空；保留本步作为「白名单列裁剪后仍出现悬挂」的兜底观测
         # （不拦写入，随返回值交付）。
@@ -15573,20 +15696,29 @@ class SpacetimeMemoryEngine:
         if not math.isfinite(d_norm):
             d_norm = 0.0
         dn = max(0.0, min(1.0, d_norm))
-        self._gap_history.append({"ts": time.time(), "d_norm": dn})
-        if len(self._gap_history) > 100:
-            self._gap_history = self._gap_history[-100:]
-        # OBS-REV1 / 钉死批条款4：D 序列落库（跨进程 d² 可回放），尽力而为不阻断
+        ts = time.time()
+        # OBS-REV1 / 钉死批条款4 / #1503 Slice 2：D 序列落库并在实际提交后
+        # 刷新运行态窗口；外层未提交事务回滚时不污染内存读面。
+        persisted = False
         try:
             sc = self.store.conn.cursor()
             sc.execute("INSERT INTO gap_history (ts, d_norm) VALUES (?,?)",
-                       (self._gap_history[-1]["ts"], dn))
+                       (ts, dn))
             sc.execute("DELETE FROM gap_history WHERE id NOT IN"
                        " (SELECT id FROM gap_history ORDER BY id DESC LIMIT 2000)")
             self._commit_locked()
+            persisted = True
         except Exception:
             _log.debug("core.py silent-except：旁路异常", exc_info=True)
-            pass
+        if persisted:
+            if not self.store.conn.in_transaction:
+                self._gap_history = self._load_gap_history()
+            else:
+                self._gap_history_token = None
+        elif not self.store.conn.in_transaction:
+            hist = list(self._gap_history_val)
+            hist.append({"ts": ts, "d_norm": dn})
+            self._gap_history = hist[-100:]
         return dn
 
     def _load_gap_history(self) -> List[Dict]:
