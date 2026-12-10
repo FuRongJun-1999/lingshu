@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -64,10 +65,87 @@ def _normalize_gauge(Rs: List[Array], ts: List[Array], Xs: Array,
     ts_n = [t - Rn @ t0 for t, Rn in zip(ts, Rs_n)]
     Xs_n = (R0 @ Xs.T + t0[:, None]).T
     s = float(np.linalg.norm(ts_n[scale_ref]))
-    if s > 1e-12 and np.isfinite(s):
-        ts_n = [t / s for t in ts_n]
-        Xs_n = Xs_n / s
+    if s <= 1e-12 or not np.isfinite(s):
+        raise SparseBAError("基线退化，无法归一化尺度")
+    ts_n = [t / s for t in ts_n]
+    Xs_n = Xs_n / s
     return Rs_n, ts_n, Xs_n
+
+
+def _as_positive_float(val: Any, name: str) -> float:
+    if isinstance(val, (bool, np.bool_)):
+        raise SparseBAError(f"{name} 不能为布尔值")
+    try:
+        out = float(val)
+    except (TypeError, ValueError) as exc:
+        raise SparseBAError(f"{name} 必须为有限正数") from exc
+    if not math.isfinite(out) or out <= 0.0:
+        raise SparseBAError(f"{name} 必须为有限正数")
+    return out
+
+
+def _as_int_in_range(val: Any, name: str, low: int, high: Optional[int] = None) -> int:
+    if isinstance(val, (bool, np.bool_)) or not isinstance(val, (int, np.integer)):
+        raise SparseBAError(f"{name} 必须为整数")
+    out = int(val)
+    if out < low or (high is not None and out >= high):
+        raise SparseBAError(f"{name} 超出有效范围")
+    return out
+
+
+def _as_finite_float_array(
+    val: Any,
+    name: str,
+    *,
+    shape: Optional[Tuple[int, ...]] = None,
+    ndim: Optional[int] = None,
+    last_dim: Optional[int] = None,
+) -> Array:
+    try:
+        arr = np.asarray(val, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise SparseBAError(f"{name} 必须为有限数值数组") from exc
+    if shape is not None and arr.shape != shape:
+        raise SparseBAError(f"{name} 形状必须为 {shape}")
+    if ndim is not None and arr.ndim != ndim:
+        raise SparseBAError(f"{name} 维度必须为 {ndim}")
+    if last_dim is not None and (arr.ndim < 1 or arr.shape[-1] != last_dim):
+        raise SparseBAError(f"{name} 最后一维必须为 {last_dim}")
+    if not np.isfinite(arr).all():
+        raise SparseBAError(f"{name} 包含非有限值 (NaN/Inf)")
+    return arr
+
+
+def _validate_index_array(seq: Sequence[int], name: str, upper: int) -> Array:
+    if isinstance(seq, (str, bytes)):
+        raise SparseBAError(f"{name} 必须为一维整数索引序列")
+    items: Optional[List[Any]] = None
+    if isinstance(seq, np.ndarray):
+        if seq.ndim != 1:
+            raise SparseBAError(f"{name} 必须为一维整数索引序列")
+        if seq.dtype == np.bool_:
+            raise SparseBAError(f"{name} 不能包含布尔值")
+        if seq.dtype == object:
+            items = seq.tolist()
+        elif not np.issubdtype(seq.dtype, np.integer):
+            raise SparseBAError(f"{name} 必须为整数数组")
+        else:
+            idx = seq.astype(np.int64, copy=False)
+    else:
+        try:
+            items = list(seq)
+        except TypeError as exc:
+            raise SparseBAError(f"{name} 必须为一维整数索引序列") from exc
+
+    if items is not None:
+        for x in items:
+            if isinstance(x, (bool, np.bool_)) or not isinstance(x, (int, np.integer)):
+                raise SparseBAError(f"{name} 必须只包含整数索引")
+        idx = np.asarray(items, dtype=np.int64)
+
+    if len(idx) > 0 and (int(idx.min()) < 0 or int(idx.max()) >= upper):
+        raise SparseBAError(f"{name} 索引越界")
+    return idx
 
 
 def sparse_bundle_adjust(
@@ -87,24 +165,41 @@ def sparse_bundle_adjust(
     normalize_gauge: bool = True,
 ) -> Dict[str, Any]:
     """N 视图稀疏光束法平差（解析雅可比 + Schur 补 LM）。"""
-    K = np.asarray(K, dtype=np.float64)
+    K = _as_finite_float_array(K, "K", shape=(3, 3))
     fx, fy, cx, cy = float(K[0, 0]), float(K[1, 1]), float(K[0, 2]), float(K[1, 2])
-    n_cams = len(Rs_init)
-    if len(ts_init) != n_cams or n_cams < 2:
+    if fx <= 0.0 or fy <= 0.0:
+        raise SparseBAError("内参焦距 fx, fy 必须大于 0")
+
+    try:
+        n_cams = len(Rs_init)
+        n_ts = len(ts_init)
+    except TypeError as exc:
+        raise SparseBAError("Rs_init 与 ts_init 必须为序列") from exc
+    if n_ts != n_cams or n_cams < 2:
         raise SparseBAError("相机数量不匹配或少于 2 台")
-    Xs = np.asarray(points_3d, dtype=np.float64).copy()
+
+    huber_px = _as_positive_float(huber_px, "huber_px")
+    lam0 = _as_positive_float(lam0, "lam0")
+    iters = _as_int_in_range(iters, "iters", 0)
+    fixed_cam = _as_int_in_range(fixed_cam, "fixed_cam", 0, n_cams)
+    scale_cam = _as_int_in_range(scale_cam, "scale_cam", 0, n_cams)
+    if normalize_gauge and fixed_cam == scale_cam:
+        raise SparseBAError("normalize_gauge=True 时 fixed_cam 与 scale_cam 不能相同")
+
+    Rs = [_as_finite_float_array(R, "Rs_init", shape=(3, 3)).copy() for R in Rs_init]
+    ts = [_as_finite_float_array(t, "ts_init", shape=(3,)).copy() for t in ts_init]
+    Xs = _as_finite_float_array(points_3d, "points_3d", ndim=2, last_dim=3).copy()
     n_pts = len(Xs)
-    c_idx = np.asarray(obs_cam, dtype=np.int64)
-    p_idx = np.asarray(obs_pt, dtype=np.int64)
-    uv = np.asarray(obs_uv, dtype=np.float64)
+    uv = _as_finite_float_array(obs_uv, "obs_uv", ndim=2, last_dim=2)
     n_obs = len(uv)
+
+    c_idx = _validate_index_array(obs_cam, "obs_cam", n_cams)
+    p_idx = _validate_index_array(obs_pt, "obs_pt", n_pts)
     if not (len(c_idx) == len(p_idx) == n_obs):
         raise SparseBAError("观测数组长度不一致")
     if n_obs < 8 or n_pts < 4:
         return {"ok": False, "reason": "观测或 3D 点数不足"}
 
-    Rs = [np.asarray(R, dtype=np.float64).copy() for R in Rs_init]
-    ts = [np.asarray(t, dtype=np.float64).copy() for t in ts_init]
     if normalize_gauge:
         Rs, ts, Xs = _normalize_gauge(Rs, ts, Xs, ref=fixed_cam, scale_ref=scale_cam)
 

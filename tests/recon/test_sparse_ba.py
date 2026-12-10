@@ -86,3 +86,144 @@ def test_sparse_ba_validates_inputs():
     r = SBA.sparse_bundle_adjust(K, [np.eye(3), np.eye(3)], [np.zeros(3), np.array([1.0, 0, 0])],
                                  np.zeros((3, 3)), [0, 1], [0, 1], np.zeros((2, 2)))
     assert r["ok"] is False
+
+
+def _minimal_valid_ba_inputs():
+    Rs = [np.eye(3), np.eye(3)]
+    ts = [np.zeros(3), np.array([2.0, 0.0, 0.0])]
+    Xs = np.array([
+        [0.0, 0.0, 5.0],
+        [1.0, 0.0, 5.0],
+        [0.0, 1.0, 5.0],
+        [1.0, 1.0, 5.0],
+    ])
+    obs_cam = [0, 0, 0, 0, 1, 1, 1, 1]
+    obs_pt = [0, 1, 2, 3, 0, 1, 2, 3]
+    obs_uv = np.full((8, 2), [W / 2, H / 2], dtype=np.float64)
+    return Rs, ts, Xs, obs_cam, obs_pt, obs_uv
+
+
+@pytest.mark.parametrize("bad_val", [np.nan, np.inf, -np.inf])
+def test_sparse_ba_rejects_nonfinite_arrays(bad_val):
+    Rs, ts, Xs, obs_cam, obs_pt, obs_uv = _minimal_valid_ba_inputs()
+
+    bad_K = K.copy()
+    bad_K[0, 2] = bad_val
+    with pytest.raises(SBA.SparseBAError):
+        SBA.sparse_bundle_adjust(bad_K, Rs, ts, Xs, obs_cam, obs_pt, obs_uv)
+
+    bad_Rs = [Rs[0].copy(), Rs[1].copy()]
+    bad_Rs[1][0, 0] = bad_val
+    with pytest.raises(SBA.SparseBAError):
+        SBA.sparse_bundle_adjust(K, bad_Rs, ts, Xs, obs_cam, obs_pt, obs_uv)
+
+    bad_ts = [ts[0].copy(), ts[1].copy()]
+    bad_ts[1][0] = bad_val
+    with pytest.raises(SBA.SparseBAError):
+        SBA.sparse_bundle_adjust(K, Rs, bad_ts, Xs, obs_cam, obs_pt, obs_uv)
+
+    bad_Xs = Xs.copy()
+    bad_Xs[0, 1] = bad_val
+    with pytest.raises(SBA.SparseBAError):
+        SBA.sparse_bundle_adjust(K, Rs, ts, bad_Xs, obs_cam, obs_pt, obs_uv)
+
+    bad_uv = obs_uv.copy()
+    bad_uv[0, 0] = bad_val
+    with pytest.raises(SBA.SparseBAError):
+        SBA.sparse_bundle_adjust(K, Rs, ts, Xs, obs_cam, obs_pt, bad_uv)
+
+
+def test_sparse_ba_rejects_bad_intrinsics_and_shapes():
+    Rs, ts, Xs, obs_cam, obs_pt, obs_uv = _minimal_valid_ba_inputs()
+
+    with pytest.raises(SBA.SparseBAError):
+        SBA.sparse_bundle_adjust(np.eye(2), Rs, ts, Xs, obs_cam, obs_pt, obs_uv)
+
+    for fx, fy in [(0.0, F), (-F, F), (F, 0.0), (F, -F)]:
+        bad_K = K.copy()
+        bad_K[0, 0] = fx
+        bad_K[1, 1] = fy
+        with pytest.raises(SBA.SparseBAError):
+            SBA.sparse_bundle_adjust(bad_K, Rs, ts, Xs, obs_cam, obs_pt, obs_uv)
+
+    with pytest.raises(SBA.SparseBAError):
+        SBA.sparse_bundle_adjust(K, [np.eye(2), np.eye(3)], ts, Xs, obs_cam, obs_pt, obs_uv)
+    with pytest.raises(SBA.SparseBAError):
+        SBA.sparse_bundle_adjust(K, Rs, [np.zeros(2), ts[1]], Xs, obs_cam, obs_pt, obs_uv)
+    with pytest.raises(SBA.SparseBAError):
+        SBA.sparse_bundle_adjust(K, Rs, ts, np.zeros((4, 2)), obs_cam, obs_pt, obs_uv)
+    with pytest.raises(SBA.SparseBAError):
+        SBA.sparse_bundle_adjust(K, Rs, ts, Xs, obs_cam, obs_pt, np.zeros((8, 3)))
+
+
+def test_sparse_ba_rejects_bool_float_and_oob_indices_and_scalars():
+    Rs, ts, Xs, obs_cam, obs_pt, obs_uv = _minimal_valid_ba_inputs()
+
+    # bool elements in obs_cam / obs_pt (both Python list and ndarray)
+    for bad_cam in ([True, 0, 0, 0, 1, 1, 1, 1], np.array([False, True, 0, 0, 1, 1, 1, 1], dtype=bool)):
+        with pytest.raises(SBA.SparseBAError):
+            SBA.sparse_bundle_adjust(K, Rs, ts, Xs, bad_cam, obs_pt, obs_uv)
+    for bad_pt in ([0, False, 2, 3, 0, 1, 2, 3], np.array([True] * 8, dtype=bool)):
+        with pytest.raises(SBA.SparseBAError):
+            SBA.sparse_bundle_adjust(K, Rs, ts, Xs, obs_cam, bad_pt, obs_uv)
+
+    # float indices in obs_cam / obs_pt
+    with pytest.raises(SBA.SparseBAError):
+        SBA.sparse_bundle_adjust(K, Rs, ts, Xs, [0.0] * 8, obs_pt, obs_uv)
+    with pytest.raises(SBA.SparseBAError):
+        SBA.sparse_bundle_adjust(K, Rs, ts, Xs, obs_cam, np.arange(8, dtype=float) % 4, obs_uv)
+
+    # out-of-range indices
+    for bad_cam in ([-1, 0, 0, 0, 1, 1, 1, 1], [0, 0, 0, 0, 1, 1, 1, 2]):
+        with pytest.raises(SBA.SparseBAError):
+            SBA.sparse_bundle_adjust(K, Rs, ts, Xs, bad_cam, obs_pt, obs_uv)
+    for bad_pt in ([0, -1, 2, 3, 0, 1, 2, 3], [0, 1, 2, 4, 0, 1, 2, 3]):
+        with pytest.raises(SBA.SparseBAError):
+            SBA.sparse_bundle_adjust(K, Rs, ts, Xs, obs_cam, bad_pt, obs_uv)
+
+    # bool / invalid scalar parameters
+    for kwargs in (
+        {"iters": True},
+        {"iters": -1},
+        {"iters": 1.5},
+        {"huber_px": True},
+        {"huber_px": 0.0},
+        {"huber_px": np.nan},
+        {"lam0": False},
+        {"lam0": -1e-3},
+        {"lam0": np.inf},
+        {"fixed_cam": True},
+        {"fixed_cam": -1},
+        {"fixed_cam": 2},
+        {"scale_cam": False},
+        {"scale_cam": 2},
+    ):
+        with pytest.raises(SBA.SparseBAError):
+            SBA.sparse_bundle_adjust(K, Rs, ts, Xs, obs_cam, obs_pt, obs_uv, **kwargs)
+
+
+def test_sparse_ba_rejects_degenerate_gauge():
+    Rs, ts, Xs, obs_cam, obs_pt, obs_uv = _minimal_valid_ba_inputs()
+
+    # fixed_cam == scale_cam with normalize_gauge=True must fail closed (even if n_obs < 8)
+    for n_sub in (8, 2):
+        with pytest.raises(SBA.SparseBAError):
+            SBA.sparse_bundle_adjust(
+                K, Rs, ts, Xs, obs_cam[:n_sub], obs_pt[:n_sub], obs_uv[:n_sub],
+                fixed_cam=0, scale_cam=0, normalize_gauge=True, iters=0,
+            )
+
+    # Zero baseline between fixed_cam and scale_cam must fail closed
+    zero_ts = [np.zeros(3), np.zeros(3)]
+    with pytest.raises(SBA.SparseBAError):
+        SBA.sparse_bundle_adjust(
+            K, Rs, zero_ts, Xs, obs_cam, obs_pt, obs_uv,
+            fixed_cam=0, scale_cam=1, normalize_gauge=True, iters=0,
+        )
+
+    # With normalize_gauge=False, fixed_cam == scale_cam is permitted
+    res = SBA.sparse_bundle_adjust(
+        K, Rs, ts, Xs, obs_cam, obs_pt, obs_uv,
+        fixed_cam=0, scale_cam=0, normalize_gauge=False, iters=0,
+    )
+    assert res["ok"] is True
