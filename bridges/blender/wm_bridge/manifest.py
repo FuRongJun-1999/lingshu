@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import ntpath
 import os
 
 from . import SCHEMA_MANIFEST
@@ -37,11 +38,39 @@ def lf_sha256(path: str) -> str:
     return h.hexdigest()
 
 
+def _resolve_rel(root: str, rel: str) -> str:
+    """将清单相对路径解析到 root 内部，拒绝空值、绝对/盘符路径与越界。"""
+    if not isinstance(rel, str) or not rel.strip():
+        raise ValueError("相对路径不能为空：%r" % (rel,))
+    if "\x00" in rel:
+        raise ValueError("相对路径含空字节：%r" % (rel,))
+    if (
+        os.path.isabs(rel)
+        or ntpath.isabs(rel)
+        or rel.startswith(("/", "\\"))
+        or os.path.splitdrive(rel)[0]
+        or ntpath.splitdrive(rel)[0]
+    ):
+        raise ValueError("清单路径必须为相对路径（不允许绝对或盘符路径）：%r" % (rel,))
+    parts = rel.replace("\\", "/").split("/")
+    if ".." in parts:
+        raise ValueError("清单路径不能包含 ..：%r" % (rel,))
+    real_root = os.path.realpath(root)
+    real_p = os.path.realpath(os.path.join(real_root, rel))
+    try:
+        inside = os.path.commonpath([real_root, real_p]) == real_root
+    except ValueError as exc:
+        raise ValueError("清单路径越出 root：%r" % (rel,)) from exc
+    if not inside or real_p == real_root:
+        raise ValueError("清单路径越出 root：%r" % (rel,))
+    return real_p
+
+
 def build(root: str, rels, algorithm_note: str = "") -> dict:
     """给 root 与相对路径列表，产出清单对象（相对路径 → 两种哈希 + 字节数）。"""
+    resolved = [(rel, _resolve_rel(root, rel)) for rel in rels]
     files = {}
-    for rel in sorted(rels):
-        p = os.path.join(root, rel)
+    for rel, p in sorted(resolved, key=lambda item: item[0]):
         if not os.path.isfile(p):
             raise FileNotFoundError("登记的文件不存在：%s" % rel)
         files[rel] = {
@@ -86,29 +115,41 @@ def verify(man: dict, root: str, strict: bool = True) -> tuple[bool, list]:
     files = man.get("files")
     if not isinstance(files, dict):
         return False, [("malformed", "", "清单缺 files 对象")]
-    if man.get("count") != len(files):
+    count = man.get("count")
+    if isinstance(count, bool) or not isinstance(count, int) or count != len(files):
         problems.append(("malformed", "", "count=%r 与 files 条数 %d 不符"
-                         % (man.get("count"), len(files))))
-    for rel, rec in sorted(files.items()):
-        p = os.path.join(root, rel)
+                         % (count, len(files))))
+    for rel, rec in sorted(files.items(), key=lambda item: str(item[0])):
+        try:
+            p = _resolve_rel(root, rel)
+        except ValueError as exc:
+            problems.append(("malformed", str(rel), str(exc)))
+            continue
+        if not isinstance(rec, dict):
+            problems.append(("malformed", rel, "文件记录不是对象"))
+            continue
         if not os.path.isfile(p):
             problems.append(("missing", rel, "文件不在盘上"))
             continue
         try:
             raw = raw_sha256(p)
             lf = lf_sha256(p)
+            size = os.path.getsize(p)
         except OSError as exc:
             problems.append(("missing", rel, "读失败：%r" % (exc,)))
             continue
-        if raw != rec.get("raw_sha256"):
+        rec_raw = rec.get("raw_sha256")
+        if not isinstance(rec_raw, str) or raw != rec_raw:
             problems.append(("changed", rel, "raw_sha256 不符：清单 %s / 盘面 %s"
-                             % (str(rec.get("raw_sha256"))[:12], raw[:12])))
-        if lf != rec.get("lf_sha256"):
+                             % (str(rec_raw)[:12], raw[:12])))
+        rec_lf = rec.get("lf_sha256")
+        if not isinstance(rec_lf, str) or lf != rec_lf:
             problems.append(("changed", rel, "lf_sha256 不符：清单 %s / 盘面 %s"
-                             % (str(rec.get("lf_sha256"))[:12], lf[:12])))
-        if rec.get("bytes") != os.path.getsize(p):
+                             % (str(rec_lf)[:12], lf[:12])))
+        rec_bytes = rec.get("bytes")
+        if isinstance(rec_bytes, bool) or not isinstance(rec_bytes, int) or rec_bytes != size:
             problems.append(("changed", rel, "字节数不符：清单 %r / 盘面 %d"
-                             % (rec.get("bytes"), os.path.getsize(p))))
+                             % (rec_bytes, size)))
     if strict:
         # 全量面：登记面之外不得多也不能少（调用方自己给根）
         for dirpath, dirnames, filenames in os.walk(root):
