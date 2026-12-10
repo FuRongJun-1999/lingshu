@@ -121,7 +121,8 @@ def main(argv=None) -> int:
 
     if args.cmd == "validate":
         try:
-            doc = json.load(open(args.doc, encoding="utf-8"))
+            with open(args.doc, encoding="utf-8") as f:
+                doc = json.load(f)
         except (OSError, ValueError) as exc:
             _emit({"ok": False, "error": "文档读不了：%s" % exc})
             return 2
