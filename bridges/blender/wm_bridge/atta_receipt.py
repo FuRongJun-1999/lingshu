@@ -29,6 +29,7 @@ from typing import Any, Dict, Optional
 SCHEMA = "atta.deliver/v3"
 METHOD = "atta.deliver/v3"
 _SHA256_LEN = 64
+_FILE_UNITS = ("mm", "m")
 
 
 class AttaEvidenceError(ValueError):
@@ -166,6 +167,65 @@ def _hex_sha(value: Any, where: str) -> str:
     return lowered
 
 
+def _optional_nonempty_str(mapping: Dict[str, Any], key: str, where: str) -> Optional[str]:
+    if key not in mapping or mapping[key] is None:
+        return None
+    value = mapping[key]
+    if not isinstance(value, str) or not value.strip():
+        raise AttaEvidenceError("%s.%s 必须是非空字符串（收到 %r）" % (where, key, value))
+    return value.strip()
+
+
+def _validate_bevel_policy(raw: Any) -> Optional[Dict[str, Any]]:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise AttaEvidenceError("bevel_policy 必须是对象")
+    if "has_mesh_bevel" in raw and not isinstance(raw["has_mesh_bevel"], bool):
+        raise AttaEvidenceError("bevel_policy.has_mesh_bevel 必须是布尔值（收到 %r）" % (raw["has_mesh_bevel"],))
+    if "action" in raw and raw["action"] is not None:
+        act = raw["action"]
+        if not isinstance(act, str) or not act.strip():
+            raise AttaEvidenceError("bevel_policy.action 必须是非空字符串（收到 %r）" % (act,))
+    if "bevel_mm" in raw and raw["bevel_mm"] is not None:
+        bmm = raw["bevel_mm"]
+        if isinstance(bmm, bool) or not isinstance(bmm, (int, float)) or not math.isfinite(float(bmm)) or float(bmm) < 0.0:
+            raise AttaEvidenceError("bevel_policy.bevel_mm 必须是非负有限数值（收到 %r）" % (bmm,))
+    return dict(raw)
+
+
+def _validate_optional_file_fields(record: Dict[str, Any], *, where: str) -> Dict[str, Any]:
+    extra: Dict[str, Any] = {}
+    backend = _optional_nonempty_str(record, "backend", where)
+    if backend is not None:
+        extra["backend"] = backend
+    if "units" in record and record["units"] is not None:
+        units_raw = record["units"]
+        if not isinstance(units_raw, str) or not units_raw.strip():
+            raise AttaEvidenceError("%s.units 必须是非空字符串（收到 %r）" % (where, units_raw))
+        units_norm = units_raw.strip().lower()
+        if units_norm not in _FILE_UNITS:
+            raise AttaEvidenceError("%s.units 不在允许单位 %s 中：%r" % (where, _FILE_UNITS, units_raw))
+        extra["units"] = units_norm
+    for count_key in ("n_parts", "n_tris"):
+        if count_key in record and record[count_key] is not None:
+            val = record[count_key]
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                raise AttaEvidenceError("%s.%s 必须是非负整数（收到 %r）" % (where, count_key, val))
+            extra[count_key] = val
+    if "parts" in record and record["parts"] is not None:
+        parts = record["parts"]
+        if not isinstance(parts, list):
+            raise AttaEvidenceError("%s.parts 必须是列表（收到 %r）" % (where, parts))
+        norm_parts = []
+        for idx, item in enumerate(parts):
+            if not isinstance(item, str) or not item.strip():
+                raise AttaEvidenceError("%s.parts[%d] 必须是非空字符串（收到 %r）" % (where, idx, item))
+            norm_parts.append(item.strip())
+        extra["parts"] = norm_parts
+    return extra
+
+
 def verify_file_record(root: os.PathLike[str] | str, record: Dict[str, Any], *, where: str = "files[]") -> Dict[str, Any]:
     """Verify one Atta delivery file record and return a normalized copy.
 
@@ -190,10 +250,13 @@ def verify_file_record(root: os.PathLike[str] | str, record: Dict[str, Any], *, 
     part = record.get("part")
     if part is not None and not isinstance(part, str):
         raise AttaEvidenceError("%s.part 必须是字符串（收到 %r）" % (where, part))
+    extra = _validate_optional_file_fields(record, where=where)
     if not ok_flag:
         error = record.get("error")
-        return {"format": fmt, "part": part, "ok": False, "error": error,
-                "path": None, "sha256": None, "bytes": None}
+        row = {"format": fmt, "part": part, "ok": False, "error": error,
+               "path": None, "sha256": None, "bytes": None}
+        row.update(extra)
+        return row
     # ``ok`` is absent on older/simpler receipts; treat that as a success row.
     rel = record.get("path")
     path = resolve_relative(root, rel)
@@ -210,8 +273,10 @@ def verify_file_record(root: os.PathLike[str] | str, record: Dict[str, Any], *, 
         raise AttaEvidenceError("%s.bytes 不符：receipt=%d read=%d" % (where, size, bytes_read))
     if actual_hash != digest:
         raise AttaEvidenceError("%s.sha256 不符：receipt=%s disk=%s" % (where, digest[:12], actual_hash[:12]))
-    return {"format": fmt, "part": part, "ok": True, "error": None,
-            "path": str(path), "sha256": digest, "bytes": size}
+    row = {"format": fmt, "part": part, "ok": True, "error": None,
+           "path": str(path), "sha256": digest, "bytes": size}
+    row.update(extra)
+    return row
 
 
 def _nonempty_text(doc: Dict[str, Any], key: str) -> str:
@@ -243,9 +308,22 @@ def validate_manifest(doc: Dict[str, Any], *, allow_degraded: bool = False,
         raise AttaEvidenceError("manifest 顶层必须是对象")
     if doc.get("schema") != SCHEMA:
         raise AttaEvidenceError("schema 不符：期望 %s，收到 %r" % (SCHEMA, doc.get("schema")))
-    method = doc.get("method")
-    if method != require_method:
-        raise AttaEvidenceError("method 不符：期望 %s，收到 %r" % (require_method, method))
+    if "method" in doc:
+        method = doc.get("method")
+        if method != require_method:
+            raise AttaEvidenceError("method 不符：期望 %s，收到 %r" % (require_method, method))
+        version = _optional_nonempty_str(doc, "version", "manifest")
+    else:
+        if require_method != METHOD:
+            raise AttaEvidenceError("method 不符：期望 %s，收到 None" % require_method)
+        version = doc.get("version")
+        if not isinstance(version, str) or not version.strip():
+            raise AttaEvidenceError("缺少有效 producer 标识：需要 method=%s 或非空 version" % require_method)
+        version = version.strip()
+        method = None
+    codename = _optional_nonempty_str(doc, "codename", "manifest")
+    units = _optional_nonempty_str(doc, "units", "manifest")
+    bevel_policy = _validate_bevel_policy(doc.get("bevel_policy")) if "bevel_policy" in doc else None
     model_id = _nonempty_text(doc, "model_id")
     spec_hash = _hex_sha(doc.get("spec_hash"), "spec_hash")
     mesh_hash = _hex_sha(doc.get("mesh_hash"), "mesh_hash")
@@ -280,6 +358,7 @@ def validate_manifest(doc: Dict[str, Any], *, allow_degraded: bool = False,
         part = record.get("part")
         if part is not None and not isinstance(part, str):
             raise AttaEvidenceError("files[%d].part 必须是字符串" % i)
+        _validate_optional_file_fields(record, where="files[%d]" % i)
         path = record.get("path")
         # A failed export row may legitimately omit ``path``; only success rows
         # are required to name a file.
@@ -321,11 +400,14 @@ def validate_manifest(doc: Dict[str, Any], *, allow_degraded: bool = False,
     return {
         "schema": SCHEMA,
         "method": method,
+        "version": version,
+        "codename": codename,
         "model_id": model_id,
         "spec_hash": spec_hash,
         "mesh_hash": mesh_hash,
         "verdict": verdict,
-        "units": doc.get("units"),
+        "units": units,
+        "bevel_policy": bevel_policy,
         "status": status,
         "file_count": len(files),
         "verified_file_count": len(files) - failed_rows,

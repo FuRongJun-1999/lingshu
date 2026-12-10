@@ -23,6 +23,7 @@ from wm_bridge.atta_receipt import (  # noqa: E402
     sha256_file,
     validate_manifest,
     verify_atta_receipt,
+    verify_file_record,
 )
 
 
@@ -416,3 +417,174 @@ def test_bridge_verifier_runs_with_only_the_bridge_on_its_import_path(tmp_path):
         "assert verify_atta_receipt(sys.argv[2])['verified_file_count'] == 1"
     )
     subprocess.run([sys.executable, "-I", "-c", command, BRIDGE_ROOT, str(tmp_path)], check=True)
+
+
+def _gauss_core_manifest(files, *, version="1.3.5beta", codename="gauss-core",
+                         units="mm", bevel_policy=None, errors=None, verdict="pass"):
+    doc = {
+        "schema": "atta.deliver/v3",
+        "version": version,
+        "codename": codename,
+        "model_id": "mdl_46341ef951",
+        "spec_hash": "a" * 64,
+        "mesh_hash": "b" * 64,
+        "units": units,
+        "bevel_policy": {
+            "has_mesh_bevel": False,
+            "bevel_mm": 0.0,
+            "policy": "no_generic_mesh_bevel",
+            "action": "clean",
+        } if bevel_policy is None else bevel_policy,
+        "verify": {
+            "verdict": verdict,
+            "level": "standard",
+            "receipt": "verify.json",
+        },
+        "files": files,
+        "errors": [] if errors is None else errors,
+    }
+    return doc
+
+
+def test_gauss_core_135beta_manifest_and_cli_accepted(tmp_path, capsys):
+    from wm_bridge import cli
+
+    rows = []
+    for name, fmt, unit, backend, extra in [
+        ("bracket.glb", "glb", "m", "trimesh", {"n_parts": 1, "n_tris": 532}),
+        ("bracket.3mf", "3mf", "mm", "native_3mf", {"n_parts": 1, "n_tris": 532}),
+        ("bracket.stl", "stl", "mm", "trimesh", {"n_parts": 1, "n_tris": 532}),
+        ("bracket.obj", "obj", "mm", "trimesh", {"n_parts": 1, "n_tris": 532}),
+        ("bracket.step", "step", "mm", "brep", {"parts": ["base", "pin"]}),
+        ("bracket.dxf", "dxf", "mm", "occt_hlr", {}),
+        ("bracket_drawing.svg", "svg_drawing", "mm", "mesh_hlr", {}),
+    ]:
+        rec = _file_record(tmp_path, name, ("data-" + fmt).encode())
+        rec["format"] = fmt
+        rec["units"] = unit
+        rec["backend"] = backend
+        rec.update(extra)
+        rows.append(rec)
+
+    doc = _gauss_core_manifest(rows)
+    mpath = _write_manifest(tmp_path, doc, "bracket_manifest.json")
+    summary = verify_atta_receipt(tmp_path, manifest_path=mpath)
+
+    assert summary["method"] is None
+    assert summary["version"] == "1.3.5beta"
+    assert summary["codename"] == "gauss-core"
+    assert summary["units"] == "mm"
+    assert summary["bevel_policy"]["action"] == "clean"
+    assert summary["verified_file_count"] == 7
+    assert summary["files"][0]["units"] == "m"
+    assert summary["files"][0]["backend"] == "trimesh"
+    assert summary["files"][0]["n_parts"] == 1
+    assert summary["files"][0]["n_tris"] == 532
+    assert summary["files"][4]["parts"] == ["base", "pin"]
+
+    assert cli.main(["validate-atta", str(tmp_path)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True
+    assert payload["report"]["version"] == "1.3.5beta"
+
+
+@pytest.mark.parametrize("bad_version", [None, "", "   ", True, 135])
+def test_missing_method_requires_nonempty_version(tmp_path, bad_version):
+    doc = _gauss_core_manifest([_file_record(tmp_path)], version=bad_version)
+    with pytest.raises(AttaEvidenceError, match="producer"):
+        validate_manifest(doc)
+    doc_no_ver = _gauss_core_manifest([_file_record(tmp_path)])
+    doc_no_ver.pop("version")
+    with pytest.raises(AttaEvidenceError, match="producer"):
+        validate_manifest(doc_no_ver)
+
+
+def test_wrong_or_null_method_still_rejected_even_with_version(tmp_path):
+    for bad_method in (None, "", "other/v1"):
+        doc = _gauss_core_manifest([_file_record(tmp_path)])
+        doc["method"] = bad_method
+        with pytest.raises(AttaEvidenceError, match="method"):
+            validate_manifest(doc)
+
+
+def test_custom_require_method_rejects_omitted_method(tmp_path):
+    doc = _gauss_core_manifest([_file_record(tmp_path)])
+    with pytest.raises(AttaEvidenceError, match="method"):
+        validate_manifest(doc, require_method="custom.deliver/v1")
+
+
+def test_gauss_core_invalid_metadata_fields_fail_closed(tmp_path):
+    rec = _file_record(tmp_path)
+
+    for bad_codename in ("", "  ", True, 123):
+        doc = _gauss_core_manifest([dict(rec)], codename=bad_codename)
+        with pytest.raises(AttaEvidenceError, match="codename"):
+            validate_manifest(doc)
+
+    for bad_units in ("", "  ", True, 100):
+        doc = _gauss_core_manifest([dict(rec)], units=bad_units)
+        with pytest.raises(AttaEvidenceError, match="units"):
+            validate_manifest(doc)
+
+    for bad_bp in (
+        "clean",
+        {"has_mesh_bevel": "yes"},
+        {"has_mesh_bevel": False, "action": ""},
+        {"has_mesh_bevel": True, "bevel_mm": True},
+        {"has_mesh_bevel": True, "bevel_mm": -0.5},
+    ):
+        doc = _gauss_core_manifest([dict(rec)], bevel_policy=bad_bp)
+        with pytest.raises(AttaEvidenceError, match="bevel_policy"):
+            validate_manifest(doc)
+
+
+@pytest.mark.parametrize("bad_fields", [
+    {"units": "cm"},
+    {"units": True},
+    {"units": ""},
+    {"backend": ""},
+    {"backend": 42},
+    {"n_parts": True},
+    {"n_parts": -1},
+    {"n_tris": False},
+    {"n_tris": -3},
+    {"parts": "base"},
+    {"parts": ["base", ""]},
+    {"parts": [123]},
+])
+def test_gauss_core_invalid_per_file_fields_fail_closed(tmp_path, bad_fields):
+    rec = _file_record(tmp_path)
+    rec.update(bad_fields)
+    doc = _gauss_core_manifest([rec])
+    with pytest.raises(AttaEvidenceError):
+        validate_manifest(doc)
+    with pytest.raises(AttaEvidenceError):
+        verify_file_record(tmp_path, rec)
+
+
+def test_gauss_core_partial_blender_unavailable_receipt(tmp_path, capsys):
+    from wm_bridge import cli
+
+    obj_rec = _file_record(tmp_path, "bracket.obj", b"solid")
+    obj_rec["units"] = "mm"
+    obj_rec["backend"] = "trimesh"
+    errors = [{
+        "format": "blend",
+        "ok": False,
+        "code": "blender_studio_unavailable",
+        "error": "Blender executable is not installed",
+    }]
+    doc = _gauss_core_manifest([obj_rec], errors=errors)
+    _write_manifest(tmp_path, doc, "bracket_manifest.json")
+
+    assert cli.main(["validate-atta", str(tmp_path)]) == 2
+    err_payload = json.loads(capsys.readouterr().out)
+    assert err_payload["ok"] is False
+    assert "blend" in err_payload["error"]
+
+    assert cli.main(["validate-atta", str(tmp_path), "--allow-partial"]) == 0
+    ok_payload = json.loads(capsys.readouterr().out)
+    assert ok_payload["ok"] is True
+    assert ok_payload["report"]["status"] == "partial"
+    assert ok_payload["report"]["verified_file_count"] == 1
+    assert ok_payload["report"]["errors"] == errors
