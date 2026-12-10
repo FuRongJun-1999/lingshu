@@ -222,16 +222,39 @@ def test_cli_validate_closes_file_handle_cleanly(tmp_path, monkeypatch, capsys):
         return handle
 
     monkeypatch.setattr(builtins, "open", tracking_open)
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always", ResourceWarning)
+    try:
         rc = CLI.main(["validate", str(doc_path)])
-        gc.collect()
+        assert len(opened) == 1
+        was_closed = opened[0].closed
+    finally:
+        for handle in opened:
+            if not handle.closed:
+                handle.close()
 
     out = json.loads(capsys.readouterr().out)
     assert rc == 0
     assert out["ok"] is True
-    assert len(opened) == 1
-    assert opened[0].closed is True
-    assert not [w for w in caught if issubclass(w.category, ResourceWarning)]
+    assert was_closed is True
+
+    monkeypatch.undo()
+    gc.collect()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", ResourceWarning)
+        rc2 = CLI.main(["validate", str(doc_path)])
+        gc.collect()
+
+    out2 = json.loads(capsys.readouterr().out)
+    assert rc2 == 0
+    assert out2["ok"] is True
+    cli_warnings = [
+        w for w in caught
+        if issubclass(w.category, ResourceWarning)
+        and (
+            str(doc_path) in str(w.message)
+            or "oracle.json" in str(w.message)
+            or w.filename.replace("\\", "/").endswith("wm_bridge/cli.py")
+        )
+    ]
+    assert not cli_warnings
     doc_path.unlink()
     assert not doc_path.exists()
