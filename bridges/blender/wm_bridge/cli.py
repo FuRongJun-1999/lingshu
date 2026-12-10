@@ -7,6 +7,7 @@
   python -m wm_bridge.cli verify ROOT MANIFEST [--no-strict]
   python -m wm_bridge.cli validate DOC.json              # 校验一份 oracle 导出
   python -m wm_bridge.cli validate-atta SCENE_DIR        # 校验 Atta deliver/v3 清单与文件
+  python -m wm_bridge.cli import-atta SCENE_DIR --out OUT_DIR  # 校验并转为米制 Z-up OBJ/MTL 供货包
 
 几何 / 部件 / 真值导出（**不需要 Blender**：吃 `bpy_dump` 抽出的 spec，或重出既有产物）：
   python -m wm_bridge.cli export-obj    --spec SPEC.json --out mesh.obj [--mtl mesh.mtl]
@@ -36,6 +37,7 @@ from . import contract as C
 from . import geom as G
 from . import oracle as O
 from . import atta_receipt as AR
+from . import atta_supply as AS
 
 
 def _emit(obj) -> None:
@@ -69,6 +71,16 @@ def main(argv=None) -> int:
     va.add_argument("--allow-degraded", action="store_true")
     va.add_argument("--allow-partial", action="store_true",
                     help="接受 Atta status=partial 的交付（存在导出错误）——默认拒绝")
+
+    ia = sub.add_parser("import-atta", help="校验 Atta 交付并转为 wm_bridge 米制 OBJ/MTL 供货包")
+    ia.add_argument("scene_dir")
+    ia.add_argument("--out", required=True, help="输出目录（不能与 scene_dir 重合或位于其内）")
+    ia.add_argument("--manifest", default=None)
+    ia.add_argument("--manifest-out", default=None, help="可选：写出覆盖导出制品的 wm_bridge.manifest/1 清单")
+    ia.add_argument("--allow-degraded", action="store_true")
+    ia.add_argument("--allow-partial", action="store_true")
+    ia.add_argument("--units", choices=("mm", "m"), default=None,
+                    help="显式覆盖源 OBJ 单位（缺省读取清单字段）")
 
     eo = sub.add_parser("export-obj", help="导出 OBJ+MTL（1 单位=1 m / Z-up 原样 / 不归一化）")
     eo.add_argument("--spec", default=None, help="bpy_dump 抽出的 spec.json")
@@ -137,6 +149,23 @@ def main(argv=None) -> int:
                 allow_degraded=args.allow_degraded,
                 allow_partial=args.allow_partial)
         except (AR.AttaEvidenceError, OSError, ValueError) as exc:
+            _emit({"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)})
+            return 2
+        _emit({"ok": True, "report": report})
+        return 0
+
+    if args.cmd == "import-atta":
+        try:
+            report = AS.supply_from_atta(
+                args.scene_dir,
+                args.out,
+                manifest_path=args.manifest,
+                allow_degraded=args.allow_degraded,
+                allow_partial=args.allow_partial,
+                manifest_out=args.manifest_out,
+                units_override=args.units,
+            )
+        except (AR.AttaEvidenceError, AS.AttaSupplyError, G.GeomError, OSError, ValueError) as exc:
             _emit({"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)})
             return 2
         _emit({"ok": True, "report": report})
