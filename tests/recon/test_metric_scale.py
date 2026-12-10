@@ -56,3 +56,41 @@ def test_metric_scale_detects_inconsistent_sources_and_bad_inputs():
         MS.scale_from_baseline(ws, "cam_0", "cam_1", baseline_m=-1.0)
     with pytest.raises(MS.MetricScaleError):
         MS.apply_metric_scale(ws, 0.0)
+
+
+@pytest.mark.parametrize(
+    "bad_val",
+    [float("nan"), float("inf"), float("-inf"), True, False, np.bool_(True), "1.0", None],
+)
+def test_metric_scale_rejects_non_finite_and_bool_scalars(bad_val):
+    ws = _sample_ws()
+    with pytest.raises(MS.MetricScaleError):
+        MS.scale_from_baseline(ws, "cam_0", "cam_1", baseline_m=bad_val)
+    with pytest.raises(MS.MetricScaleError):
+        MS.scale_from_entity_size(ws, "box_0", known_max_dim_m=bad_val)
+    with pytest.raises(MS.MetricScaleError):
+        MS.apply_metric_scale(ws, bad_val)
+    with pytest.raises(MS.MetricScaleError):
+        MS.fuse_scale_estimates([("a", 1.0, 1.0)], max_spread_ratio=bad_val)
+
+
+@pytest.mark.parametrize(
+    "bad_val",
+    [float("nan"), float("inf"), float("-inf"), True, False, np.bool_(True), "1.0", None],
+)
+def test_fuse_scale_estimates_excludes_non_finite_and_bool_entries(bad_val, recwarn):
+    only_bad_scale = MS.fuse_scale_estimates([("bad_s", bad_val, 1.0)])
+    assert only_bad_scale["ok"] is False
+
+    only_bad_weight = MS.fuse_scale_estimates([("bad_w", 2.0, bad_val)])
+    assert only_bad_weight["ok"] is False
+
+    mixed = MS.fuse_scale_estimates([
+        ("bad_s", bad_val, 1.0),
+        ("bad_w", 2.0, bad_val),
+        ("good", 4.0, 1.0),
+    ])
+    assert mixed["ok"] is True
+    assert mixed["scale"] == pytest.approx(4.0)
+    assert [src["name"] for src in mixed["sources"]] == ["good"]
+    assert len(recwarn) == 0
