@@ -1,26 +1,56 @@
-# World-Atta static replay provider
+# World-Atta static & kinematic sweep replay provider
 
-`world_atta.py` is a read-only external actual provider for the synthetic
-World-Atta handoff. It consumes only `oracle.jsonl` through the existing
-`wm_bridge.oracle.read_oracle()` and `frame_slice` contract. It does not import
-Atta, Blender, NumPy, or lingshu core, and it never writes memory/state.
+`world_atta.py` is a read-only external actual provider for synthetic
+World-Atta fixtures. It consumes `oracle.jsonl` through `wm_bridge.oracle.read_oracle()`,
+does not import Atta, Blender, NumPy, or `lingshu.world`, and never writes
+memory or world state.
 
-```python
-from wm_bridge.world_atta import load_scene, actual_at_tick, as_observations
+## Motion modes
 
-scene = load_scene("/path/to/dataset-final", "s01_flange")
-actual = actual_at_tick(scene, tick=0)
-observations = as_observations(scene, tick=0)
+1. **`static_snapshot` (default / omitted)**:
+   Only `export_frame=0` and `tick=0` are accepted. Any non-zero tick raises
+   `WorldAttaProviderError` instead of returning an empty frame.
+2. **`kinematic_sweep`** (from `wm_bridge.atta_motion`):
+   Accepts contiguous ticks `0..N-1` with identical entity coverage at every
+   tick and an integer `export_frame` inside `0..N-1`. Missing or out-of-range
+   ticks still fail closed with `WorldAttaProviderError`.
+
+```sh
+python -m wm_bridge.atta_motion import-motion sweep_motion.json \
+  --out /path/to/world-atta-scene \
+  --driver-unit deg \
+  --tick-hz 10
 ```
 
-The provider is deliberately **static**: only `export_frame=0` and `tick=0`
-are accepted. A non-zero tick raises `WorldAttaProviderError`; it does not
-return an empty frame. Rows are sorted by entity id for deterministic replay,
-and the original oracle row is retained in each observation under `oracle`.
-`kind=synthetic_ground_truth` and `provenance.synthetic=true` are explicit: the
-fixture is an E1 synthetic actual source, not real-camera evidence, a dynamic
-world, a prediction, or an independent reconstruction benchmark.
+```python
+from wm_bridge.world_atta import (
+    load_scene,
+    ticks,
+    iter_ticks,
+    actual_at_tick,
+    as_observations,
+)
 
-No World-Atta dataset is vendored in this repository. Tests construct a tiny
-JSONL fixture in a temporary directory; a local checkout can be replayed by
-pointing `load_scene()` at its dataset root.
+scene = load_scene("/path/to/world-atta-scene")
+for tick in ticks(scene):
+    observations = as_observations(scene, tick=tick)
+    actual = actual_at_tick(scene, tick=tick)
+```
+
+- Rows are sorted deterministically by entity id and returned as deep copies.
+- Each observation from `as_observations()` retains the original row under
+  `oracle`, preserves optional `rot_quat`, `has_collision`, and `part_in_collision`,
+  and marks `kind=synthetic_ground_truth` (for `static_snapshot`) or
+  `kind=synthetic_kinematic_ground_truth` (for `kinematic_sweep`) with
+  `provenance.synthetic=true`.
+
+## Evidence boundary (E1 synthetic)
+
+`kinematic_sweep` captures deterministic SE(3) assembly mate solutions and
+mesh intersection metadata emitted by Atta `sweep_motion()`. It is **not**
+real-camera evidence, a rigid-body physics dynamics simulator, or an independent
+RGB-to-3D reconstruction benchmark. `joint_deg` is populated only when
+`--driver-unit deg` is explicitly declared.
+
+No World-Atta dataset is vendored in this repository. Tests construct tiny
+JSONL fixtures in temporary directories.
