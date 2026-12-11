@@ -1,10 +1,26 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
 
-from .config import finite_number, positive_int
+
+def _positive_int(value, name: str) -> int:
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)) or int(value) <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return int(value)
+
+
+def _finite_number(value, name: str, *, positive: bool = False) -> float:
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating)):
+        raise ValueError(f"{name} must be a finite number")
+    fval = float(value)
+    if not math.isfinite(fval):
+        raise ValueError(f"{name} must be a finite number")
+    if positive and fval <= 0:
+        raise ValueError(f"{name} must be positive")
+    return fval
 
 
 class AlignmentError(RuntimeError):
@@ -23,10 +39,10 @@ def depth_valid_mask(record, shape):
 
 def estimate_alignment(tracks: list[dict], depth_dir: Path, poses: dict,
                        confidence_percentile: float = 20.0, min_samples: int = 30) -> dict:
-    confidence_percentile = finite_number(confidence_percentile, "confidence_percentile")
+    confidence_percentile = _finite_number(confidence_percentile, "confidence_percentile")
     if not 0 <= confidence_percentile <= 100:
         raise ValueError("confidence_percentile must be between 0 and 100")
-    min_samples = positive_int(min_samples, "min_samples")
+    min_samples = _positive_int(min_samples, "min_samples")
     if min_samples < 2:
         raise ValueError("min_samples must be at least 2")
 
@@ -52,8 +68,8 @@ def estimate_alignment(tracks: list[dict], depth_dir: Path, poses: dict,
                 raise ValueError("depth and confidence must be non-empty 2D arrays of matching shape")
             input_mask = depth_valid_mask(record, depth.shape)
             pose = poses[name]
-            width = finite_number(pose["width"], "pose['width']", positive=True)
-            height = finite_number(pose["height"], "pose['height']", positive=True)
+            width = _finite_number(pose["width"], "pose['width']", positive=True)
+            height = _finite_number(pose["height"], "pose['height']", positive=True)
             confidence_domain = np.isfinite(confidence)
             if input_mask is not None:
                 confidence_domain &= input_mask
@@ -187,9 +203,9 @@ def estimate_alignment(tracks: list[dict], depth_dir: Path, poses: dict,
 def write_aligned_depths(depth_dir: Path, output_dir: Path, poses: dict, alignment: dict,
                          meters_per_sfm_unit: float | None = None) -> dict:
     if meters_per_sfm_unit is not None:
-        meters_per_sfm_unit = finite_number(meters_per_sfm_unit, "meters_per_sfm_unit", positive=True)
-    scale = finite_number(alignment["scale_sfm_units_per_da3_unit"], "scale_sfm_units_per_da3_unit", positive=True)
-    shift = finite_number(alignment["shift_sfm_units"], "shift_sfm_units")
+        meters_per_sfm_unit = _finite_number(meters_per_sfm_unit, "meters_per_sfm_unit", positive=True)
+    scale = _finite_number(alignment["scale_sfm_units_per_da3_unit"], "scale_sfm_units_per_da3_unit", positive=True)
+    shift = _finite_number(alignment["shift_sfm_units"], "shift_sfm_units")
     output_dir.mkdir(parents=True, exist_ok=True)
     unit_scale = 1.0 if meters_per_sfm_unit is None else meters_per_sfm_unit
     for name in poses:
