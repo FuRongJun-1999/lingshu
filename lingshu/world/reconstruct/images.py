@@ -8,7 +8,11 @@ import shutil
 import cv2
 import numpy as np
 
-from .config import positive_int
+
+def _positive_int(value, name: str) -> int:
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)) or int(value) <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return int(value)
 
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp"}
@@ -26,7 +30,7 @@ def normalize_images(source: Path, destination: Path, max_image_size: int, *, re
     pixels. This is input validity, not a foreground estimate. Opaque alpha and
     ordinary RGB create no mask; black RGB pixels are never treated as invalid.
     """
-    positive_int(max_image_size, "max_image_size")
+    _positive_int(max_image_size, "max_image_size")
     paths = list_images(source)
     if len(paths) < 2:
         raise ValueError(f"at least two input images are required; found {len(paths)}")
