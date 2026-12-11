@@ -71,8 +71,53 @@ IDENT = ((1.0, 0.0, 0.0, 0.0),
          (0.0, 0.0, 0.0, 1.0))
 
 
+def _finite_num(v, name="value"):
+    """校验有限数值（拒收 bool、非 int/float、OverflowError、NaN/Inf）。"""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise AssemblyError("%s 须为有限数值，实为 %r" % (name, v))
+    try:
+        x = float(v)
+    except OverflowError as exc:
+        raise AssemblyError("%s 溢出：%r" % (name, v)) from exc
+    if not math.isfinite(x):
+        raise AssemblyError("%s 须为有限数值，实为 %r" % (name, v))
+    return x
+
+
+def _pos_num(v, name="value"):
+    """校验正有限数值（> 0）。"""
+    x = _finite_num(v, name)
+    if x <= 0.0:
+        raise AssemblyError("%s 须 > 0，实为 %r" % (name, x))
+    return x
+
+
+def _vec3(v, name="vec3"):
+    """校验长度 3 的有限数值序列。"""
+    if isinstance(v, (str, bytes, dict)) or not hasattr(v, "__len__") or not hasattr(v, "__getitem__") or len(v) != 3:
+        raise AssemblyError("%s 须为长度 3 的序列，实为 %r" % (name, v))
+    return (_finite_num(v[0], "%s[0]" % name),
+            _finite_num(v[1], "%s[1]" % name),
+            _finite_num(v[2], "%s[2]" % name))
+
+
+def _check_mat4(m, name="matrix"):
+    """校验 4×4 有限数值矩阵。"""
+    if isinstance(m, (str, bytes, dict)) or not hasattr(m, "__len__") or not hasattr(m, "__getitem__") or len(m) != 4:
+        raise AssemblyError("%s 须为 4×4 矩阵，实为 %r" % (name, m))
+    out = []
+    for i in range(4):
+        row = m[i]
+        if isinstance(row, (str, bytes, dict)) or not hasattr(row, "__len__") or not hasattr(row, "__getitem__") or len(row) != 4:
+            raise AssemblyError("%s[%d] 须为长度 4 的行，实为 %r" % (name, i, row))
+        out.append(tuple(_finite_num(row[j], "%s[%d][%d]" % (name, i, j)) for j in range(4)))
+    return tuple(out)
+
+
 def mat_mul(a, b):
     """4×4 相乘 a·b（先 b 后 a）。"""
+    a = _check_mat4(a, "a")
+    b = _check_mat4(b, "b")
     return tuple(
         tuple(sum(a[i][k] * b[k][j] for k in range(4)) for j in range(4))
         for i in range(4))
@@ -80,7 +125,7 @@ def mat_mul(a, b):
 
 def mat_from_trans(t):
     """纯平移矩阵。"""
-    x, y, z = (float(t[0]), float(t[1]), float(t[2]))
+    x, y, z = _vec3(t, "t")
     return ((1.0, 0.0, 0.0, x),
             (0.0, 1.0, 0.0, y),
             (0.0, 0.0, 1.0, z),
@@ -101,7 +146,7 @@ def _axis_unit(axis):
 def mat_from_axis_angle(axis, deg):
     """绕单位轴转 deg 度的旋转矩阵（罗德里格斯，右手、与 Blender 同向）。"""
     ux, uy, uz = _axis_unit(axis)
-    r = math.radians(float(deg))
+    r = math.radians(_finite_num(deg, "deg"))
     c, s = math.cos(r), math.sin(r)
     C = 1.0 - c
     return ((c + ux * ux * C, ux * uy * C - uz * s, ux * uz * C + uy * s, 0.0),
@@ -112,6 +157,7 @@ def mat_from_axis_angle(axis, deg):
 
 def mat_inv_rigid(m):
     """刚体矩阵求逆（Rᵀ | −Rᵀt）—— 不调通用求逆，避免把"位姿"算成含缩放的东西。"""
+    m = _check_mat4(m, "m")
     r = [[m[i][j] for j in range(3)] for i in range(3)]
     t = [m[i][3] for i in range(3)]
     rt = [[r[j][i] for j in range(3)] for i in range(3)]
@@ -124,7 +170,8 @@ def mat_inv_rigid(m):
 
 def mat_apply(m, p):
     """m · (p,1) → 3 元组（点变换，含平移）。"""
-    x, y, z = float(p[0]), float(p[1]), float(p[2])
+    m = _check_mat4(m, "m")
+    x, y, z = _vec3(p, "p")
     return (m[0][0] * x + m[0][1] * y + m[0][2] * z + m[0][3],
             m[1][0] * x + m[1][1] * y + m[1][2] * z + m[1][3],
             m[2][0] * x + m[2][1] * y + m[2][2] * z + m[2][3])
@@ -138,7 +185,22 @@ def rest_mat(link):
 # ─────────────────────────────────────────────────────────── 关节值
 def _ease_value(keys, t, unit):
     """分段线性查表（t 秒）。出界取端点值（不外推 —— 外推会造出规格没声明的运动）。"""
-    ks = [(float(k[0]), float(k[1])) for k in keys]
+    if unit not in ("deg", "m"):
+        raise AssemblyError("ease.unit 须为 'deg' 或 'm'，实为 %r" % (unit,))
+    t = _finite_num(t, "t")
+    if isinstance(keys, (str, bytes, dict)) or not isinstance(keys, (list, tuple)) or not keys:
+        raise AssemblyError("ease.keys 须为非空关键帧序列，实为 %r" % (keys,))
+    ks = []
+    prev_t = None
+    for idx, k in enumerate(keys):
+        if isinstance(k, (str, bytes, dict)) or not isinstance(k, (list, tuple)) or len(k) != 2:
+            raise AssemblyError("ease.keys[%d] 须为 [t, value]，实为 %r" % (idx, k))
+        tk = _finite_num(k[0], "keys[%d][0]" % idx)
+        vk = _finite_num(k[1], "keys[%d][1]" % idx)
+        if prev_t is not None and tk <= prev_t:
+            raise AssemblyError("ease.keys 时间必须严格递增（第 %d 项 %r <= %r）" % (idx, tk, prev_t))
+        prev_t = tk
+        ks.append((tk, vk))
     if t <= ks[0][0]:
         return ks[0][1]
     if t >= ks[-1][0]:
@@ -147,8 +209,6 @@ def _ease_value(keys, t, unit):
         t0, v0 = ks[i - 1]
         t1, v1 = ks[i]
         if t0 <= t <= t1:
-            if t1 == t0:
-                return v1
             u = (t - t0) / (t1 - t0)
             return v0 + (v1 - v0) * u
     return ks[-1][1]
@@ -159,23 +219,39 @@ def joint_value(joint, frame, tick_hz):
 
     ⚠ 只看解析式（匀速语义）。`easing="bezier"` 的烘焙差异由驱动器负责。
     """
-    t = float(frame) / float(tick_hz)
-    kind = joint.get("kind") or "static"
+    if not isinstance(joint, dict):
+        raise AssemblyError("joint 须为 dict，实为 %r" % (joint,))
+    fr = _finite_num(frame, "frame")
+    hz = _pos_num(tick_hz, "tick_hz")
+    t = _finite_num(fr / hz, "t")
+    kind = "static" if joint.get("kind") is None else joint.get("kind")
     if kind == "static":
         return None
     if kind == "spin":
-        deg = 360.0 * t / float(joint["period_s"]) + float(joint.get("phase_deg") or 0.0)
+        period_s = _pos_num(joint.get("period_s"), "period_s")
+        phase_raw = joint.get("phase_deg")
+        phase_deg = _finite_num(phase_raw, "phase_deg") if phase_raw is not None else 0.0
+        deg = _finite_num(360.0 * t / period_s + phase_deg, "deg")
         return ("rot", deg)
     if kind == "swing":
-        ph = math.radians(float(joint.get("phase_deg") or 0.0))
-        a = 2.0 * math.pi * t / float(joint["period_s"])
-        return ("rot", float(joint["amp_deg"]) * math.sin(a + ph))
+        period_s = _pos_num(joint.get("period_s"), "period_s")
+        amp_deg = _finite_num(joint.get("amp_deg"), "amp_deg")
+        phase_raw = joint.get("phase_deg")
+        phase_deg = _finite_num(phase_raw, "phase_deg") if phase_raw is not None else 0.0
+        ph = math.radians(phase_deg)
+        a = 2.0 * math.pi * t / period_s
+        return ("rot", _finite_num(amp_deg * math.sin(a + ph), "deg"))
     if kind == "prismatic":
-        a = 2.0 * math.pi * t / float(joint["period_s"])
-        return ("trans", float(joint["amp_m"]) * math.sin(a))
+        period_s = _pos_num(joint.get("period_s"), "period_s")
+        amp_m = _finite_num(joint.get("amp_m"), "amp_m")
+        a = 2.0 * math.pi * t / period_s
+        return ("trans", _finite_num(amp_m * math.sin(a), "trans"))
     if kind == "ease":
-        v = _ease_value(joint["keys"], t, joint.get("unit") or "deg")
-        return ("rot", v) if (joint.get("unit") or "deg") == "deg" else ("trans", v)
+        unit = "deg" if joint.get("unit") is None else joint.get("unit")
+        if unit not in ("deg", "m"):
+            raise AssemblyError("ease.unit 须为 'deg' 或 'm'，实为 %r" % (unit,))
+        v = _ease_value(joint.get("keys"), t, unit)
+        return ("rot", v) if unit == "deg" else ("trans", v)
     raise AssemblyError("未知关节类型 %r" % (kind,))
 
 
@@ -185,22 +261,38 @@ def joint_delta(joint, frame, tick_hz):
     if v is None:
         return IDENT
     mode, val = v
+    axis = "z" if joint.get("axis") is None else joint.get("axis")
     if mode == "rot":
-        return mat_from_axis_angle(joint.get("axis") or "z", val)
-    ax = _axis_unit(joint.get("axis") or "z")
+        return mat_from_axis_angle(axis, val)
+    ax = _axis_unit(axis)
     return mat_from_trans((ax[0] * val, ax[1] * val, ax[2] * val))
 
 
 # ─────────────────────────────────────────────────────────── 层级求解
 def topo_order(norm_links):
-    """父在前的 link 顺序（spec 已保证无环，这里仍做一次性防御）。"""
-    by = {l["name"]: l for l in norm_links}
+    """父在前的 link 顺序（对环与缺失父引用 fail-closed 抛 AssemblyError）。"""
+    by = {}
+    for l in norm_links:
+        name = l["name"]
+        if name in by:
+            raise AssemblyError("link 名重复：%r" % (name,))
+        by[name] = l
     out, done = [], set()
     for l in norm_links:
-        chain, cur = [], l
+        chain, visiting, cur = [], set(), l
         while cur is not None and cur["name"] not in done:
+            cname = cur["name"]
+            if cname in visiting:
+                raise AssemblyError("link 父链成环：%r" % (cname,))
+            visiting.add(cname)
             chain.append(cur)
-            cur = by[cur["parent"]] if cur["parent"] else None
+            p = cur.get("parent")
+            if p is not None:
+                if p not in by:
+                    raise AssemblyError("link %r 的 parent %r 不存在" % (cname, p))
+                cur = by[p]
+            else:
+                cur = None
         for c in reversed(chain):
             if c["name"] not in done:
                 done.add(c["name"])
@@ -215,10 +307,13 @@ def local_offset(link, by_name):
     "要在 Blender 里真的建父子 EMPTY"那条路用的。
     """
     p = link.get("parent")
+    anchor = _vec3(link["anchor"], "link.anchor")
     if p is None:
-        return tuple(float(v) for v in link["anchor"])
-    pa = by_name[p]["anchor"]
-    return tuple(float(link["anchor"][i]) - float(pa[i]) for i in range(3))
+        return anchor
+    if p not in by_name:
+        raise AssemblyError("link %r 的 parent %r 不存在" % (link.get("name"), p))
+    pa = _vec3(by_name[p]["anchor"], "parent.anchor")
+    return tuple(anchor[i] - pa[i] for i in range(3))
 
 
 def link_world_mats(norm_spec, frame, tick_hz=None):
@@ -227,9 +322,8 @@ def link_world_mats(norm_spec, frame, tick_hz=None):
     `norm_spec` 必须是 `spec.normalize_spec` 的返回值（或等价结构）。
     """
     links = norm_spec["links"]
-    hz = float(tick_hz if tick_hz is not None else norm_spec["scene"]["fps"])
-    if hz <= 0:
-        raise AssemblyError("tick_hz 须 > 0，实为 %r" % (hz,))
+    _finite_num(frame, "frame")
+    hz = _pos_num(tick_hz if tick_hz is not None else norm_spec["scene"]["fps"], "tick_hz")
     by = {l["name"]: l for l in links}
     jt = {j["link"]: j for j in (norm_spec.get("joints") or [])}
     out = {}
@@ -254,10 +348,15 @@ def part_world_mat(link_mat, part):
 
     ⚠ 局部网格**不含** spec 未声明的偏移：`pos` 就是件的原点（相对 link 锚点）。
     """
-    m = mat_mul(link_mat, mat_from_trans(part.get("pos") or (0.0, 0.0, 0.0)))
-    e = part.get("rot_deg") or (0.0, 0.0, 0.0)
-    rx, ry, rz = (math.radians(float(e[0])), math.radians(float(e[1])),
-                  math.radians(float(e[2])))
+    link_mat = _check_mat4(link_mat, "link_mat")
+    if not isinstance(part, dict):
+        raise AssemblyError("part 须为 dict，实为 %r" % (part,))
+    pos_raw = part.get("pos")
+    pos = _vec3(pos_raw, "part.pos") if pos_raw is not None else (0.0, 0.0, 0.0)
+    m = mat_mul(link_mat, mat_from_trans(pos))
+    rot_raw = part.get("rot_deg")
+    e = _vec3(rot_raw, "part.rot_deg") if rot_raw is not None else (0.0, 0.0, 0.0)
+    rx, ry, rz = (math.radians(e[0]), math.radians(e[1]), math.radians(e[2]))
     # 与 Blender Euler('XYZ') 同序：R = Rz · Ry · Rx
     cx, sx = math.cos(rx), math.sin(rx)
     cy, sy = math.cos(ry), math.sin(ry)
