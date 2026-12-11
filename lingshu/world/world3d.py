@@ -187,26 +187,54 @@ def default_spec(category: str) -> VisualSpec:
 # ---------------------------------------------------------------------------
 
 
+def _parse_finite_real(value, where: str, exc_cls=ValueError) -> float:
+    """解析非 bool 有限实数；非数 / bool / NaN / ±inf / 溢出时抛 `exc_cls`。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise exc_cls("%s 必须是实数（收到 %r）" % (where, value))
+    try:
+        v = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise exc_cls("%s 必须是有限实数（收到 %r）" % (where, value)) from exc
+    if not math.isfinite(v):
+        raise exc_cls("%s 必须是有限实数（拒绝 NaN/±inf，收到 %r）"
+                      % (where, value))
+    return v
+
+
+def _check_vec3(vec, where: str) -> Tuple[float, float, float]:
+    """校验 3 元有限实数向量（拒绝非序列、长度≠3、bool、NaN/±inf、溢出）。"""
+    if isinstance(vec, (str, bytes, bytearray, dict)):
+        raise ValueError("%s 必须是 3 元实数序列（收到 %r）" % (where, vec))
+    try:
+        items = list(vec)
+    except TypeError as exc:
+        raise ValueError("%s 必须是 3 元实数序列（收到 %r）" % (where, vec)) from exc
+    if len(items) != 3:
+        raise ValueError("%s 必须恰有 3 个分量（收到 %d 个）" % (where, len(items)))
+    return (
+        _parse_finite_real(items[0], "%s[0]" % where),
+        _parse_finite_real(items[1], "%s[1]" % where),
+        _parse_finite_real(items[2], "%s[2]" % where),
+    )
+
+
 def _meta_number(value, where: str) -> float:
     """相机元数据字段必须是**有限实数**（否则 `CameraMetaError`）。
 
     非数 / NaN / ±inf 一律拒：NaN 在比较与三角化里**不抛错**（`min/max` 与线性
     方程组都吞得下），会静默产出 NaN 世界坐标——比拒绝坏得多。
     """
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise CameraMetaError("%s 必须是实数（收到 %r）" % (where, value))
-    v = float(value)
-    if not math.isfinite(v):
-        raise CameraMetaError("%s 必须是有限实数（拒绝 NaN/±inf，收到 %r）"
-                              % (where, value))
-    return v
+    return _parse_finite_real(value, where, exc_cls=CameraMetaError)
 
 
 def _meta_positive_int(value, where: str) -> int:
     """屏幕尺寸类字段必须是正整数（fusion 的焦距按它算，0/负/小数都无意义）。"""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise CameraMetaError("%s 必须是正整数（收到 %r）" % (where, value))
-    v = float(value)
+    try:
+        v = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise CameraMetaError("%s 必须是正整数（收到 %r）" % (where, value)) from exc
     if not math.isfinite(v) or v != int(v) or int(v) <= 0:
         raise CameraMetaError("%s 必须是正整数（收到 %r）" % (where, value))
     return int(v)
@@ -242,8 +270,16 @@ class Camera3D:
         右 = normalize(前向 × up)；上 = 右 × 前向；前向 = normalize(target − eye)。
         up 与前向共线时 raise（退化基，不静默给一个歪相机）。
         """
-        fx, fy, fz = (target[0] - eye[0], target[1] - eye[1], target[2] - eye[2])
+        ex, ey, ez = _check_vec3(eye, "from_look_at.eye")
+        tx, ty, tz = _check_vec3(target, "from_look_at.target")
+        ux_, uy_, uz_ = _check_vec3(up, "from_look_at.up")
+        fov = _parse_finite_real(fov_deg, "from_look_at.fov_deg")
+        if not (0.0 < fov < 180.0):
+            raise ValueError("from_look_at：fov_deg 必须落在 (0,180)：%r" % (fov,))
+        fx, fy, fz = (tx - ex, ty - ey, tz - ez)
         fl = math.sqrt(fx * fx + fy * fy + fz * fz)
+        if not math.isfinite(fl):
+            raise ValueError("from_look_at：eye 与 target 差值溢出")
         if fl < 1e-12:
             raise ValueError("from_look_at：eye 与 target 重合，朝向未定义")
         fx, fy, fz = fx / fl, fy / fl, fz / fl
@@ -251,10 +287,12 @@ class Camera3D:
         # 是**镜像**而非旋转：同一世界点 `(1,1.2,0)` 在 `look_at` 下投影 x=538.12、
         # 在 `from_look_at` 下 x=261.88（左右相反）；跨构造器反投影把 +x 物体发布
         # 到 -x（偏 3.44 m）。右手系须 `right = up × forward`。
-        rx = up[1] * fz - up[2] * fy
-        ry = up[2] * fx - up[0] * fz
-        rz = up[0] * fy - up[1] * fx
+        rx = uy_ * fz - uz_ * fy
+        ry = uz_ * fx - ux_ * fz
+        rz = ux_ * fy - uy_ * fx
         rl = math.sqrt(rx * rx + ry * ry + rz * rz)
+        if not math.isfinite(rl):
+            raise ValueError("from_look_at：up 向量模长溢出")
         if rl < 1e-9:
             raise ValueError("from_look_at：up 与前向共线，右向量退化")
         rx, ry, rz = rx / rl, ry / rl, rz / rl
@@ -268,7 +306,7 @@ class Camera3D:
         ux = -(ry * fz - rz * fy)
         uy = -(rz * fx - rx * fz)
         uz = -(rx * fy - ry * fx)
-        return cls(fov_deg=fov_deg, cx=eye[0], cy=eye[1], cz=eye[2],
+        return cls(fov_deg=fov, cx=ex, cy=ey, cz=ez,
                    basis=((rx, ry, rz), (ux, uy, uz), (fx, fy, fz)))
 
     @classmethod
@@ -309,22 +347,40 @@ class Camera3D:
         本方法**显式**传 `up=(0, 1, 0)`；外部调用 `from_look_at` 时请自己传。
         判据来源：针孔相机模型（`focal` / `project` 同一口径），非新几何。
         """
-        r = max(float(radius), 1e-6)
+        cx, cy, cz = _check_vec3(center, "frame_object.center")
+        rad = _parse_finite_real(radius, "frame_object.radius")
+        if rad <= 0.0:
+            raise ValueError("frame_object：radius 必须为正数：%r" % (rad,))
+        fov = _parse_finite_real(fov_deg, "frame_object.fov_deg")
+        if not (0.0 < fov < 180.0):
+            raise ValueError("frame_object：fov_deg 必须落在 (0,180)：%r" % (fov,))
+        az_deg = _parse_finite_real(azimuth_deg, "frame_object.azimuth_deg")
+        el_deg = _parse_finite_real(elevation_deg, "frame_object.elevation_deg")
+        marg = _parse_finite_real(margin, "frame_object.margin")
+        if marg <= 0.0:
+            raise ValueError("frame_object：margin 必须为正数：%r" % (marg,))
         # fov 贴在**宽**上（与 `focal(screen_w)` 同口径）⇒ 非正方形画布上垂直半角更小，
         # 取两者较小值才算得到「四边都不裁切」。不给 screen 就按正方形保守估。
-        half = math.radians(fov_deg) / 2.0
-        if screen:
-            sw_, sh_ = float(screen[0]), float(screen[1])
-            if sw_ > 0 and sh_ > 0:
-                f_ = (sw_ / 2.0) / math.tan(half)
-                half = min(half, math.atan((sh_ / 2.0) / f_))
-        dist = float(margin) * r / math.sin(half)
-        az = math.radians(azimuth_deg)
-        el = math.radians(elevation_deg)
-        eye = (center[0] + dist * math.cos(el) * math.sin(az),
-               center[1] + dist * math.sin(el),
-               center[2] + dist * math.cos(el) * math.cos(az))
-        return cls.from_look_at(eye, center, up=(0.0, 1.0, 0.0), fov_deg=fov_deg)
+        half = math.radians(fov) / 2.0
+        if screen is not None:
+            if (isinstance(screen, (str, bytes, bytearray, dict))
+                    or not isinstance(screen, (tuple, list)) or len(screen) != 2):
+                raise ValueError("frame_object：screen 必须是 (w, h) 二元组：%r" % (screen,))
+            sw_ = _parse_finite_real(screen[0], "frame_object.screen[0]")
+            sh_ = _parse_finite_real(screen[1], "frame_object.screen[1]")
+            if sw_ <= 0.0 or sh_ <= 0.0:
+                raise ValueError("frame_object：screen 尺寸必须为正数：%r" % (screen,))
+            f_ = (sw_ / 2.0) / math.tan(half)
+            half = min(half, math.atan((sh_ / 2.0) / f_))
+        dist = marg * rad / math.sin(half)
+        if not math.isfinite(dist):
+            raise ValueError("frame_object：相机距离溢出（非有限）")
+        az = math.radians(az_deg)
+        el = math.radians(el_deg)
+        eye = (cx + dist * math.cos(el) * math.sin(az),
+               cy + dist * math.sin(el),
+               cz + dist * math.cos(el) * math.cos(az))
+        return cls.from_look_at(eye, (cx, cy, cz), up=(0.0, 1.0, 0.0), fov_deg=fov)
 
     # ---- 真实相机元数据（F04：观测 ⇄ 记忆的六参数位姿载体）----
 
@@ -411,6 +467,25 @@ class Camera3D:
                 raise CameraMetaError("相机 basis 必须是 3x3 数组：%r" % (_b,))
             _basis = tuple(tuple(_meta_number(v, "camera.basis") for v in r)
                            for r in _b)
+            ortho_err = max(
+                abs(sum(_basis[i][k] * _basis[j][k] for k in range(3))
+                    - (1.0 if i == j else 0.0))
+                for i in range(3) for j in range(3)
+            )
+            if ortho_err > 1e-5:
+                raise CameraMetaError(
+                    "相机 basis 必须正交归一（max |R·R^T - I| = %.3e > 1e-5）"
+                    % (ortho_err,))
+            r0, r1, r2 = _basis
+            det = (
+                r0[0] * (r1[1] * r2[2] - r1[2] * r2[1])
+                - r0[1] * (r1[0] * r2[2] - r1[2] * r2[0])
+                + r0[2] * (r1[0] * r2[1] - r1[1] * r2[0])
+            )
+            if abs(det - 1.0) > 1e-5:
+                raise CameraMetaError(
+                    "相机 basis 必须是右手旋转矩阵 SO(3)（det(basis)=%.6g，要求 det=+1）"
+                    % (det,))
         return cls(fov_deg=fov, roll=_roll, basis=_basis, **vals)
 
     def focal(self, screen_w: int) -> float:
@@ -806,6 +881,10 @@ class World3D:
         为的是**两条出口同语义**：同一组参数要么都放行、要么都拒绝，调用方不必
         记两套尺寸规则。
         """
+        for name, val in (("screen_w", screen_w), ("screen_h", screen_h)):
+            if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+                raise ValueError(
+                    "%s 必须是正整数（收到 %r）" % (name, val))
         if screen_w > MAX_SCREEN_DIM or screen_h > MAX_SCREEN_DIM:
             raise ValueError(
                 "#416 渲染尺寸超上限：screen_w=%r screen_h=%r > MAX_SCREEN_DIM=%d"
