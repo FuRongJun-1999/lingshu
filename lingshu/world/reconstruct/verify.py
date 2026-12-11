@@ -2,12 +2,29 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import json
+import math
 from pathlib import Path
 
 import numpy as np
 
 from .alignment import depth_valid_mask
-from .config import finite_number, positive_int
+
+
+def _positive_int(value, name: str) -> int:
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)) or int(value) <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return int(value)
+
+
+def _finite_number(value, name: str, *, positive: bool = False) -> float:
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating)):
+        raise ValueError(f"{name} must be a finite number")
+    fval = float(value)
+    if not math.isfinite(fval):
+        raise ValueError(f"{name} must be a finite number")
+    if positive and fval <= 0:
+        raise ValueError(f"{name} must be positive")
+    return fval
 
 
 def _contains_bool(value) -> bool:
@@ -60,8 +77,8 @@ def _validate_intrinsics(pose: Mapping, name: str) -> np.ndarray:
 def _validate_pose_dimensions(pose: Mapping, name: str) -> tuple[float, float]:
     if not isinstance(pose, Mapping):
         raise ValueError(f"{name} must be a mapping")
-    width = finite_number(pose.get("width"), f"{name}.width", positive=True)
-    height = finite_number(pose.get("height"), f"{name}.height", positive=True)
+    width = _finite_number(pose.get("width"), f"{name}.width", positive=True)
+    height = _finite_number(pose.get("height"), f"{name}.height", positive=True)
     return width, height
 
 
@@ -102,17 +119,17 @@ def reprojection_report(tracks: list[dict], poses: dict) -> dict:
         "rmse_px": float(np.sqrt(np.mean(values ** 2))),
     }
     for metric in ("mean_px", "median_px", "p95_px", "rmse_px"):
-        finite_number(report[metric], metric)
+        _finite_number(report[metric], metric)
     return report
 
 
 def dense_cross_view_report(poses: dict, depth_dir: Path, confidence_percentile: float = 25.0,
                             stride: int = 8, *, coordinate_scale: float = 1.0) -> dict:
-    confidence_percentile = finite_number(confidence_percentile, "confidence_percentile")
+    confidence_percentile = _finite_number(confidence_percentile, "confidence_percentile")
     if not 0.0 <= confidence_percentile <= 100.0:
         raise ValueError("confidence_percentile must be between 0 and 100")
-    stride = positive_int(stride, "stride")
-    coordinate_scale = finite_number(coordinate_scale, "coordinate_scale", positive=True)
+    stride = _positive_int(stride, "stride")
+    coordinate_scale = _finite_number(coordinate_scale, "coordinate_scale", positive=True)
 
     validated_poses = {}
     for name, pose in poses.items():
@@ -219,7 +236,7 @@ def dense_cross_view_report(poses: dict, depth_dir: Path, confidence_percentile:
         "pairs": pair_reports,
     }
     for metric in ("median_abs_rel", "p95_abs_rel", "within_10_percent_ratio"):
-        finite_number(report[metric], metric)
+        _finite_number(report[metric], metric)
     return report
 
 
