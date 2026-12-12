@@ -125,6 +125,32 @@ class AnimError(Exception):
     """动画求值失败（fail-closed：不猜、不补、不静默降级）。"""
 
 
+def _finite_num(val, where="value"):
+    """校验有限数值（拒绝 bool、非 int/float、OverflowError、NaN/Inf）。"""
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise AnimError("%s 须为有限数，得到 %r" % (where, val))
+    try:
+        v = float(val)
+    except OverflowError as exc:
+        raise AnimError("%s 须为有限数，得到 %r" % (where, val)) from exc
+    if not math.isfinite(v):
+        raise AnimError("%s 须为有限数，得到 %r" % (where, val))
+    return v
+
+
+def _pos_num(val, where="value"):
+    """校验严格正有限数值（> 0）。"""
+    v = _finite_num(val, where)
+    if v <= 0.0:
+        raise AnimError("%s 须为正有限值，得到 %r" % (where, val))
+    return v
+
+
+def _opt_num(mapping, key, default, where):
+    raw = mapping.get(key)
+    return default if raw is None else _finite_num(raw, "%s.%s" % (where, key))
+
+
 # --------------------------------------------------------------------- 规范化
 def _tuples_to_lists(obj):
     if isinstance(obj, tuple):
@@ -175,12 +201,8 @@ def quat_identity():
 
 def quat_from_axis_angle(axis, theta_rad):
     """轴 + 角 → [w,x,y,z]（轴须为单位向量；θ 为弧度）。"""
-    ax, ay, az = axis
-    n = math.sqrt(ax * ax + ay * ay + az * az)
-    if n <= 0.0:
-        raise AnimError("rotation axis 零模长：%r" % (axis,))
-    ax, ay, az = ax / n, ay / n, az / n
-    h = 0.5 * float(theta_rad)
+    ax, ay, az = _unit(axis, "rotation axis")
+    h = 0.5 * _finite_num(theta_rad, "theta_rad")
     s = math.sin(h)
     return (math.cos(h), s * ax, s * ay, s * az)
 
@@ -275,10 +297,11 @@ def _cross(a, b):
 
 
 def _unit(v, where="vector"):
-    n = math.sqrt(sum(float(x) * float(x) for x in v))
-    if n <= 1e-15:
+    ax, ay, az = _vec3(v, where)
+    n = math.hypot(ax, ay, az)
+    if not math.isfinite(n) or n <= 1e-15:
         raise AnimError("%s 零模长：%r" % (where, v))
-    return (v[0] / n, v[1] / n, v[2] / n)
+    return (ax / n, ay / n, az / n)
 
 
 # --------------------------------------------------------------------- 缓动
@@ -288,9 +311,7 @@ def ease_ratio(x, easing="linear"):
     `linear` 恒等；`bezier` = Blender 两键 `AUTO_CLAMPED` 段的精确曲线 `3x² − 2x³`
     （推导见模块 docstring："为什么 E 恰好是 3x²−2x³"）。
     """
-    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(float(x)):
-        raise AnimError("ease_ratio：x 须为有限数，得到 %r" % (x,))
-    x = float(x)
+    x = _finite_num(x, "ease_ratio：x")
     if easing == "linear":
         return x
     if easing == "bezier":
@@ -303,9 +324,11 @@ def _eased_phase(t, period_s, easing, where="joint"):
 
     这样 φ 单调、跨周期连续，且 linear 时退化成 `t/T`（与旧口径逐位相同）。
     """
-    if period_s <= 0:
-        raise AnimError("%s：period_s 须 > 0，得到 %r" % (where, period_s))
-    u = float(t) / float(period_s)
+    tt = _finite_num(t, "%s.t" % where)
+    p = _pos_num(period_s, "%s.period_s" % where)
+    u = tt / p
+    if not math.isfinite(u):
+        raise AnimError("%s：相位 t/period_s 溢出（t=%r, period_s=%r）" % (where, t, period_s))
     k = math.floor(u)
     return k + ease_ratio(u - k, easing)
 
@@ -345,17 +368,30 @@ def _omega_of(m, where):
     所以这里保一份仅够 eval 用的最小副本 —— 两边公式一字不差，gate 有对拍（`_det/gate_anim.py` E5）。
     """
     if m.get("omega0") is not None:
-        w = float(m["omega0"])
+        w = _pos_num(m["omega0"], "%s.omega0" % where)
     elif m.get("period_s") is not None:
-        pp = float(m["period_s"])
-        if pp <= 0:
-            raise AnimError("%s：period_s 须 > 0，得到 %r" % (where, pp))
+        pp = _pos_num(m["period_s"], "%s.period_s" % where)
         w = 2.0 * math.pi / pp
     else:
         raise AnimError("%s：须给 omega0 或 period_s 之一" % where)
     if not math.isfinite(w) or w <= 0:
         raise AnimError("%s：ω0 须为正有限值，得到 %r" % (where, w))
     return w
+
+
+def _pendulum_omega(m, where):
+    if m.get("length_m") is not None:
+        length_m = _pos_num(m["length_m"], "%s.length_m" % where)
+        g_raw = m.get("g_m_s2")
+        g_val = 9.80665 if g_raw is None else _pos_num(g_raw, "%s.g_m_s2" % where)
+        ratio = g_val / length_m
+        if not math.isfinite(ratio):
+            raise AnimError("%s：g_m_s2/length_m 溢出（%r/%r）" % (where, g_val, length_m))
+        w = math.sqrt(ratio)
+        if not math.isfinite(w) or w <= 0.0:
+            raise AnimError("%s：ω0 须为正有限值，得到 %r" % (where, w))
+        return w
+    return _omega_of(m, where)
 
 
 def _decay_envelope(t, omega0, zeta, where="motion"):
@@ -367,11 +403,11 @@ def _decay_envelope(t, omega0, zeta, where="motion"):
         ζ > 1    e^{−ζω t}·[cosh(ω_h t) + (ζω/ω_h)·sinh(ω_h t)]    ω_h = ω0√(ζ²−1)
     三支都在 t=0 满足 `env(0)=1`、`env'(0)=0`（"从位移 A 静止释放"）。
     """
-    w = float(omega0)
-    z = float(zeta)
+    tt = _finite_num(t, "%s.t" % where)
+    w = _pos_num(omega0, "%s.omega0" % where)
+    z = _finite_num(zeta, "%s.zeta" % where)
     if z < 0.0:
         raise AnimError("%s：zeta 须 >= 0，得到 %r" % (where, z))
-    tt = float(t)
     if z == 0.0:
         return math.cos(w * tt)
     if z < 1.0:
@@ -394,7 +430,7 @@ def _agm(a, b, iters=60):
 
 def elliptic_k(k):
     """第一类完全椭圆积分 `K(k) = π/(2·AGM(1, √(1−k²)))`。"""
-    k = float(k)
+    k = _finite_num(k, "elliptic_k：k")
     if abs(k) >= 1.0:
         raise AnimError("elliptic_k：|k| 须 < 1，得到 %r" % (k,))
     return math.pi / (2.0 * _agm(1.0, math.sqrt(1.0 - k * k)))
@@ -427,7 +463,8 @@ def _jacobi_amplitude(u, k, complementary_modulus, iters=24, stable=False):
 
 def _jacobi_cn(u, k, iters=24):
     """Jacobi `cn(u, k)`（AGM/Landen 降变换，A&S 16.4）。"""
-    k = float(k)
+    u = _finite_num(u, "jacobi_cn：u")
+    k = _finite_num(k, "jacobi_cn：k")
     if abs(k) >= 1.0:
         raise AnimError("jacobi_cn：|k| 须 < 1，得到 %r" % (k,))
     return math.cos(_jacobi_amplitude(u, k, math.sqrt(1.0 - k * k), iters))
@@ -445,10 +482,9 @@ def pendulum_exact_angle(theta0_rad, omega0, t):
     保留 `k'=cos(θ0/2)`；稳定 AGM 降变换及 atan2 回读避免临近 ±π 的精度损失。
     与上游 physics 同式但保持桥侧纯标准库；大时间仍受浮点相位约减精度限制。
     """
-    for name, value in (("theta0_rad", theta0_rad), ("omega0", omega0), ("t", t)):
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
-            raise AnimError("pendulum_exact_angle：%s 须为有限数，得到 %r" % (name, value))
-    theta0, omega0, t = float(theta0_rad), float(omega0), float(t)
+    theta0 = _finite_num(theta0_rad, "pendulum_exact_angle：theta0_rad")
+    omega0 = _finite_num(omega0, "pendulum_exact_angle：omega0")
+    t = _finite_num(t, "pendulum_exact_angle：t")
     if abs(theta0) >= math.pi:
         raise AnimError("pendulum_exact_angle：|theta0_rad| 须 < π")
     u = omega0 * t
@@ -574,7 +610,9 @@ def projectile_truth(m, where="motion"):
 def spring_truth(m, where="motion"):
     """弹簧解析真值：ω0、ζ、无阻尼周期、阻尼周期 2π/ω_d、对数衰减率。"""
     w = _omega_of(m, where)
-    z = float(m.get("zeta") or 0.0)
+    z = _opt_num(m, "zeta", 0.0, where)
+    if z < 0.0:
+        raise AnimError("%s：zeta 须 >= 0，得到 %r" % (where, z))
     out = {"omega0": w, "zeta": z, "period_undamped": 2.0 * math.pi / w}
     if 0.0 <= z < 1.0:
         wd = w * math.sqrt(1.0 - z * z)
@@ -587,12 +625,11 @@ def spring_truth(m, where="motion"):
 
 def pendulum_truth(m, where="motion"):
     """单摆解析真值：小角周期 2π/ω0 与**精确**大角周期 4K(sin(θ0/2))/ω0（AGM 椭圆积分）。"""
-    theta0 = math.radians(float(m.get("theta0_deg", 0.0)))
-    if m.get("length_m") is not None:
-        w = math.sqrt(float(m.get("g_m_s2") or 9.80665) / float(m["length_m"]))
-    else:
-        w = _omega_of(m, where)
-    z = float(m.get("zeta") or 0.0)
+    theta0 = math.radians(_opt_num(m, "theta0_deg", 0.0, where))
+    w = _pendulum_omega(m, where)
+    z = _opt_num(m, "zeta", 0.0, where)
+    if z < 0.0:
+        raise AnimError("%s：zeta 须 >= 0，得到 %r" % (where, z))
     k = abs(math.sin(0.5 * theta0))
     small = 2.0 * math.pi / w
     out = {"omega0": w, "theta0_rad": theta0, "zeta": z,
@@ -611,12 +648,7 @@ def pendulum_truth(m, where="motion"):
 def _vec3(v, where):
     if not isinstance(v, (list, tuple)) or len(v) != 3:
         raise AnimError("%s 须为长度 3 的序列，得到 %r" % (where, v))
-    out = []
-    for i, x in enumerate(v):
-        if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(float(x)):
-            raise AnimError("%s[%d] 须为有限数，得到 %r" % (where, i, x))
-        out.append(float(x))
-    return tuple(out)
+    return tuple(_finite_num(x, "%s[%d]" % (where, i)) for i, x in enumerate(v))
 
 
 def _scalar_of(decl, frame, fps, where="motion"):
@@ -626,38 +658,48 @@ def _scalar_of(decl, frame, fps, where="motion"):
     """
     if isinstance(frame, bool) or not isinstance(frame, int):
         raise AnimError("%s：frame 必须是整数，得到 %r" % (where, frame))
-    fps = float(fps)
-    if not math.isfinite(fps) or fps <= 0.0:
-        raise AnimError("%s：fps 须为正有限值，得到 %r" % (fps,))
-    t = frame / fps
+    try:
+        fps = _pos_num(fps, "%s.fps" % where)
+    except AnimError as exc:
+        raise AnimError("%s：fps 须为正有限值，得到 %r" % (where, fps)) from exc
+    try:
+        t = frame / fps
+    except OverflowError as exc:
+        raise AnimError("%s：frame/fps 溢出（frame=%r, fps=%r）" % (where, frame, fps)) from exc
+    if not math.isfinite(t):
+        raise AnimError("%s：frame/fps 溢出（frame=%r, fps=%r）" % (where, frame, fps))
     kind = decl.get("kind") or "static"
     if kind == "static":
         return 0.0, True
     if kind == "spin":
         easing = decl.get("easing") or "linear"
-        ph = math.radians(float(decl.get("phase_deg") or 0.0))
-        return 2.0 * math.pi * _eased_phase(t, float(decl["period_s"]), easing, where) + ph, True
+        ph = math.radians(_opt_num(decl, "phase_deg", 0.0, where))
+        return 2.0 * math.pi * _eased_phase(t, decl.get("period_s"), easing, where) + ph, True
     if kind == "swing":
         easing = decl.get("easing") or "linear"
-        ph = math.radians(float(decl.get("phase_deg") or 0.0))
-        amp = math.radians(float(decl["amp_deg"]))
-        return amp * math.sin(2.0 * math.pi * _eased_phase(t, float(decl["period_s"]), easing, where) + ph), True
+        ph = math.radians(_opt_num(decl, "phase_deg", 0.0, where))
+        amp = math.radians(_finite_num(decl.get("amp_deg"), "%s.amp_deg" % where))
+        return amp * math.sin(2.0 * math.pi * _eased_phase(t, decl.get("period_s"), easing, where) + ph), True
     if kind == "prismatic":
-        p = float(decl["period_s"])
-        return float(decl["amp_m"]) * math.sin(2.0 * math.pi * t / p), False
+        p = _pos_num(decl.get("period_s"), "%s.period_s" % where)
+        amp_m = _finite_num(decl.get("amp_m"), "%s.amp_m" % where)
+        phase = t / p
+        if not math.isfinite(phase):
+            raise AnimError("%s：相位 t/period_s 溢出（t=%r, period_s=%r）" % (where, t, p))
+        return amp_m * math.sin(2.0 * math.pi * phase), False
     if kind == "ease":
-        v = _ease_value(tuple(tuple(k) for k in decl["keys"]), t, where)
+        v = _finite_num(_ease_value(tuple(tuple(k) for k in decl["keys"]), t, where), "%s.ease" % where)
         unit = decl.get("unit") or "deg"
         if unit == "deg":
             return math.radians(v), True
         if unit == "m":
-            return float(v), False
+            return v, False
         raise AnimError("%s：ease.unit 须为 'deg' 或 'm'，得到 %r" % (where, unit))
     if kind == "spring":
         w = _omega_of(decl, where)
-        z = float(decl.get("zeta") or 0.0)
-        amp = float(decl.get("amp") or 0.0)
-        off = float(decl.get("offset") or 0.0)
+        z = _opt_num(decl, "zeta", 0.0, where)
+        amp = _opt_num(decl, "amp", 0.0, where)
+        off = _opt_num(decl, "offset", 0.0, where)
         x = off + amp * _decay_envelope(t, w, z, where)
         unit = decl.get("unit") or "m"
         if unit == "deg":
@@ -666,13 +708,10 @@ def _scalar_of(decl, frame, fps, where="motion"):
             return x, False
         raise AnimError("%s：spring.unit 须为 'deg' 或 'm'，得到 %r" % (where, unit))
     if kind == "pendulum":
-        theta0 = math.radians(float(decl.get("theta0_deg", 0.0)))
-        off = math.radians(float(decl.get("offset_deg") or 0.0))
-        z = float(decl.get("zeta") or 0.0)
-        if decl.get("length_m") is not None:
-            w = math.sqrt(float(decl.get("g_m_s2") or 9.80665) / float(decl["length_m"]))
-        else:
-            w = _omega_of(decl, where)
+        theta0 = math.radians(_opt_num(decl, "theta0_deg", 0.0, where))
+        off = math.radians(_opt_num(decl, "offset_deg", 0.0, where))
+        z = _opt_num(decl, "zeta", 0.0, where)
+        w = _pendulum_omega(decl, where)
         if decl.get("exact"):
             if z != 0.0:
                 raise AnimError("%s：exact=True（椭圆函数解）只对无阻尼成立；给了 zeta=%r —— "
@@ -853,10 +892,10 @@ def validate_motion(m):
             _vec3(m["v0"], where + ".v0")
             _vec3(m.get("g") or DEFAULT_G, where + ".g")
         elif kind == "spring":
-            _omega_of(m, where)
-            _decay_envelope(0.0, _omega_of(m, where), float(m.get("zeta") or 0.0), where)
+            w = _omega_of(m, where)
+            _decay_envelope(0.0, w, _opt_num(m, "zeta", 0.0, where), where)
         elif kind == "pendulum":
-            if m.get("exact") and float(m.get("zeta") or 0.0) != 0.0:
+            if m.get("exact") and _opt_num(m, "zeta", 0.0, where) != 0.0:
                 raise AnimError("pendulum(exact=True) 不接受阻尼")
             pendulum_truth(m, where)
         _scalar_of(m, 0, 24, where)
