@@ -13,6 +13,8 @@
 """
 from __future__ import annotations
 
+import math
+import numbers
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -26,6 +28,29 @@ class MetricScaleError(ValueError):
     """输入或参数非法。"""
 
 
+def _try_pos_finite(value: Any) -> Optional[float]:
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, numbers.Real):
+        return None
+    try:
+        val = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val) or val <= 0.0:
+        return None
+    return val
+
+
+def _pos_finite(value: Any, name: str) -> float:
+    val = _try_pos_finite(value)
+    if val is None:
+        raise MetricScaleError(f"{name} 必须是正有限数")
+    return val
+
+
+def _is_pos_finite(value: Any) -> bool:
+    return _try_pos_finite(value) is not None
+
+
 def scale_from_baseline(
     ws: WorldState,
     cam_a: str,
@@ -33,8 +58,7 @@ def scale_from_baseline(
     baseline_m: float,
 ) -> float:
     """由两台已注册相机之间的真实物理距离估计尺度因子 s。"""
-    if float(baseline_m) <= 0.0:
-        raise MetricScaleError("baseline_m 必须 > 0")
+    baseline = _pos_finite(baseline_m, "baseline_m")
     cams = ws.cameras
     if cam_a not in cams or cam_b not in cams:
         raise MetricScaleError("相机不存在：%r / %r" % (cam_a, cam_b))
@@ -43,7 +67,7 @@ def scale_from_baseline(
     dist = float(np.linalg.norm(pb - pa))
     if dist < 1e-9:
         raise MetricScaleError("两相机中心重合，无法估计尺度")
-    return float(baseline_m) / dist
+    return baseline / dist
 
 
 def scale_from_entity_size(
@@ -52,13 +76,12 @@ def scale_from_entity_size(
     known_max_dim_m: float,
 ) -> float:
     """由已知物理实体的最大包围盒维度估计尺度因子 s。"""
-    if float(known_max_dim_m) <= 0.0:
-        raise MetricScaleError("known_max_dim_m 必须 > 0")
+    known_dim = _pos_finite(known_max_dim_m, "known_max_dim_m")
     ent = ws.entity(eid)
     est_max = float(max(ent["geometry"]["size"]))
     if est_max < 1e-9:
         raise MetricScaleError("实体 %r 估计尺寸退化" % eid)
-    return float(known_max_dim_m) / est_max
+    return known_dim / est_max
 
 
 def fuse_scale_estimates(
@@ -67,7 +90,12 @@ def fuse_scale_estimates(
     max_spread_ratio: float = 2.0,
 ) -> Dict[str, Any]:
     """加权中位数融合多个独立尺度源；`estimates` 每项为 (source_name, scale, weight)。"""
-    valid = [(nm, float(s), float(w)) for nm, s, w in estimates if float(s) > 0 and float(w) > 0]
+    max_ratio = _pos_finite(max_spread_ratio, "max_spread_ratio")
+    valid = [
+        (nm, float(s), float(w))
+        for nm, s, w in estimates
+        if _is_pos_finite(s) and _is_pos_finite(w)
+    ]
     if not valid:
         return {"ok": False, "reason": "无有效尺度先验源"}
     scales = np.asarray([x[1] for x in valid], dtype=np.float64)
@@ -81,7 +109,7 @@ def fuse_scale_estimates(
     s_fused = float(s_sorted[min(med_idx, len(s_sorted) - 1)])
 
     spread = float(scales.max() / max(scales.min(), 1e-12))
-    consistent = spread <= float(max_spread_ratio)
+    consistent = spread <= max_ratio
     return {
         "ok": True,
         "scale": s_fused,
@@ -98,9 +126,7 @@ def apply_metric_scale(
     coordinate_frame: str = "world_metric",
 ) -> WorldState:
     """将尺度因子 s 应用到新 WorldState 副本的所有相机与实体（不破坏原对象）。"""
-    s = float(scale)
-    if s <= 0.0 or not np.isfinite(s):
-        raise MetricScaleError("scale 必须是正有限数")
+    s = _pos_finite(scale, "scale")
     out = WorldState(tick=ws.tick, tick_hz=ws.tick_hz, t=ws.t)
     for vid, cam in ws.cameras.items():
         c_new = {
