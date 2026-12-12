@@ -50,8 +50,14 @@ def scene_stub(name, tick_hz, world_size, units="m", seed=0, export_frame=0,
     `export_frame` 必填（缺省 0 也要**显式**留在文档里）：它是「这份真值把哪一 tick
     当作部件的当前姿态」的声明，跨件核对的锚点。
     """
-    if not name or not isinstance(name, str):
+    if not isinstance(name, str) or not name.strip():
         raise OracleContractError("scene.name 须为非空字符串：%r" % (name,))
+    if not isinstance(units, str) or not units.strip():
+        raise OracleContractError("scene.units 须为非空字符串：%r" % (units,))
+    if not C._finite(tick_hz) or float(tick_hz) <= 0:
+        raise OracleContractError("scene.tick_hz 须为正有限数值：%r" % (tick_hz,))
+    if not C._finite(world_size) or float(world_size) <= 0:
+        raise OracleContractError("scene.world_size 须为正有限数值：%r" % (world_size,))
     if not isinstance(export_frame, int) or isinstance(export_frame, bool):
         raise OracleContractError("export_frame 须为整数：%r" % (export_frame,))
     if export_frame < 0:
@@ -93,6 +99,9 @@ def track_record(entity, tick, pos, rot_quat=None, category="wmtest",
                     or not math.isfinite(float(v)):
                 raise OracleContractError(
                     "%s@%d 的 rot_quat 含非有限数值：%r" % (entity, tick, rot_quat))
+        if sum(float(v) * float(v) for v in rot_quat) <= 1e-18:
+            raise OracleContractError(
+                "%s@%d 的 rot_quat 零模长：%r" % (entity, tick, rot_quat))
         rec["rot_quat"] = [round(float(v), 6) for v in rot_quat]
     for k, v in (extra or {}).items():
         rec.setdefault(k, v)
@@ -185,6 +194,8 @@ def read_oracle(path, legacy_frame=_MISSING):
                 tracks.append(rec)
     if head is None:
         raise OracleContractError("空文件：%s" % path)
+    if not isinstance(head, dict):
+        raise OracleContractError("首行不是对象：%s" % path)
     if "tracks" not in head and isinstance(head.get("scene"), dict):
         doc = {"schema": head.get("schema"), "scene": dict(head["scene"]),
                "tracks": []}
@@ -201,8 +212,13 @@ def read_oracle(path, legacy_frame=_MISSING):
                 "%s：缺 scene.export_frame（旧口径件）。要读它必须显式传 "
                 "legacy_frame=N 声明该件的部件位姿取自哪一 tick —— 本桥不替调用方猜帧"
                 % path)
+        if isinstance(legacy_frame, bool) or not isinstance(legacy_frame, int) or legacy_frame < 0:
+            raise OracleContractError("legacy_frame 须为非负整数：%r" % (legacy_frame,))
         doc["scene"]["export_frame"] = int(legacy_frame)
         doc["legacy_frame_declared"] = True
+    ef = doc["scene"].get("export_frame")
+    if isinstance(ef, bool) or not isinstance(ef, int) or ef < 0:
+        raise OracleContractError("scene.export_frame 须为非负整数：%r" % (ef,))
     return doc
 
 

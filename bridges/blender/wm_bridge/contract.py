@@ -80,6 +80,8 @@ def validate_record(rec) -> tuple[bool, str]:
         q = rec["rot_quat"]
         if len(q) != 4 or not all(_finite(v) for v in q):
             return False, "rot_quat 须为 4 个有限数值 [w,x,y,z]，实为 %r" % (q,)
+        if sum(float(v) * float(v) for v in q) <= 1e-18:
+            return False, "rot_quat 零模长（非有效旋转）：%r" % (q,)
     return True, ""
 
 
@@ -95,6 +97,16 @@ def validate_doc(doc) -> tuple[bool, str]:
     for k in ("name", "tick_hz", "world_size", "units"):
         if k not in scene:
             return False, "scene 缺键：%s" % k
+    for k in ("name", "units"):
+        if not isinstance(scene[k], str) or not scene[k].strip():
+            return False, "scene.%s 须为非空字符串，实为 %r" % (k, scene[k])
+    for k in ("tick_hz", "world_size"):
+        if not _finite(scene[k]) or float(scene[k]) <= 0:
+            return False, "scene.%s 须为正有限数值，实为 %r" % (k, scene[k])
+    if "export_frame" in scene and scene["export_frame"] is not None:
+        ef = scene["export_frame"]
+        if not isinstance(ef, int) or isinstance(ef, bool) or ef < 0:
+            return False, "scene.export_frame 须为非负整数，实为 %r" % (ef,)
     tracks = doc.get("tracks")
     if not isinstance(tracks, list):
         return False, "tracks 须为列表"

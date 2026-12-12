@@ -408,9 +408,15 @@ def parse_obj(text):
         if tag == "mtllib":
             mtllib = rest.strip()
         elif tag == "v":
-            pending.append(tuple(float(x) for x in rest.split()))
+            try:
+                xyz = tuple(float(x) for x in rest.split())
+            except ValueError as exc:
+                raise GeomError("顶点含非数值：%r" % line) from exc
+            if len(xyz) != 3 or not all(math.isfinite(c) for c in xyz):
+                raise GeomError("顶点非法（须为 3 个有限数值）：%r" % line)
+            pending.append(xyz)
         elif tag == "g":
-            if cur is not None and not cur["verts"] and pending is None:
+            if cur is not None and not cur["verts"] and not pending:
                 raise GeomError("上一个组 %s 没有顶点" % cur["name"])
             cur = {"name": rest.strip(), "verts": pending, "tris": [],
                    "material": "M_default", "_off": 0}
@@ -552,9 +558,11 @@ def build_shapes_doc(links, source="blender/wmtest", export_frame=None):
     """
     if export_frame is None:
         raise GeomError("build_shapes_doc 必须显式给 export_frame（位姿随帧变，不记帧不可复核）")
-    ef = int(export_frame)
-    if ef < 0:
+    if isinstance(export_frame, bool) or not isinstance(export_frame, int):
+        raise GeomError("export_frame 须为整数：%r" % (export_frame,))
+    if export_frame < 0:
         raise GeomError("export_frame 不得为负：%r" % (export_frame,))
+    ef = int(export_frame)
     assert_axis_map()
     shapes = {}
     for lname in sorted(links):
@@ -583,8 +591,11 @@ def validate_shapes_doc(doc):
         return False, "schema 不符：%r" % (doc.get("schema"),)
     if doc.get("pos_origin") not in ("anchor", "bbox_center"):
         return False, "pos_origin 非法：%r" % (doc.get("pos_origin"),)
-    if not isinstance(doc.get("export_frame"), int) or isinstance(doc.get("export_frame"), bool):
+    ef = doc.get("export_frame")
+    if not isinstance(ef, int) or isinstance(ef, bool):
         return False, "缺 export_frame（int）—— 位姿描述必须记帧"
+    if ef < 0:
+        return False, "export_frame 不得为负：%r" % (ef,)
     if "# normalize" in json.dumps(doc.get("axis_note") or ""):
         return False, "axis_note 混进了 OBJ 头部契约行"
     if doc.get("axis_note") != AXIS_NOTE:
@@ -641,11 +652,15 @@ def read_shapes(path, legacy_frame=None):
     """
     with open(path, encoding="utf-8") as f:
         doc = json.load(f)
-    if "export_frame" not in doc:
+    if isinstance(doc, dict) and "export_frame" not in doc:
         if legacy_frame is None:
             raise GeomError(
                 "%s：缺 export_frame（旧口径件）。要读它必须显式声明 legacy_frame=N"
                 "（该件的部件位姿取自哪一 tick）—— 本桥不替调用方猜帧" % path)
+        if isinstance(legacy_frame, bool) or not isinstance(legacy_frame, int):
+            raise GeomError("legacy_frame 须为整数：%r" % (legacy_frame,))
+        if legacy_frame < 0:
+            raise GeomError("legacy_frame 不得为负：%r" % (legacy_frame,))
         doc["export_frame"] = int(legacy_frame)
         doc["_legacy_frame_declared"] = True
     ok, why = validate_shapes_doc(doc)
