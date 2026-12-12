@@ -27,7 +27,8 @@
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Optional, Tuple
+from collections.abc import Sequence
+from typing import Any, Dict, Optional, Tuple
 
 from . import contracts as C
 
@@ -37,6 +38,51 @@ FULLFRAME_DIAG_MM = math.hypot(36.0, 24.0)      # 43.2666...
 
 class SpecError(ValueError):
     """相机规格不自洽（缺字段 / 数值非法 / 冗余校验不通过）。"""
+
+
+def _finite_real(value: Any, name: str) -> float:
+    """校验有限实数且拒绝 bool / 非数值。"""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise SpecError("%s: 必须是有限数值，收到 %r" % (name, value))
+    try:
+        f = float(value)
+    except OverflowError as exc:
+        raise SpecError("%s: 数值溢出，收到 %r" % (name, value)) from exc
+    if not math.isfinite(f):
+        raise SpecError("%s: 必须是有限数值，收到 %r" % (name, value))
+    return f
+
+
+def _pos_finite(value: Any, name: str) -> float:
+    """校验有限正实数且拒绝 bool / 非数值 / <= 0。"""
+    f = _finite_real(value, name)
+    if f <= 0.0:
+        raise SpecError("%s: 必须为正，收到 %r" % (name, value))
+    return f
+
+
+def _pos_int(value: Any, name: str) -> int:
+    """校验正整数且拒绝 bool / 非 int / <= 0。"""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise SpecError("%s: 必须是正整数，收到 %r" % (name, value))
+    if value <= 0:
+        raise SpecError("%s: 必须为正，收到 %r" % (name, value))
+    return value
+
+
+def _fov_finite(value: Any, name: str) -> float:
+    """校验有限水平视场角在 (0, 180) 度。"""
+    f = _finite_real(value, name)
+    if not (0.0 < f < 180.0):
+        raise SpecError("%s: FOV 必须在 (0,180) 度，得到 %r" % (name, value))
+    return f
+
+
+def _check_resolution(resolution: Any, name: str) -> Tuple[int, int]:
+    """校验分辨率为长度 2 的正整数序列。"""
+    if isinstance(resolution, (str, bytes)) or not isinstance(resolution, Sequence) or len(resolution) != 2:
+        raise SpecError("%s: 必须是长度为 2 的序列，收到 %r" % (name, resolution))
+    return _pos_int(resolution[0], "%s[0]" % name), _pos_int(resolution[1], "%s[1]" % name)
 
 
 #: 真实传感器有效成像区尺寸（mm）。来源：行业标准画幅规格（非格式名换算）。
@@ -64,40 +110,38 @@ def sensor_dims(name: str) -> Tuple[float, float]:
 
 def crop_factor(sensor_width_mm: float, sensor_height_mm: float) -> float:
     """裁剪系数 = 全画幅对角线 / 传感器对角线。全画幅恰好 1.0（可作为自检）。"""
-    if sensor_width_mm <= 0 or sensor_height_mm <= 0:
-        raise SpecError("crop_factor: 传感器尺寸必须为正")
-    diag = math.hypot(sensor_width_mm, sensor_height_mm)
+    w = _pos_finite(sensor_width_mm, "crop_factor.sensor_width_mm")
+    h = _pos_finite(sensor_height_mm, "crop_factor.sensor_height_mm")
+    diag = math.hypot(w, h)
     return FULLFRAME_DIAG_MM / diag
 
 
 def focal35(lens_mm: float, sensor_width_mm: float,
             sensor_height_mm: float) -> float:
     """35mm 等效焦距。"""
-    if lens_mm <= 0:
-        raise SpecError("focal35: 焦距必须为正")
-    return lens_mm * crop_factor(sensor_width_mm, sensor_height_mm)
+    lens = _pos_finite(lens_mm, "focal35.lens_mm")
+    return lens * crop_factor(sensor_width_mm, sensor_height_mm)
 
 
 def hfov_deg(lens_mm: float, sensor_width_mm: float) -> float:
     """水平视场角（度）。"""
-    if lens_mm <= 0 or sensor_width_mm <= 0:
-        raise SpecError("hfov_deg: 焦距与传感器宽度必须为正")
-    return 2.0 * math.degrees(math.atan(sensor_width_mm / (2.0 * lens_mm)))
+    lens = _pos_finite(lens_mm, "hfov_deg.lens_mm")
+    w = _pos_finite(sensor_width_mm, "hfov_deg.sensor_width_mm")
+    return 2.0 * math.degrees(math.atan(w / (2.0 * lens)))
 
 
 def lens_from_focal35(f35: float, sensor_width_mm: float,
                       sensor_height_mm: float) -> float:
     """35mm 等效焦距 → 实际焦距(mm)（反解，用于与厂商数据对照）。"""
-    if f35 <= 0:
-        raise SpecError("lens_from_focal35: 等效焦距必须为正")
-    return f35 / crop_factor(sensor_width_mm, sensor_height_mm)
+    f35_val = _pos_finite(f35, "lens_from_focal35.f35")
+    return f35_val / crop_factor(sensor_width_mm, sensor_height_mm)
 
 
 def lens_from_hfov(hfov: float, sensor_width_mm: float) -> float:
     """水平视场角 → 焦距(mm)（反解）。"""
-    if not (0.0 < hfov < 180.0):
-        raise SpecError("lens_from_hfov: FOV 必须在 (0,180) 度，得到 %r" % (hfov,))
-    return sensor_width_mm / (2.0 * math.tan(math.radians(hfov) / 2.0))
+    fov = _fov_finite(hfov, "lens_from_hfov.hfov")
+    w = _pos_finite(sensor_width_mm, "lens_from_hfov.sensor_width_mm")
+    return w / (2.0 * math.tan(math.radians(fov) / 2.0))
 
 
 def from_camera_spec(*, sensor: str, lens_mm: float,
@@ -112,10 +156,9 @@ def from_camera_spec(*, sensor: str, lens_mm: float,
     主点取画幅中心（规格数据里没有主点，这是**显式假设**，不是观测）。
     """
     w_mm, h_mm = sensor_dims(sensor)
-    res_x, res_y = int(resolution[0]), int(resolution[1])
-    if res_x <= 0 or res_y <= 0:
-        raise SpecError("from_camera_spec: 分辨率必须为正")
-    fpx = lens_mm / w_mm * res_x
+    lens_val = _pos_finite(lens_mm, "from_camera_spec.lens_mm")
+    res_x, res_y = _check_resolution(resolution, "from_camera_spec.resolution")
+    fpx = lens_val / w_mm * res_x
     doc = {
         "schema": C.SCHEMA_CAM,
         "intrinsics": {"fx": fpx, "fy": fpx,
@@ -130,10 +173,10 @@ def from_camera_spec(*, sensor: str, lens_mm: float,
     cam = C.validate_camera(doc)
     cam["attrs"] = {
         "spec_name": name, "sensor": sensor,
-        "sensor_mm": [w_mm, h_mm], "lens_mm": lens_mm,
-        "focal35_mm": round(focal35(lens_mm, w_mm, h_mm), 4),
+        "sensor_mm": [w_mm, h_mm], "lens_mm": lens_val,
+        "focal35_mm": round(focal35(lens_val, w_mm, h_mm), 4),
         "crop_factor": round(crop_factor(w_mm, h_mm), 4),
-        "hfov_deg": round(hfov_deg(lens_mm, w_mm), 4),
+        "hfov_deg": round(hfov_deg(lens_val, w_mm), 4),
         "focal_px": round(fpx, 4),
         "principal_point_source": "center_assumption",
     }
@@ -153,10 +196,21 @@ def cross_check(*, sensor: str, lens_mm: float, resolution: Tuple[int, int],
     2% 是这类标称值本身的精度量级，不是放水。
     """
     w_mm, h_mm = sensor_dims(sensor)
-    derived_f35 = focal35(lens_mm, w_mm, h_mm)
-    derived_fov = hfov_deg(lens_mm, w_mm)
+    lens_val = _pos_finite(lens_mm, "cross_check.lens_mm")
+    res_x, res_y = _check_resolution(resolution, "cross_check.resolution")
+    tol_val = _finite_real(tol_frac, "cross_check.tol_frac")
+    if tol_val < 0.0:
+        raise SpecError("cross_check.tol_frac: 不能为负，收到 %r" % (tol_frac,))
+    if claim_focal35_mm is None and claim_hfov_deg is None:
+        raise SpecError("cross_check: 至少给 claim_focal35_mm 或 claim_hfov_deg 之一")
+    if claim_focal35_mm is not None:
+        claim_focal35_mm = _pos_finite(claim_focal35_mm, "cross_check.claim_focal35_mm")
+    if claim_hfov_deg is not None:
+        claim_hfov_deg = _fov_finite(claim_hfov_deg, "cross_check.claim_hfov_deg")
+    derived_f35 = focal35(lens_val, w_mm, h_mm)
+    derived_fov = hfov_deg(lens_val, w_mm)
     out: Dict[str, Any] = {
-        "sensor": sensor, "sensor_mm": [w_mm, h_mm], "lens_mm": lens_mm,
+        "sensor": sensor, "sensor_mm": [w_mm, h_mm], "lens_mm": lens_val,
         "derived_focal35_mm": round(derived_f35, 4),
         "derived_hfov_deg": round(derived_fov, 4),
         "crop_factor": round(crop_factor(w_mm, h_mm), 4),
@@ -165,7 +219,7 @@ def cross_check(*, sensor: str, lens_mm: float, resolution: Tuple[int, int],
     ok = True
     if claim_focal35_mm is not None:
         rel = abs(derived_f35 - claim_focal35_mm) / claim_focal35_mm
-        pass1 = rel <= tol_frac
+        pass1 = rel <= tol_val
         ok = ok and pass1
         out["checks"].append({"what": "focal35", "claimed": claim_focal35_mm,
                               "derived": round(derived_f35, 4),
@@ -173,21 +227,19 @@ def cross_check(*, sensor: str, lens_mm: float, resolution: Tuple[int, int],
         # 反解：由厂商 f35 反推焦距，再算像素焦距，与正向链对照
         back = lens_from_focal35(claim_focal35_mm, w_mm, h_mm)
         out["checks"][-1]["back_solved_lens_mm"] = round(back, 6)
-        out["checks"][-1]["back_solve_rel_err"] = round(abs(back - lens_mm) / lens_mm, 6)
+        out["checks"][-1]["back_solve_rel_err"] = round(abs(back - lens_val) / lens_val, 6)
     if claim_hfov_deg is not None:
         rel = abs(derived_fov - claim_hfov_deg) / claim_hfov_deg
-        pass2 = rel <= tol_frac
+        pass2 = rel <= tol_val
         ok = ok and pass2
         out["checks"].append({"what": "hfov", "claimed": claim_hfov_deg,
                               "derived": round(derived_fov, 4),
                               "rel_err": round(rel, 6), "pass": pass2})
         back = lens_from_hfov(claim_hfov_deg, w_mm)
         out["checks"][-1]["back_solved_lens_mm"] = round(back, 6)
-        out["checks"][-1]["back_solve_rel_err"] = round(abs(back - lens_mm) / lens_mm, 6)
-    if not out["checks"]:
-        raise SpecError("cross_check: 至少给 claim_focal35_mm 或 claim_hfov_deg 之一")
+        out["checks"][-1]["back_solve_rel_err"] = round(abs(back - lens_val) / lens_val, 6)
     out["pass"] = ok
-    cam = from_camera_spec(sensor=sensor, lens_mm=lens_mm, resolution=resolution)
+    cam = from_camera_spec(sensor=sensor, lens_mm=lens_val, resolution=(res_x, res_y))
     out["camera"] = cam
     return out
 
