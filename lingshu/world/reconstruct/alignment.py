@@ -1,8 +1,26 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
+
+
+def _positive_int(value, name: str) -> int:
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)) or int(value) <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return int(value)
+
+
+def _finite_number(value, name: str, *, positive: bool = False) -> float:
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.integer, np.floating)):
+        raise ValueError(f"{name} must be a finite number")
+    fval = float(value)
+    if not math.isfinite(fval):
+        raise ValueError(f"{name} must be a finite number")
+    if positive and fval <= 0:
+        raise ValueError(f"{name} must be positive")
+    return fval
 
 
 class AlignmentError(RuntimeError):
@@ -21,6 +39,13 @@ def depth_valid_mask(record, shape):
 
 def estimate_alignment(tracks: list[dict], depth_dir: Path, poses: dict,
                        confidence_percentile: float = 20.0, min_samples: int = 30) -> dict:
+    confidence_percentile = _finite_number(confidence_percentile, "confidence_percentile")
+    if not 0 <= confidence_percentile <= 100:
+        raise ValueError("confidence_percentile must be between 0 and 100")
+    min_samples = _positive_int(min_samples, "min_samples")
+    if min_samples < 2:
+        raise ValueError("min_samples must be at least 2")
+
     observations_by_image = {name: [] for name in poses}
     for track in tracks:
         for observation in track["observations"]:
@@ -39,8 +64,12 @@ def estimate_alignment(tracks: list[dict], depth_dir: Path, poses: dict,
         with np.load(depth_file) as record:
             depth = record["depth"]
             confidence = record["confidence"]
+            if depth.ndim != 2 or depth.size == 0 or confidence.shape != depth.shape:
+                raise ValueError("depth and confidence must be non-empty 2D arrays of matching shape")
             input_mask = depth_valid_mask(record, depth.shape)
             pose = poses[name]
+            width = _finite_number(pose["width"], "pose['width']", positive=True)
+            height = _finite_number(pose["height"], "pose['height']", positive=True)
             confidence_domain = np.isfinite(confidence)
             if input_mask is not None:
                 confidence_domain &= input_mask
@@ -49,14 +78,21 @@ def estimate_alignment(tracks: list[dict], depth_dir: Path, poses: dict,
                 continue
             confidence_cutoff = float(np.percentile(valid_confidence, confidence_percentile))
             h, w = depth.shape
-            xs, ys = np.asarray([obs["pixel_xy"] for obs in observations]).T
+            xs, ys = np.asarray([obs["pixel_xy"] for obs in observations], dtype=np.float64).T
+            in_bounds = (
+                np.isfinite(xs) & np.isfinite(ys)
+                & (xs >= 0) & (xs < width)
+                & (ys >= 0) & (ys < height)
+            )
             # Native COLMAP coordinates have centers at i+.5; depth arrays
             # use integer indices. The containing pixel is floor, not rint.
-            ix = np.clip(np.floor(xs * w / pose["width"]), 0, w - 1).astype(np.intp)
-            iy = np.clip(np.floor(ys * h / pose["height"]), 0, h - 1).astype(np.intp)
+            safe_x = np.where(in_bounds, xs, 0.0)
+            safe_y = np.where(in_bounds, ys, 0.0)
+            ix = np.clip(np.floor(safe_x * w / width), 0, w - 1).astype(np.intp)
+            iy = np.clip(np.floor(safe_y * h / height), 0, h - 1).astype(np.intp)
             predicted_depth, conf = depth[iy, ix], confidence[iy, ix]
             sfm_z = np.asarray([obs["camera_z"] for obs in observations], dtype=np.float64)
-            valid = (np.isfinite(predicted_depth) & (predicted_depth > 0) &
+            valid = (in_bounds & np.isfinite(predicted_depth) & (predicted_depth > 0) &
                      np.isfinite(conf) & (conf >= confidence_cutoff) & np.isfinite(sfm_z) & (sfm_z > 0))
             if input_mask is not None:
                 valid &= input_mask[iy, ix]
@@ -89,6 +125,8 @@ def estimate_alignment(tracks: list[dict], depth_dir: Path, poses: dict,
         if not np.isfinite(slope) or slope <= 0:
             continue
         intercept = y[first] - slope * x[first]
+        if not np.isfinite(intercept):
+            continue
         residuals = np.abs(y - (slope * x + intercept))
         inliers = residuals <= threshold
         count = int(inliers.sum())
@@ -105,7 +143,7 @@ def estimate_alignment(tracks: list[dict], depth_dir: Path, poses: dict,
     for _ in range(4):
         design = np.column_stack((x[inliers], np.ones(int(inliers.sum()), dtype=np.float64)))
         slope, intercept = np.linalg.lstsq(design, y[inliers], rcond=None)[0]
-        if not np.isfinite(slope) or slope <= 0:
+        if not np.isfinite(slope) or not np.isfinite(intercept) or slope <= 0:
             raise AlignmentError(
                 "sparse/depth fit produced a non-positive scale; "
                 f"anchors={len(x)}, Pearson r={correlation}, "
@@ -122,7 +160,7 @@ def estimate_alignment(tracks: list[dict], depth_dir: Path, poses: dict,
 
     design = np.column_stack((x[inliers], np.ones(int(inliers.sum()), dtype=np.float64)))
     slope, intercept = np.linalg.lstsq(design, y[inliers], rcond=None)[0]
-    if slope <= 0:
+    if not np.isfinite(slope) or not np.isfinite(intercept) or slope <= 0:
         raise AlignmentError("sparse/depth fit produced a non-positive scale")
     residuals = np.abs(y - (slope * x + intercept))
     inlier_residuals = residuals[inliers]
@@ -164,12 +202,12 @@ def estimate_alignment(tracks: list[dict], depth_dir: Path, poses: dict,
 
 def write_aligned_depths(depth_dir: Path, output_dir: Path, poses: dict, alignment: dict,
                          meters_per_sfm_unit: float | None = None) -> dict:
-    if meters_per_sfm_unit is not None and meters_per_sfm_unit <= 0:
-        raise ValueError("meters_per_sfm_unit must be positive")
+    if meters_per_sfm_unit is not None:
+        meters_per_sfm_unit = _finite_number(meters_per_sfm_unit, "meters_per_sfm_unit", positive=True)
+    scale = _finite_number(alignment["scale_sfm_units_per_da3_unit"], "scale_sfm_units_per_da3_unit", positive=True)
+    shift = _finite_number(alignment["shift_sfm_units"], "shift_sfm_units")
     output_dir.mkdir(parents=True, exist_ok=True)
-    scale = alignment["scale_sfm_units_per_da3_unit"]
-    shift = alignment["shift_sfm_units"]
-    unit_scale = meters_per_sfm_unit or 1.0
+    unit_scale = 1.0 if meters_per_sfm_unit is None else meters_per_sfm_unit
     for name in poses:
         source = depth_dir / f"{Path(name).stem}.npz"
         if not source.exists():
