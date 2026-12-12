@@ -102,7 +102,7 @@ def main(argv=None) -> int:
     if args.cmd == "manifest":
         try:
             man = M.write(args.root, args.rels, args.out, "wm_bridge.cli")
-        except (OSError, FileNotFoundError) as exc:
+        except (OSError, ValueError) as exc:
             _emit({"ok": False, "error": str(exc)})
             return 2
         _emit({"ok": True, "out": args.out, "count": man["count"]})
