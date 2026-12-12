@@ -6,6 +6,7 @@ import ast
 import copy
 import hashlib
 import importlib
+import importlib.util
 import json
 import os
 import re
@@ -15,24 +16,28 @@ from pathlib import Path
 
 import pytest
 
-from bridges.atta.priors import (
-    MM_TO_M,
-    SCHEMA_ATTA_FACTS,
-    SCHEMA_ENTITY,
-    SCHEMA_PRIOR_BUNDLE,
-    SCHEMA_WORLDSTATE,
-    AttaPriorError,
-    build_prior_worldstate,
-    dsh_mcp_patch_config,
-    facts_to_entity_prior,
-    format_dsh_mcp_yaml,
-    load_strict_json,
-    main,
-)
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PRIORS_PATH = REPO_ROOT / "bridges" / "atta" / "priors.py"
 INIT_PATH = REPO_ROOT / "bridges" / "atta" / "__init__.py"
+
+# Load this checkout's out-of-wheel adapter even after lingshu filters cwd.
+_spec = importlib.util.spec_from_file_location("_test_atta_priors", PRIORS_PATH)
+assert _spec is not None and _spec.loader is not None
+_priors = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_priors)
+
+MM_TO_M = _priors.MM_TO_M
+SCHEMA_ATTA_FACTS = _priors.SCHEMA_ATTA_FACTS
+SCHEMA_ENTITY = _priors.SCHEMA_ENTITY
+SCHEMA_PRIOR_BUNDLE = _priors.SCHEMA_PRIOR_BUNDLE
+SCHEMA_WORLDSTATE = _priors.SCHEMA_WORLDSTATE
+AttaPriorError = _priors.AttaPriorError
+build_prior_worldstate = _priors.build_prior_worldstate
+dsh_mcp_patch_config = _priors.dsh_mcp_patch_config
+facts_to_entity_prior = _priors.facts_to_entity_prior
+format_dsh_mcp_yaml = _priors.format_dsh_mcp_yaml
+load_strict_json = _priors.load_strict_json
+main = _priors.main
 
 
 def _sample_facts(*, name: str = "bracket-01", units: str = "mm") -> dict:

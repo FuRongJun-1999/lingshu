@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 from pathlib import Path
@@ -13,9 +14,20 @@ import zlib
 import numpy as np
 import pytest
 
-from tools.reconstruct import evaluate_mesh_3d as em3
-from tools.reconstruct import evaluate_truth_assets as eta
-from tools.reconstruct import zero_blender_truth as zbt
+
+def _load_tool(name):
+    # Resolve from this checkout without relying on cwd or changing sys.path.
+    path = Path(__file__).resolve().parents[1] / "tools" / "reconstruct" / (name + ".py")
+    spec = importlib.util.spec_from_file_location("_test_" + name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+em3 = _load_tool("evaluate_mesh_3d")
+eta = _load_tool("evaluate_truth_assets")
+zbt = _load_tool("zero_blender_truth")
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
