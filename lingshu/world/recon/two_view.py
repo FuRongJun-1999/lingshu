@@ -25,12 +25,87 @@ class TwoViewError(ValueError):
     """输入或参数非法。"""
 
 
+def _to_finite_float_array(val: Any, label: str, caller: str) -> Array:
+    """校验并转为非布尔、全有限值的 float64 ndarray。"""
+    raw = np.asarray(val)
+    if np.issubdtype(raw.dtype, np.bool_) or (
+        raw.dtype == np.object_
+        and any(isinstance(v, (bool, np.bool_)) for v in raw.flat)
+    ):
+        raise TwoViewError("%s: %s 不能为布尔值" % (caller, label))
+    try:
+        arr = np.asarray(raw, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise TwoViewError("%s: %s 无法转为数值数组: %s" % (caller, label, exc)) from exc
+    if not np.isfinite(arr).all():
+        raise TwoViewError("%s: %s 含非有限值（NaN/Inf）" % (caller, label))
+    return arr
+
+
+def _validate_points(pts: Any, min_n: int, caller: str) -> Array:
+    """校验单组二维点集为非布尔有限值 (N, 2) 浮点数组且 N >= min_n。"""
+    arr = _to_finite_float_array(pts, "点坐标", caller)
+    if arr.ndim != 2 or arr.shape[1] != 2:
+        raise TwoViewError("%s: 点集须为 (N, 2) 形状，得到 %s" % (caller, arr.shape))
+    if len(arr) < min_n:
+        raise TwoViewError("%s: 至少需要 %d 组点，得到 %d" % (caller, min_n, len(arr)))
+    return arr
+
+
+def _validate_point_pairs(pts1: Any, pts2: Any, min_n: int,
+                          caller: str) -> Tuple[Array, Array]:
+    """校验成对二维点集：均为 (N, 2) 非布尔有限浮点数组、等长且 N >= min_n。"""
+    p1 = _validate_points(pts1, 0, caller)
+    p2 = _validate_points(pts2, 0, caller)
+    if len(p1) != len(p2):
+        raise TwoViewError("%s: 两视图点数须相等，得到 %d/%d"
+                           % (caller, len(p1), len(p2)))
+    if len(p1) < min_n:
+        raise TwoViewError("%s: 至少需要 %d 组点，得到 %d" % (caller, min_n, len(p1)))
+    return p1, p2
+
+
+def _validate_float(val: Any, name: str, caller: str, *,
+                    min_val: Optional[float] = None,
+                    max_val: Optional[float] = None,
+                    min_inclusive: bool = False,
+                    max_inclusive: bool = True) -> float:
+    """校验有限浮点数参数及其边界（拒绝布尔值）。"""
+    if isinstance(val, (bool, np.bool_)):
+        raise TwoViewError("%s: %s 不能为布尔值" % (caller, name))
+    try:
+        v = float(val)
+    except (TypeError, ValueError) as exc:
+        raise TwoViewError("%s: %s 须为数值，得到 %r" % (caller, name, val)) from exc
+    if not math.isfinite(v):
+        raise TwoViewError("%s: %s 须为有限值，得到 %r" % (caller, name, val))
+    if min_val is not None and (v < min_val if min_inclusive else v <= min_val):
+        op = ">=" if min_inclusive else ">"
+        raise TwoViewError("%s: %s 须 %s %g，得到 %r" % (caller, name, op, min_val, v))
+    if max_val is not None and (v > max_val if max_inclusive else v >= max_val):
+        op = "<=" if max_inclusive else "<"
+        raise TwoViewError("%s: %s 须 %s %g，得到 %r" % (caller, name, op, max_val, v))
+    return v
+
+
+def _validate_pos_int(val: Any, name: str, caller: str) -> int:
+    """校验非布尔正整数参数（>= 1）。"""
+    if isinstance(val, (bool, np.bool_)) or not isinstance(val, (int, np.integer)):
+        raise TwoViewError("%s: %s 须为整数，得到 %r" % (caller, name, val))
+    iv = int(val)
+    if iv < 1:
+        raise TwoViewError("%s: %s 须 >= 1，得到 %d" % (caller, name, iv))
+    return iv
+
+
 def _hartley_normalize(pts: Array) -> Tuple[Array, Array]:
     """Hartley 归一化：平移到质心、缩放到平均距离 sqrt(2)。返回 (Tn, pts_n)。"""
-    p = np.asarray(pts, dtype=np.float64)
+    p = _validate_points(pts, 1, "_hartley_normalize")
     c = p.mean(axis=0)
-    d = np.sqrt(((p - c) ** 2).sum(axis=1)).mean()
-    s = math.sqrt(2.0) / (d if d > 1e-12 else 1.0)
+    d = float(np.sqrt(((p - c) ** 2).sum(axis=1)).mean())
+    if not math.isfinite(d) or d < 1e-12:
+        raise TwoViewError("_hartley_normalize: 点集退化或非有限（平均距离 %r）" % (d,))
+    s = math.sqrt(2.0) / d
     T = np.array([[s, 0.0, -s * c[0]],
                   [0.0, s, -s * c[1]],
                   [0.0, 0.0, 1.0]])
@@ -40,11 +115,7 @@ def _hartley_normalize(pts: Array) -> Tuple[Array, Array]:
 
 def eight_point_f(pts1: Array, pts2: Array) -> Array:
     """归一化 8 点法求基础矩阵 F（满足 x2ᵀ F x1 = 0）。"""
-    p1 = np.asarray(pts1, dtype=np.float64)
-    p2 = np.asarray(pts2, dtype=np.float64)
-    if len(p1) < 8 or len(p1) != len(p2):
-        raise TwoViewError("eight_point_f: 需要 >=8 组且数量相等，得到 %d/%d"
-                           % (len(p1), len(p2)))
+    p1, p2 = _validate_point_pairs(pts1, pts2, 8, "eight_point_f")
     T1, n1 = _hartley_normalize(p1)
     T2, n2 = _hartley_normalize(p2)
     x1, y1 = n1[:, 0], n1[:, 1]
@@ -59,18 +130,23 @@ def eight_point_f(pts1: Array, pts2: Array) -> Array:
     s2[-1] = 0.0
     F = u2 @ np.diag(s2) @ vt2
     F = T2.T @ F @ T1
-    n = np.linalg.norm(F)
-    return F / (n if n > 1e-12 else 1.0)
+    n = float(np.linalg.norm(F))
+    if not math.isfinite(n) or n <= 1e-12:
+        raise TwoViewError("eight_point_f: 估计得到退化基础矩阵（范数 %r）" % (n,))
+    return F / n
 
 
 def sampson_distance(F: Array, pts1: Array, pts2: Array) -> Array:
     """Sampson 距离（像素量纲的极几何误差）。"""
-    p1 = np.asarray(pts1, dtype=np.float64)
-    p2 = np.asarray(pts2, dtype=np.float64)
+    F_arr = _to_finite_float_array(F, "基础矩阵 F", "sampson_distance")
+    if F_arr.shape != (3, 3):
+        raise TwoViewError("sampson_distance: 基础矩阵 F 须为 (3, 3) 形状，得到 %s"
+                           % (F_arr.shape,))
+    p1, p2 = _validate_point_pairs(pts1, pts2, 1, "sampson_distance")
     x1 = np.hstack([p1, np.ones((len(p1), 1))])
     x2 = np.hstack([p2, np.ones((len(p2), 1))])
-    Fx1 = x1 @ F.T
-    Ftx2 = x2 @ F
+    Fx1 = x1 @ F_arr.T
+    Ftx2 = x2 @ F_arr
     num = np.abs((x2 * Fx1).sum(axis=1))
     den = np.sqrt(Fx1[:, 0] ** 2 + Fx1[:, 1] ** 2
                   + Ftx2[:, 0] ** 2 + Ftx2[:, 1] ** 2)
@@ -80,14 +156,15 @@ def sampson_distance(F: Array, pts1: Array, pts2: Array) -> Array:
 def ransac_fundamental(pts1: Array, pts2: Array, *, threshold_px: float = 2.0,
                        iters: int = 2000, seed: int = 0) -> Dict[str, Any]:
     """RANSAC 估基础矩阵。返回 {F, inlier_mask, n_inliers, inlier_ratio, sampson_rms_px}。"""
-    p1 = np.asarray(pts1, dtype=np.float64)
-    p2 = np.asarray(pts2, dtype=np.float64)
+    p1, p2 = _validate_point_pairs(pts1, pts2, 8, "ransac_fundamental")
+    threshold_px = _validate_float(
+        threshold_px, "threshold_px", "ransac_fundamental",
+        min_val=0.0, min_inclusive=False)
+    iters = _validate_pos_int(iters, "iters", "ransac_fundamental")
     n = len(p1)
-    if n < 8:
-        raise TwoViewError("ransac_fundamental: 至少 8 组点，得到 %d" % n)
     rng = np.random.default_rng(seed)
     best_mask, best_n = None, -1
-    for _ in range(int(iters)):
+    for _ in range(iters):
         idx = rng.choice(n, size=8, replace=False)
         try:
             F = eight_point_f(p1[idx], p2[idx])
@@ -103,13 +180,18 @@ def ransac_fundamental(pts1: Array, pts2: Array, *, threshold_px: float = 2.0,
                 "n_inliers": 0, "inlier_ratio": 0.0,
                 "sampson_rms_px": None, "reason": "无有效解"}
     # 用全部内点重估一次
-    F = eight_point_f(p1[best_mask], p2[best_mask])
-    d = sampson_distance(F, p1, p2)
-    mask = d < threshold_px
-    if int(mask.sum()) >= 8:
-        F = eight_point_f(p1[mask], p2[mask])
+    try:
+        F = eight_point_f(p1[best_mask], p2[best_mask])
         d = sampson_distance(F, p1, p2)
         mask = d < threshold_px
+        if int(mask.sum()) >= 8:
+            F = eight_point_f(p1[mask], p2[mask])
+            d = sampson_distance(F, p1, p2)
+            mask = d < threshold_px
+    except (TwoViewError, np.linalg.LinAlgError):
+        return {"F": None, "inlier_mask": np.zeros(n, dtype=bool),
+                "n_inliers": 0, "inlier_ratio": 0.0,
+                "sampson_rms_px": None, "reason": "内点重估退化"}
     rms = float(np.sqrt((d[mask] ** 2).mean())) if mask.any() else None
     return {"F": F, "inlier_mask": mask, "n_inliers": int(mask.sum()),
             "inlier_ratio": round(float(mask.sum()) / n, 4),
@@ -123,10 +205,11 @@ def null_control(pts1: Array, pts2: Array, *, threshold_px: float = 2.0,
     ★ 这一步是必须的：RANSAC 在纯噪声上也能"找到"一个支持若干点的 F。
       只有"真实匹配的内点数显著高于打乱后"才说明匹配里有结构。
     """
-    p1 = np.asarray(pts1, dtype=np.float64)
-    p2 = np.asarray(pts2, dtype=np.float64)
-    if len(p1) < 8:
-        raise TwoViewError("null_control: 至少 8 组点")
+    p1, p2 = _validate_point_pairs(pts1, pts2, 8, "null_control")
+    threshold_px = _validate_float(
+        threshold_px, "threshold_px", "null_control",
+        min_val=0.0, min_inclusive=False)
+    iters = _validate_pos_int(iters, "iters", "null_control")
     rng = np.random.default_rng(seed)
     perm = rng.permutation(len(p2))
     return ransac_fundamental(p1, p2[perm], threshold_px=threshold_px,
@@ -169,14 +252,15 @@ def _homography_ransac(pts1: Array, pts2: Array, *, threshold_px: float = 3.0,
     则存在单应 H 使 x2 ~ H x1 对**全部**点成立 ⇒ 视差里没有三维信息 ⇒ 无法三角化。
     """
     from .calibrate import homography_dlt
-    p1 = np.asarray(pts1, dtype=np.float64)
-    p2 = np.asarray(pts2, dtype=np.float64)
+    p1, p2 = _validate_point_pairs(pts1, pts2, 4, "_homography_ransac")
+    threshold_px = _validate_float(
+        threshold_px, "threshold_px", "_homography_ransac",
+        min_val=0.0, min_inclusive=False)
+    iters = _validate_pos_int(iters, "iters", "_homography_ransac")
     n = len(p1)
-    if n < 4:
-        raise TwoViewError("_homography_ransac: 至少 4 组点，得到 %d" % n)
     rng = np.random.default_rng(seed)
     best_mask, best_n = None, -1
-    for _ in range(int(iters)):
+    for _ in range(iters):
         idx = rng.choice(n, size=4, replace=False)
         try:
             H = homography_dlt(p1[idx], p2[idx])
@@ -215,11 +299,20 @@ def degeneracy_check(pts1: Array, pts2: Array, *, threshold_px: float = 3.0,
          ⇒ 视差里不含三维信息。
     任一成立 ⇒ 无法三角化。这不是实现缺陷，是几何本身没有信息。
     """
-    p1 = np.asarray(pts1, dtype=np.float64)
-    p2 = np.asarray(pts2, dtype=np.float64)
-    if len(p1) < 4:
-        raise TwoViewError("degeneracy_check: 至少 4 组点，得到 %d" % len(p1))
+    p1, p2 = _validate_point_pairs(pts1, pts2, 4, "degeneracy_check")
+    threshold_px = _validate_float(
+        threshold_px, "threshold_px", "degeneracy_check",
+        min_val=0.0, min_inclusive=False)
+    iters = _validate_pos_int(iters, "iters", "degeneracy_check")
+    disparity_floor_px = _validate_float(
+        disparity_floor_px, "disparity_floor_px", "degeneracy_check",
+        min_val=0.0, min_inclusive=True)
+    homography_ratio = _validate_float(
+        homography_ratio, "homography_ratio", "degeneracy_check",
+        min_val=0.0, max_val=1.0, min_inclusive=False, max_inclusive=True)
     disp = np.linalg.norm(p2 - p1, axis=1)
+    if not np.isfinite(disp).all():
+        raise TwoViewError("degeneracy_check: 视差计算溢出非有限值")
     med = float(np.median(disp))
     hom = _homography_ransac(p1, p2, threshold_px=threshold_px, iters=iters)
     zero_baseline = med < disparity_floor_px
@@ -255,14 +348,21 @@ def heldout_validate(pts1: Array, pts2: Array, *, train_frac: float = 0.7,
       · 同时做**打乱对照**：held-out 的 pts2 随机置换后同法统计
     只有留出集命中率显著高于打乱后，才说明极几何是**可泛化**的。
     """
-    p1 = np.asarray(pts1, dtype=np.float64)
-    p2 = np.asarray(pts2, dtype=np.float64)
+    p1, p2 = _validate_point_pairs(pts1, pts2, 0, "heldout_validate")
+    train_frac = _validate_float(
+        train_frac, "train_frac", "heldout_validate",
+        min_val=0.0, max_val=1.0, min_inclusive=False, max_inclusive=False)
+    threshold_px = _validate_float(
+        threshold_px, "threshold_px", "heldout_validate",
+        min_val=0.0, min_inclusive=False)
+    iters = _validate_pos_int(iters, "iters", "heldout_validate")
+    n_repeats = _validate_pos_int(n_repeats, "n_repeats", "heldout_validate")
     n = len(p1)
     if n < 16:
         return {"ok": False, "reason": "对应点太少（%d < 16），无法划分训练/留出" % n}
     rng = np.random.default_rng(seed)
     rates, ctrl_rates = [], []
-    for _ in range(int(n_repeats)):
+    for _ in range(n_repeats):
         idx = rng.permutation(n)
         n_tr = max(8, int(round(train_frac * n)))
         tr, te = idx[:n_tr], idx[n_tr:]
@@ -294,8 +394,11 @@ def heldout_validate(pts1: Array, pts2: Array, *, train_frac: float = 0.7,
 def analyze_pair(pts1: Array, pts2: Array, *, threshold_px: float = 2.0,
                  iters: int = 2000, seed: int = 0) -> Dict[str, Any]:
     """真实匹配的两视图结构判定 + 打乱对照。"""
-    p1 = np.asarray(pts1, dtype=np.float64)
-    p2 = np.asarray(pts2, dtype=np.float64)
+    p1, p2 = _validate_point_pairs(pts1, pts2, 0, "analyze_pair")
+    threshold_px = _validate_float(
+        threshold_px, "threshold_px", "analyze_pair",
+        min_val=0.0, min_inclusive=False)
+    iters = _validate_pos_int(iters, "iters", "analyze_pair")
     if len(p1) < 8:
         return {"ok": False, "reason": "匹配数不足 8，无法估计极几何",
                 "n_matches": len(p1)}
