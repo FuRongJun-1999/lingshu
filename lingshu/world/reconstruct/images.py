@@ -9,6 +9,12 @@ import cv2
 import numpy as np
 
 
+def _positive_int(value, name: str) -> int:
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, np.integer)) or int(value) <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return int(value)
+
+
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".webp"}
 
 
@@ -24,6 +30,7 @@ def normalize_images(source: Path, destination: Path, max_image_size: int, *, re
     pixels. This is input validity, not a foreground estimate. Opaque alpha and
     ordinary RGB create no mask; black RGB pixels are never treated as invalid.
     """
+    _positive_int(max_image_size, "max_image_size")
     paths = list_images(source)
     if len(paths) < 2:
         raise ValueError(f"at least two input images are required; found {len(paths)}")
@@ -110,12 +117,15 @@ def _confined_relative(root: Path, value: str, *, filename: bool = False) -> Pat
     if not isinstance(value, str) or not value:
         raise ValueError("manifest paths must be nonempty relative paths")
     windows, posix = PureWindowsPath(value), PurePosixPath(value.replace("\\", "/"))
-    if windows.drive or windows.root or posix.root or ".." in posix.parts:
+    if windows.drive or windows.root or posix.root or not posix.parts or any(
+        part in {"", ".", ".."} for part in posix.parts
+    ):
         raise ValueError(f"manifest path must be relative and cannot escape its root: {value}")
     if filename and (len(posix.parts) != 1 or posix.name in {"", ".", ".."}):
         raise ValueError(f"manifest image name must be a confined filename: {value}")
+    root_resolved = root.resolve()
     resolved = (root / Path(*posix.parts)).resolve()
-    if not resolved.is_relative_to(root.resolve()):
+    if resolved == root_resolved or not resolved.is_relative_to(root_resolved):
         raise ValueError(f"manifest path resolves outside its root (escape): {value}")
     return resolved
 
@@ -153,8 +163,20 @@ def export_feature_masks(manifest: list[dict], input_root: Path, destination: Pa
     return destination
 
 
+def _validate_pose(pose: np.ndarray, name: str) -> np.ndarray:
+    matrix = np.asarray(pose, dtype=np.float64)
+    if matrix.shape != (3, 4) or not np.all(np.isfinite(matrix)):
+        raise ValueError(f"{name} must be a finite (3, 4) pose matrix")
+    rotation = matrix[:, :3]
+    if not np.allclose(rotation @ rotation.T, np.eye(3), atol=1e-6, rtol=0) or abs(float(np.linalg.det(rotation)) - 1.0) > 1e-6:
+        raise ValueError(f"{name} must have an orthonormal proper rotation")
+    return matrix
+
+
 def _remap_mask(mask: np.ndarray, source_camera, target_camera, source_pose: np.ndarray,
                 target_pose: np.ndarray) -> np.ndarray:
+    source_pose = _validate_pose(source_pose, "source_pose")
+    target_pose = _validate_pose(target_pose, "target_pose")
     source_center = -source_pose[:, :3].T @ source_pose[:, 3]
     target_center = -target_pose[:, :3].T @ target_pose[:, 3]
     if not np.allclose(source_center, target_center, rtol=1e-8, atol=1e-8):
@@ -243,8 +265,9 @@ def undistort_valid_masks(manifest: list[dict], input_root: Path, source_model: 
 
 
 def copy_manifest_image(record: dict, source_dir: Path, target_dir: Path) -> Path:
-    source = source_dir / record["name"]
-    target = target_dir / record["name"]
+    name = record["name"]
+    source = _confined_relative(source_dir, name, filename=True)
+    target = _confined_relative(target_dir, name, filename=True)
     target_dir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, target)
     return target
