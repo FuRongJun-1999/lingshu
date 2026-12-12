@@ -82,3 +82,32 @@ only source of the claimed ground truth.
 It does not call the existing `wm_bridge.manifest.verify`: Atta file records
 use `{path, bytes, sha256}`, while wm_bridge's own manifest uses raw/LF hashes.
 These are distinct file protocols.
+
+## Zero-Blender geometry supply (`atta_supply.py` / `import-atta`)
+
+`atta_supply.py` turns a verified Atta delivery directory into a portable,
+deterministic `wm_bridge` asset bundle (`mesh.obj`, `mesh.mtl`,
+`supply_receipt.json`, and optional `wm_bridge.manifest/1`) without Blender or
+an Atta runtime:
+
+```sh
+python -m wm_bridge.cli import-atta /path/to/delivery-directory \
+  --out /path/to/supply-bundle \
+  --manifest-out /path/to/supply_manifest.json
+```
+
+1. **Receipt gate first**: `supply_from_atta()` runs `verify_atta_receipt()`
+   before creating or writing anything in `--out`, and rejects `--out` when it
+   equals or lies inside `scene_dir`.
+2. **Units & axes contract**: Verified `.obj` rows are scaled from declared
+   units (`mm` -> `1e-3`, `m` -> `1.0`) into **metres, Z-up** and written via
+   `wm_bridge.geom.write_obj()` with `# normalize: scale=1.0
+   center=(0.000000,0.000000,0.000000)` and canonical triangle ordering. That
+   bundle round-trips cleanly through `wm_bridge.geom.parse_obj()` and loads
+   into `lingshu.world.mesh3d.register_mesh(..., axis_swap=True)` (which applies
+   the `det=+1` Z-up -> Y-up rotation once at load time).
+3. **Portable provenance**: `supply_receipt.json` (`wm_bridge.atta_supply/1`)
+   records source hashes, output hashes, bbox/signed-volume/watertightness
+   facts, and explicit `synthetic_ground_truth: True` with zero host absolute
+   paths. Tessellated OBJ derivatives remain visual/mesh evidence only, not exact
+   CAD or real-camera RGB-to-3D reconstruction proof.
