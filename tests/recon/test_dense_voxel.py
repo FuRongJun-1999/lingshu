@@ -99,3 +99,167 @@ def test_dense_voxel_validates_inputs():
         DV.carve_voxel_grid([], np.eye(3), {})
     with pytest.raises(DV.DenseVoxelError):
         DV.voxel_iou(np.zeros((2, 2, 2), bool), np.zeros((3, 3, 3), bool))
+
+
+def _mini_carve_inputs():
+    imgs = [np.full((16, 16, 3), 128, dtype=np.uint8) for _ in range(2)]
+    K = np.array([[20.0, 0.0, 8.0], [0.0, 20.0, 8.0], [0.0, 0.0, 1.0]])
+    poses = {
+        0: (np.eye(3), np.zeros(3)),
+        1: (np.eye(3), np.array([0.4, 0.0, 0.0])),
+    }
+    bounds = ([-0.5, -0.5, 2.0], [0.5, 0.5, 3.0])
+    return imgs, K, poses, bounds
+
+
+@pytest.mark.parametrize("bad_K", [
+    np.eye(2),
+    np.array([[0.0, 0.0, 8.0], [0.0, 20.0, 8.0], [0.0, 0.0, 1.0]]),
+    np.array([[20.0, 0.0, 8.0], [0.0, -5.0, 8.0], [0.0, 0.0, 1.0]]),
+    np.array([[np.nan, 0.0, 8.0], [0.0, 20.0, 8.0], [0.0, 0.0, 1.0]]),
+    np.array([[20.0, 0.0, np.inf], [0.0, 20.0, 8.0], [0.0, 0.0, 1.0]]),
+])
+def test_carve_voxel_grid_rejects_invalid_intrinsics(bad_K):
+    imgs, _, poses, bounds = _mini_carve_inputs()
+    with pytest.raises(DV.DenseVoxelError):
+        DV.carve_voxel_grid(imgs, bad_K, poses, bounds=bounds, resolution=4, min_views=1)
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"resolution": 3},
+    {"resolution": 0},
+    {"resolution": True},
+    {"resolution": 4.0},
+    {"min_views": 0},
+    {"min_views": -1},
+    {"min_views": False},
+    {"min_views": True},
+    {"min_views": 2.0},
+    {"max_color_std": -0.1},
+    {"max_color_std": np.nan},
+    {"max_color_std": np.inf},
+    {"max_color_std": True},
+])
+def test_carve_voxel_grid_rejects_invalid_scalar_params(kwargs):
+    imgs, K, poses, bounds = _mini_carve_inputs()
+    with pytest.raises(DV.DenseVoxelError):
+        DV.carve_voxel_grid(imgs, K, poses, bounds=bounds, **kwargs)
+
+
+def test_carve_voxel_grid_accepts_ndarray_bounds_and_boundary_scalars():
+    imgs, K, poses, bounds = _mini_carve_inputs()
+    arr_bounds = np.asarray(bounds, dtype=np.float64)
+    assert arr_bounds.shape == (2, 3)
+    res = DV.carve_voxel_grid(
+        imgs, K, poses, bounds=arr_bounds, resolution=4, min_views=1, max_color_std=0.0,
+    )
+    assert res["ok"] and res["n_occupied"] > 0
+
+
+@pytest.mark.parametrize("bad_bounds", [
+    ([1.0, 1.0, 3.0], [-1.0, -1.0, 2.0]),
+    ([-0.5, -0.5, 2.0], [-0.5, 0.5, 3.0]),
+    ([np.nan, -0.5, 2.0], [0.5, 0.5, 3.0]),
+    ([0.0, 0.0, 2.0], [1.0, np.inf, 3.0]),
+    ([0.0, 0.0], [1.0, 1.0]),
+    np.zeros((3, 3)),
+])
+def test_carve_voxel_grid_rejects_invalid_bounds(bad_bounds):
+    imgs, K, poses, _ = _mini_carve_inputs()
+    with pytest.raises(DV.DenseVoxelError):
+        DV.carve_voxel_grid(imgs, K, poses, bounds=bad_bounds, resolution=4, min_views=1)
+
+
+def test_auto_bounds_validates_points_camera_centers_and_pad_ratio():
+    pts = np.array([[0.0, 0.0, 2.0], [1.0, 1.0, 4.0]])
+    bmin, bmax = DV._auto_bounds(pts, pad_ratio=0.0)
+    assert np.all(bmax > bmin)
+
+    for bad_pts in (
+        np.array([[0.0, 0.0, 2.0]]),
+        np.array([0.0, 0.0, 2.0]),
+        np.array([[0.0, 0.0], [1.0, 1.0]]),
+        np.array([[0.0, np.nan, 2.0], [1.0, 1.0, 4.0]]),
+    ):
+        with pytest.raises(DV.DenseVoxelError):
+            DV._auto_bounds(bad_pts)
+
+    for bad_cc in (
+        np.zeros((0, 3)),
+        np.zeros((2, 2)),
+        np.array([[0.0, np.inf, 0.0]]),
+    ):
+        with pytest.raises(DV.DenseVoxelError):
+            DV._auto_bounds(pts, camera_centers=bad_cc)
+
+    for bad_pad in (-0.1, np.nan, np.inf, True, False):
+        with pytest.raises(DV.DenseVoxelError):
+            DV._auto_bounds(pts, pad_ratio=bad_pad)
+
+
+@pytest.mark.parametrize("bad_pose", [
+    (np.diag([1.0, 1.0, -1.0]), np.zeros(3)),   # det = -1 reflection
+    (2.0 * np.eye(3), np.zeros(3)),              # scaled R
+    (np.diag([2.0, 0.5, 1.0]), np.zeros(3)),     # det = 1, non-orthogonal
+    (np.eye(2), np.zeros(3)),                    # wrong R shape
+    (np.eye(3), np.zeros(2)),                    # wrong t shape
+    (np.array([[np.nan, 0, 0], [0, 1, 0], [0, 0, 1]]), np.zeros(3)),
+    (np.eye(3), np.array([0.0, np.inf, 0.0])),
+])
+def test_carve_voxel_grid_rejects_invalid_used_poses(bad_pose):
+    imgs, K, poses, bounds = _mini_carve_inputs()
+    poses[1] = bad_pose
+    with pytest.raises(DV.DenseVoxelError):
+        DV.carve_voxel_grid(imgs, K, poses, bounds=bounds, resolution=4, min_views=1)
+
+
+def test_carve_voxel_grid_skips_unused_out_of_range_view():
+    imgs, K, poses, bounds = _mini_carve_inputs()
+    poses_with_extra = dict(poses)
+    poses_with_extra[99] = (np.diag([1.0, 1.0, -1.0]), np.zeros(3))
+    res = DV.carve_voxel_grid(imgs, K, poses_with_extra, bounds=bounds, resolution=4, min_views=1)
+    assert res["ok"] and res["n_occupied"] > 0
+
+
+def test_carve_voxel_grid_validates_masks_length_and_shape():
+    imgs, K, poses, bounds = _mini_carve_inputs()
+    with pytest.raises(DV.DenseVoxelError):
+        DV.carve_voxel_grid(
+            imgs, K, poses, bounds=bounds, resolution=4, min_views=1,
+            masks=[np.ones((16, 16), dtype=bool)],
+        )
+    with pytest.raises(DV.DenseVoxelError):
+        DV.carve_voxel_grid(
+            imgs, K, poses, bounds=bounds, resolution=4, min_views=1,
+            masks=[np.ones((16, 16), dtype=bool), np.ones((8, 16), dtype=bool)],
+        )
+
+
+def test_voxel_surface_to_worldstate_validates_max_voxels_and_finiteness():
+    imgs, K, poses, bounds = _mini_carve_inputs()
+    carve = DV.carve_voxel_grid(imgs, K, poses, bounds=bounds, resolution=4, min_views=1)
+    assert carve["n_surface"] > 0
+
+    for bad_max in (0, -1, False, True, np.bool_(True), 2.0):
+        with pytest.raises(DV.DenseVoxelError):
+            DV.voxel_surface_to_worldstate(carve, WorldState(tick=0), max_voxels=bad_max)
+
+    empty_carve = dict(carve, surface_mask=np.zeros_like(carve["surface_mask"]))
+    with pytest.raises(DV.DenseVoxelError):
+        DV.voxel_surface_to_worldstate(empty_carve, WorldState(tick=0), max_voxels=0)
+
+    for key in ("mean_rgb", "centers", "voxel_size"):
+        bad_carve = dict(carve)
+        arr = np.array(carve[key], dtype=np.float64, copy=True)
+        arr.ravel()[0] = np.nan
+        bad_carve[key] = arr
+        with pytest.raises(DV.DenseVoxelError):
+            DV.voxel_surface_to_worldstate(bad_carve, WorldState(tick=0), max_voxels=5)
+
+    bad_vsz = dict(carve, voxel_size=np.array([0.0, 0.1, 0.1]))
+    with pytest.raises(DV.DenseVoxelError):
+        DV.voxel_surface_to_worldstate(bad_vsz, WorldState(tick=0), max_voxels=5)
+
+    ws = WorldState(tick=1)
+    DV.voxel_surface_to_worldstate(carve, ws, max_voxels=1)
+    assert ws.stats()["n_entities"] == 1
