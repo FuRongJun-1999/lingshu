@@ -3,9 +3,11 @@
 `atta_receipt.py` is a read-only, pure-standard-library verifier for the public
 Atta `atta.deliver/v3` JSON manifest. It is intentionally placed in the
 out-of-wheel `wm_bridge` adapter: lingshu core does not import `atta` or `bpy`,
-and no Atta source is copied here. The field mapping follows the documented
-Atta interfaces and `atta/engine.py` delivery output (baseline observed at
-Atta commit `916c4a04`); it is not an Atta runtime API.
+and no Atta source is copied here. The field mapping supports both legacy Atta
+`1.3.2` (`atta/engine.py` at baseline commit `916c4a04`, which sets
+`method: "atta.deliver/v3"`) and Atta `1.3.5beta` (`gauss-core`,
+`atta/core/kernel.py`, which omits `method` and identifies the producer via
+`version` and `codename`); it is not an Atta runtime API.
 
 ```sh
 python -m wm_bridge.cli validate-atta /path/to/delivery-directory
@@ -23,7 +25,13 @@ By default the delivery must also be complete: no export errors or failed rows.
 Explicit `--allow-partial` accepts declared failures without hashing those rows;
 it does not waive validation of successful rows or malformed JSON (including
 non-finite exponent values such as `1e999` at any nesting depth).
-Otherwise exit status is `2`. Unknown schemas and methods fail closed. The scene root is
+Otherwise exit status is `2`. Unknown schemas and invalid producer identities
+(`method` mismatch, or missing both `method` and a non-empty `version`) fail
+closed. When present, `1.3.5beta` fields (`codename`, `bevel_policy`, and
+per-file `backend`, `units` in `{"mm", "m"}`, `n_parts`, `n_tris`, `parts`)
+are also type-checked and preserved in the summary (`glb` rows report `"m"`
+while `"obj"`/`"stl"`/`"3mf"`/`"step"`/`"dxf"`/`"svg_drawing"` rows report
+`"mm"`). The scene root is
 a path-containment boundary. The verifier reads the manifest and payloads through
 the repository's local regular-file helper. It checks each payload's byte count
 and digest on the same open handle. Relative paths are preferred. Atta may write
@@ -45,9 +53,12 @@ misdiagnosed as a missing or corrupt file.
 ## Adapter `status` includes export errors and declared failed rows
 
 Atta computes `status = "ok" if files and not errors else ("partial" if files
-else "failed")` (`atta/engine.py:2024`, `:2169`). A manifest can therefore carry
+else "failed")` (`atta/engine.py:2024`, `:2169` in 1.3.2; `atta/core/kernel.py`
+in 1.3.5beta). A manifest can therefore carry
 `verify.verdict: "pass"` while `errors` still lists omitted exports — for
-example a STEP part skipped because its B-rep backend was unavailable. Such a
+example a STEP part skipped because its B-rep backend was unavailable, or a
+`.blend` row rejected when `blender_studio` is unavailable while zero-Blender
+native exports (`.glb`, `.3mf`, `.stl`, `.obj`, `.dxf`, `.svg_drawing`) succeed. Such a
 delivery is **partial**, and the adapter rejects it by default rather than
 silently promoting it to complete evidence. Pass `allow_partial=True` (or
 `--allow-partial`) to accept it deliberately; the returned summary then carries
