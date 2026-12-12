@@ -193,6 +193,11 @@ def validate_camera(doc: Dict[str, Any]) -> Dict[str, Any]:
         B = _np.asarray(checked, dtype=float)
         if not _np.allclose(B @ B.T, _np.eye(3), atol=1e-6):
             raise ContractError("basis: 不是正交矩阵（B·Bᵀ≠I），不得当相机基")
+        det = float(_np.linalg.det(B))
+        if not math.isfinite(det) or abs(det - 1.0) > 1e-5:
+            raise ContractError(
+                "basis: 不是真旋转矩阵（det(B)=%.6f≠+1），不得当相机基" % det
+            )
         out["basis"] = [list(r) for r in checked]
         out["extrinsics"] = {"eye": list(eye)}
     else:

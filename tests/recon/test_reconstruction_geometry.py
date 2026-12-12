@@ -136,3 +136,44 @@ def test_worldstate_snapshot_and_similarity_alignment_have_known_values():
     metrics = eval_recon.alignment_report(source, truth)
     assert metrics["s_used"] == pytest.approx(2.5)
     assert metrics["rmse_m"] < 1e-10
+
+
+def _camera_doc_with_basis(basis):
+    return {
+        "schema": contracts.SCHEMA_CAM,
+        "intrinsics": {"fx": 500.0, "fy": 500.0, "cx": 320.0, "cy": 240.0},
+        "extrinsics": {"eye": [0.0, 0.0, 0.0]},
+        "pose_source": "given",
+        "basis": basis,
+    }
+
+
+@pytest.mark.parametrize(
+    "basis",
+    [
+        np.eye(3).tolist(),
+        [[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        np.diag([-1.0, -1.0, 1.0]).tolist(),
+    ],
+)
+def test_validate_camera_accepts_proper_rotation_basis(basis):
+    validated = contracts.validate_camera(_camera_doc_with_basis(basis))
+    assert np.asarray(validated["basis"]) == pytest.approx(np.asarray(basis))
+
+
+@pytest.mark.parametrize(
+    "basis",
+    [
+        np.diag([-1.0, 1.0, 1.0]).tolist(),
+        np.diag([-1.0, -1.0, -1.0]).tolist(),
+    ],
+)
+def test_validate_camera_rejects_reflection_basis_matrices(basis):
+    with pytest.raises(contracts.ContractError, match="basis:"):
+        contracts.validate_camera(_camera_doc_with_basis(basis))
+
+
+def test_validate_camera_rejects_nonfinite_basis_determinant(monkeypatch):
+    monkeypatch.setattr(np.linalg, "det", lambda _mat: float("nan"))
+    with pytest.raises(contracts.ContractError, match="basis:"):
+        contracts.validate_camera(_camera_doc_with_basis(np.eye(3).tolist()))
