@@ -28,9 +28,32 @@ EVAL_SCHEMA = "recon_eval/1"
 # --------------------------------------------------------------------------
 
 
+def _finite_float(v: Any, name: str = "value") -> float:
+    """将标量转为有限 float；拒绝 bool（含 numpy.bool_）、字符串等非数值及 NaN / Inf。"""
+    if isinstance(v, (bool, str, bytes)) or (
+        hasattr(v, "dtype") and getattr(getattr(v, "dtype", None), "kind", None) == "b"
+    ):
+        raise ValueError(f"{name}: 非数值或 bool 输入 ({v!r})")
+    try:
+        fv = float(v)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name}: 非法数值 ({v!r})") from exc
+    if not math.isfinite(fv):
+        raise ValueError(f"{name}: 非有限数值 ({v!r})")
+    return fv
+
+
+def _has_python_bool(obj: Any) -> bool:
+    if isinstance(obj, bool):
+        return True
+    if isinstance(obj, (list, tuple)):
+        return any(_has_python_bool(x) for x in obj)
+    return False
+
+
 def summarize(values: Sequence[float]) -> Optional[Dict[str, float]]:
-    """mean / p90 / max / n；空样本返回 None（不是 0）。"""
-    vals = [float(v) for v in values if v is not None and math.isfinite(float(v))]
+    """mean / p90 / max / n；空样本返回 None（不是 0）；跳过 None，拒绝 bool 与非有限数。"""
+    vals = [_finite_float(v, "summarize") for v in values if v is not None]
     if not vals:
         return None
     vals.sort()
@@ -55,11 +78,18 @@ def pose_error(est: Dict[str, Any], gt: Dict[str, Any]) -> Dict[str, float]:
     e_ext, g_ext = est.get("extrinsics") or {}, gt.get("extrinsics") or {}
     if est.get("basis") is not None or gt.get("basis") is not None:
         raise ValueError("pose_error: 暂只支持 extrinsics（yaw/pitch/roll）表示的位姿")
-    eye_e = e_ext.get("eye", [0, 0, 0])
-    eye_g = g_ext.get("eye", [0, 0, 0])
-    trans = math.dist([float(v) for v in eye_e], [float(v) for v in eye_g]) * 100.0
-    rot = max(_angle_diff_deg(float(e_ext.get(k, 0.0)), float(g_ext.get(k, 0.0)))
-              for k in ("yaw_deg", "pitch_deg", "roll_deg"))
+    eye_e = [_finite_float(v, "pose_error.est.eye") for v in e_ext.get("eye", [0, 0, 0])]
+    eye_g = [_finite_float(v, "pose_error.gt.eye") for v in g_ext.get("eye", [0, 0, 0])]
+    if len(eye_e) != len(eye_g):
+        raise ValueError(f"pose_error: eye 维度不一致 ({len(eye_e)} != {len(eye_g)})")
+    trans = math.dist(eye_e, eye_g) * 100.0
+    rot = max(
+        _angle_diff_deg(
+            _finite_float(e_ext.get(k, 0.0), f"pose_error.est.{k}"),
+            _finite_float(g_ext.get(k, 0.0), f"pose_error.gt.{k}"),
+        )
+        for k in ("yaw_deg", "pitch_deg", "roll_deg")
+    )
     return {"rot_deg": rot, "trans_cm": trans}
 
 
@@ -81,11 +111,14 @@ def reprojection_rmse(cam: Dict[str, Any], world_pts: Iterable[Sequence[float]],
     h = intr.get("image_size", [800, 600])[1]
     sq = []
     for p, g in zip(world_pts, gt_px):
-        r = project(cam, tuple(float(v) for v in p), w, h)
+        p_f = tuple(_finite_float(v, "reprojection_rmse.world_pts") for v in p)
+        g0 = _finite_float(g[0], "reprojection_rmse.gt_px")
+        g1 = _finite_float(g[1], "reprojection_rmse.gt_px")
+        r = project(cam, p_f, w, h)
         if r is None:
             continue
-        du = r[0] - float(g[0])
-        dv = r[1] - float(g[1])
+        du = r[0] - g0
+        dv = r[1] - g1
         sq.append(du * du + dv * dv)
     if not sq:
         return None
@@ -93,9 +126,14 @@ def reprojection_rmse(cam: Dict[str, Any], world_pts: Iterable[Sequence[float]],
 
 
 def depth_absrel(pred_z: Sequence[float], gt_z: Sequence[float]) -> Optional[float]:
+    pred_vals = [_finite_float(p, "depth_absrel.pred_z") for p in pred_z]
+    gt_vals = [_finite_float(g, "depth_absrel.gt_z") for g in gt_z]
+    if len(pred_vals) != len(gt_vals):
+        raise ValueError(
+            f"depth_absrel: pred_z 与 gt_z 长度不一致 ({len(pred_vals)} != {len(gt_vals)})"
+        )
     rel = []
-    for p, g in zip(pred_z, gt_z):
-        p, g = float(p), float(g)
+    for p, g in zip(pred_vals, gt_vals):
         if g <= 0:
             continue
         rel.append(abs(p - g) / g)
@@ -106,8 +144,13 @@ def depth_absrel(pred_z: Sequence[float], gt_z: Sequence[float]) -> Optional[flo
 
 def point_error_m(pred: Iterable[Sequence[float]],
                   gt: Iterable[Sequence[float]]) -> List[float]:
-    return [math.dist([float(v) for v in p], [float(v) for v in g])
-            for p, g in zip(pred, gt)]
+    return [
+        math.dist(
+            [_finite_float(v, "point_error_m.pred") for v in p],
+            [_finite_float(v, "point_error_m.gt") for v in g],
+        )
+        for p, g in zip(pred, gt)
+    ]
 
 
 # --------------------------------------------------------------------------
@@ -116,13 +159,19 @@ def point_error_m(pred: Iterable[Sequence[float]],
 
 
 def bbox_iou(a: Sequence[float], b: Sequence[float]) -> float:
-    ax1, ay1, ax2, ay2 = [float(v) for v in a]
-    bx1, by1, bx2, by2 = [float(v) for v in b]
+    a_vals = [_finite_float(v, "bbox_iou.a") for v in a]
+    b_vals = [_finite_float(v, "bbox_iou.b") for v in b]
+    if len(a_vals) != 4 or len(b_vals) != 4:
+        raise ValueError(
+            f"bbox_iou: 需要 4 元框 [x1,y1,x2,y2] (got {len(a_vals)}, {len(b_vals)})"
+        )
+    ax1, ay1, ax2, ay2 = a_vals
+    bx1, by1, bx2, by2 = b_vals
     ix1, iy1 = max(ax1, bx1), max(ay1, by1)
     ix2, iy2 = min(ax2, bx2), min(ay2, by2)
     iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
     inter = iw * ih
-    ua = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1) +         max(0.0, bx2 - bx1) * max(0.0, by2 - by1) - inter
+    ua = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1) + max(0.0, bx2 - bx1) * max(0.0, by2 - by1) - inter
     if ua <= 0:
         return 0.0
     return round(inter / ua, 6)
@@ -139,8 +188,13 @@ def trajectory_errors(pred: Sequence[Sequence[float]],
     if not pred or not gt:
         return {"ade_m": None, "fde_m": None}
     n = min(len(pred), len(gt))
-    ds = [math.dist([float(v) for v in pred[i]], [float(v) for v in gt[i]])
-          for i in range(n)]
+    ds = [
+        math.dist(
+            [_finite_float(v, "trajectory_errors.pred") for v in pred[i]],
+            [_finite_float(v, "trajectory_errors.gt") for v in gt[i]],
+        )
+        for i in range(n)
+    ]
     return {"ade_m": round(sum(ds) / n, 6), "fde_m": round(ds[-1], 6)}
 
 
@@ -187,9 +241,9 @@ class EvalReport:
             if v is None:
                 continue
             if isinstance(v, (list, tuple)):
-                self._vals[k].extend(float(x) for x in v if x is not None)
+                self._vals[k].extend(_finite_float(x, f"EvalReport.{k}") for x in v if x is not None)
             else:
-                self._vals[k].append(float(v))
+                self._vals[k].append(_finite_float(v, f"EvalReport.{k}"))
 
     def to_doc(self) -> Dict[str, Any]:
         doc: Dict[str, Any] = {
@@ -242,10 +296,26 @@ def umeyama(src: "np.ndarray", dst: "np.ndarray", *,
     """
     import numpy as np
 
-    src = np.asarray(src, dtype=np.float64)
-    dst = np.asarray(dst, dtype=np.float64)
+    if _has_python_bool(src) or _has_python_bool(dst):
+        raise ValueError("umeyama: src/dst 不允许 bool 类型")
+    src_raw = np.asarray(src)
+    dst_raw = np.asarray(dst)
+    if src_raw.dtype.kind == "b" or dst_raw.dtype.kind == "b":
+        raise ValueError("umeyama: src/dst 不允许 bool 类型")
+    try:
+        src = np.asarray(src_raw, dtype=np.float64)
+        dst = np.asarray(dst_raw, dtype=np.float64)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("umeyama: src/dst 必须为数值矩阵") from exc
     if src.shape != dst.shape or src.ndim != 2 or src.shape[1] != 3:
         raise ValueError("umeyama: src/dst 必须同形状 (N,3)")
+    if not (np.isfinite(src).all() and np.isfinite(dst).all()):
+        raise ValueError("umeyama: src/dst 必须全部为有限数值")
+    s_fixed: Optional[float] = None
+    if fixed_scale is not None:
+        s_fixed = _finite_float(fixed_scale, "umeyama.fixed_scale")
+        if s_fixed <= 0.0:
+            raise ValueError(f"umeyama: fixed_scale 必须 > 0 (got {fixed_scale!r})")
     n = src.shape[0]
     if n < 3:
         return None, None, None, None
@@ -264,8 +334,8 @@ def umeyama(src: "np.ndarray", dst: "np.ndarray", *,
     if var_s < 1e-18:
         return None, None, None, None
 
-    if fixed_scale is not None:
-        s = float(fixed_scale)
+    if s_fixed is not None:
+        s = s_fixed
     elif not with_scale:
         s = 1.0
     else:
