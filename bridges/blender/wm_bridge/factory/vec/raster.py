@@ -25,6 +25,7 @@ from __future__ import annotations
 import math
 import re
 import xml.etree.ElementTree as ET
+from numbers import Real
 
 try:
     import numpy as np
@@ -42,6 +43,7 @@ SUPPORTED_TAGS = ("svg", "g", "polygon", "polyline", "path", "rect", "circle",
 _INERT = ("title", "desc", "defs", "linearGradient", "radialGradient", "stop",
           "animate", "animateTransform", "animateMotion", "set", "metadata")
 _NUM = r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?"
+_LENGTH_RE = re.compile(rf"({_NUM})(?:px|pt|pc|cm|mm|in|q|em|ex|rem|ch|vw|vh|vmin|vmax|%)?", re.I)
 _PATH_TOKEN_RE = re.compile(
     r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?|[A-Za-z]|[^\s,]"
 )
@@ -62,9 +64,63 @@ def load_svg_text(src):
         return fh.read()
 
 
-def _floats(s):
-    import re
-    return [float(x) for x in re.findall(_NUM, s or "")]
+def _finite(value, name):
+    """数值 API 不接受布尔或字符串。SVG 文本先按数字语法解析。"""
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise ValueError(f"{name} must be a finite number")
+    try:
+        value = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{name} must be a finite number") from exc
+    if not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number")
+    return value
+
+
+def _svg_number(value, name):
+    if isinstance(value, str):
+        if not re.fullmatch(_NUM, value.strip()):
+            raise ValueError(f"Invalid SVG {name}: {value!r}")
+        value = float(value)
+    return _finite(value, name)
+
+
+def _floats(s, name="number list"):
+    """逐词验证，避免从坏属性中跳过 NaN、Inf 或垃圾字符再拼出合法数列。"""
+    if not s or not s.strip():
+        return []
+    return [_svg_number(token, name) for token in re.split(r"\s*,\s*|\s+", s.strip())]
+
+
+def _dimension(root, name, fallback):
+    raw = root.get(name)
+    if raw is None:
+        return fallback
+    # 与原有渲染约定一致，取长度的数值部分，不换算单位。
+    match = _LENGTH_RE.fullmatch(raw.strip())
+    if not match:
+        raise ValueError(f"Invalid SVG {name} attribute: {raw!r}")
+    value = _finite(float(match[1]), name)
+    if value <= 0:
+        raise ValueError(f"SVG {name} must be positive")
+    return value
+
+
+def _stroke_width(value):
+    width = _svg_number(value, "stroke-width")
+    if width < 0:
+        raise ValueError("stroke-width must be non-negative")
+    return width
+
+
+def _dash_pattern(dash, ss):
+    text = "" if dash is None else str(dash).strip()
+    if not text or text.lower() == "none":
+        return []
+    pattern = _floats(text, "stroke-dasharray")
+    if any(v < 0 for v in pattern):
+        raise ValueError("stroke-dasharray must be non-negative")
+    return [_finite(v * ss, "stroke-dasharray") for v in pattern]
 
 
 def _color(v, default=None):
@@ -84,11 +140,13 @@ def _color(v, default=None):
                         int(h[4:6], 16) / 255.0, 1.0)
             except ValueError:
                 return default
-    if v.startswith("rgb("):
-        vals = _floats(v)
-        if len(vals) >= 3:
-            return (vals[0] / 255.0, vals[1] / 255.0, vals[2] / 255.0,
-                    vals[3] if len(vals) > 3 else 1.0)
+    if v.startswith(("rgb(", "rgba(")):
+        args = v.split("(", 1)[1].removesuffix(")").replace("/", " ")
+        vals = _floats(re.sub(r"%(?=[\s,]|$)", "", args), "rgb")
+        if len(vals) not in (3, 4) or not v.endswith(")"):
+            raise ValueError(f"Invalid SVG rgb color: {v!r}")
+        return (vals[0] / 255.0, vals[1] / 255.0, vals[2] / 255.0,
+                vals[3] if len(vals) > 3 else 1.0)
     return default
 
 
@@ -114,9 +172,14 @@ def _mat_identity():
 
 def _mat_mul(a, b):
     if np is not None:
-        return a @ b
-    return [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)]
-            for i in range(3)]
+        with np.errstate(over="ignore", invalid="ignore"):
+            out = a @ b
+    else:
+        out = [[sum(a[i][k] * b[k][j] for k in range(3)) for j in range(3)]
+               for i in range(3)]
+    if not all(math.isfinite(v) for row in out for v in row):
+        raise ValueError("Non-finite SVG transform matrix")
+    return out
 
 
 def _parse_transform(s):
@@ -125,7 +188,7 @@ def _parse_transform(s):
     if not s:
         return m
     for name, args in re.findall(r"(\w+)\s*\(([^)]*)\)", s):
-        v = _floats(args)
+        v = _floats(args, "transform")
         t = _mat_identity()
         if name == "translate":
             t[0][2] = v[0] if v else 0.0
@@ -162,10 +225,14 @@ def parse_svg(svg_text):
     # 错位一个偏移量（实测 min-x/min-y=(50,50) 时红色矩形错位 50px）。
     vx, vy, vw, vh = 0.0, 0.0, 300.0, 150.0
     vb = root.get("viewBox")
-    if vb:
-        f = _floats(vb)
-        if len(f) == 4:
-            vx, vy, vw, vh = f
+    if vb is not None:
+        f = _floats(vb, "viewBox")
+        if len(f) != 4 or f[2] <= 0 or f[3] <= 0:
+            raise ValueError(f"Invalid SVG viewBox: {vb!r}")
+        vx, vy, vw, vh = f
+    meta = {"width": _dimension(root, "width", vw),
+            "height": _dimension(root, "height", vh),
+            "viewbox": (vx, vy, vw, vh)}
     defs = {}
 
     def scan_defs(e):
@@ -196,6 +263,8 @@ def parse_svg(svg_text):
                        "fill": style.get("fill"), "stroke": style.get("stroke"),
                        "stroke_width": style.get("stroke-width", 1.0),
                        "dash": style.get("stroke-dasharray"),
+                       **{k: style[k] for k in ("fill-opacity", "stroke-opacity", "opacity")
+                          if k in style},
                        "rule": "evenodd"})
 
     def walk(e, ctm, style):
@@ -210,8 +279,19 @@ def parse_svg(svg_text):
         st = dict(style)
         for k in ("fill", "stroke", "stroke-width", "fill-opacity", "stroke-opacity",
                   "opacity", "stroke-dasharray"):
-            if e.get(k) is not None:
-                st[k] = e.get(k)
+            raw = e.get(k)
+            if raw is None:
+                continue
+            # 在保留原样式文本的同时验证数值，避免继承或不绘制的分支漏检。
+            if k in ("fill", "stroke"):
+                _color(raw)
+            elif k == "stroke-dasharray":
+                _dash_pattern(raw, 1)
+            elif k == "stroke-width":
+                _stroke_width(raw)
+            else:
+                _svg_number(raw, k)
+            st[k] = raw
         # 颜色解析（含渐变近似）
         fill = st.get("fill")
         if fill and "url(" in fill:
@@ -236,22 +316,33 @@ def parse_svg(svg_text):
         emit(tag, subs, all(closed_flags), st, subpath_closed=closed_flags)
 
     walk(root, _mat_identity(), {})
-    meta = {"width": float(_floats(root.get("width"))[0]) if root.get("width") else vw,
-            "height": float(_floats(root.get("height"))[0]) if root.get("height") else vh,
-            "viewbox": (vx, vy, vw, vh)}
     return shapes, meta, report
 
 
+def _check_points(pts):
+    for x, y in pts:
+        _finite(x, "SVG coordinates")
+        _finite(y, "SVG coordinates")
+
+
 def _apply(m, pts):
-    if np is None:
-        return [(m[0][0] * float(x) + m[0][1] * float(y) + m[0][2],
-                 m[1][0] * float(x) + m[1][1] * float(y) + m[1][2])
-                for x, y in pts]
-    arr = np.asarray(pts, dtype=np.float64)
+    try:
+        if np is None:
+            out = [(m[0][0] * float(x) + m[0][1] * float(y) + m[0][2],
+                    m[1][0] * float(x) + m[1][1] * float(y) + m[1][2])
+                   for x, y in pts]
+            _check_points(out)
+            return out
+        arr = np.asarray(pts, dtype=np.float64)
+    except (OverflowError, TypeError) as exc:
+        raise ValueError("Invalid SVG coordinates") from exc
     if arr.size == 0:
         return arr.reshape((0, 2))
     hom = np.concatenate([arr, np.ones((arr.shape[0], 1))], axis=1)
-    out = hom @ m.T
+    with np.errstate(over="ignore", invalid="ignore"):
+        out = hom @ np.asarray(m, dtype=np.float64).T
+    if not np.isfinite(out).all():
+        raise ValueError("Non-finite transformed SVG coordinates")
     return out[:, :2]
 
 
@@ -261,45 +352,42 @@ def _geometry(tag, e, *, per_subpath=False):
     默认返回 `(subpaths, bool)`；`per_subpath=True` 时第二项为与 `subpaths`
     等长的 `list[bool]`，供 `parse_svg` 保留 `<path>` 混合闭合/开放子路径语义。
     """
-    if tag == "polygon":
-        f = _floats(e.get("points"))
-        pts = [(f[i], f[i + 1]) for i in range(0, len(f) - 1, 2)]
-        subs, closed = ([pts] if len(pts) >= 3 else []), True
-    elif tag == "polyline":
-        f = _floats(e.get("points"))
-        pts = [(f[i], f[i + 1]) for i in range(0, len(f) - 1, 2)]
-        subs, closed = ([pts] if len(pts) >= 2 else []), False
+    def coord(name):
+        return _svg_number(e.get(name, 0), f"{tag}.{name}")
+
+    if tag in ("polygon", "polyline"):
+        # 坐标间可紧跟正负号，科学计数法的指数符号不拆分。
+        points = re.sub(r"(?<=[\d.])(?=[+-])", " ", e.get("points", ""))
+        f = _floats(points, f"{tag}.points")
+        if len(f) % 2:
+            raise ValueError(f"Invalid SVG {tag}.points coordinate pair")
+        pts = list(zip(f[::2], f[1::2]))
+        closed = tag == "polygon"
+        subs = [pts] if len(pts) >= (3 if closed else 2) else []
     elif tag == "rect":
-        x = float(e.get("x") or 0)
-        y = float(e.get("y") or 0)
-        w = float(e.get("width") or 0)
-        h = float(e.get("height") or 0)
+        x, y = coord("x"), coord("y")
+        w, h = coord("width"), coord("height")
         if w <= 0 or h <= 0:
             subs, closed = [], True
         else:
             subs, closed = [[(x, y), (x + w, y), (x + w, y + h), (x, y + h)]], True
     elif tag == "circle":
-        cx = float(e.get("cx") or 0)
-        cy = float(e.get("cy") or 0)
-        r = float(e.get("r") or 0)
+        cx, cy = coord("cx"), coord("cy")
+        r = coord("r")
         if r <= 0:
             subs, closed = [], True
         else:
             subs, closed = [_circle_pts(cx, cy, r)], True
     elif tag == "ellipse":
-        cx = float(e.get("cx") or 0)
-        cy = float(e.get("cy") or 0)
-        rx = float(e.get("rx") or 0)
-        ry = float(e.get("ry") or 0)
+        cx, cy = coord("cx"), coord("cy")
+        rx, ry = coord("rx"), coord("ry")
         if rx <= 0 or ry <= 0:
             subs, closed = [], True
         else:
             subs, closed = [_circle_pts(cx, cy, rx, ry)], True
     elif tag == "line":
-        x1 = float(e.get("x1") or 0)
-        y1 = float(e.get("y1") or 0)
-        x2 = float(e.get("x2") or 0)
-        y2 = float(e.get("y2") or 0)
+        x1, y1 = coord("x1"), coord("y1")
+        x2, y2 = coord("x2"), coord("y2")
         subs, closed = [[(x1, y1), (x2, y2)]], False
     elif tag == "path":
         subs, flags = _path_subpaths(e.get("d") or "")
@@ -308,6 +396,8 @@ def _geometry(tag, e, *, per_subpath=False):
         return subs, (bool(flags) and all(flags))
     else:
         subs, closed = [], False
+    for sp in subs:
+        _check_points(sp)  # 有限的原点和尺寸相加也可能溢出。
     if per_subpath:
         return subs, [closed] * len(subs)
     return subs, closed
@@ -444,6 +534,8 @@ def _path_subpaths(d):
             need_arg = False
         else:
             return [], []
+        if not math.isfinite(x) or not math.isfinite(y):
+            return [], []  # 相对命令累加溢出，沿用非法路径的整条跳过语义。
 
     if need_arg:
         return [], []
@@ -453,8 +545,27 @@ def _path_subpaths(d):
 
 
 # ─────────────────────────────────────────────────────────── 光栅化
+def _positive_int(value, name):
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    _finite(value, name)  # 超大整数在浮点坐标运算前就拒绝。
+    return value
+
+
+def _pixel_bounds(lo, hi, pad, size):
+    start = math.floor(_finite(float(lo) - pad, "pixel bounds"))
+    end = math.ceil(_finite(float(hi) + pad, "pixel bounds"))
+    return max(0, start), min(size - 1, end)
+
+
 class _Ctx:
     def __init__(self, w, h, ss, bg):
+        try:
+            bg = tuple(_finite(c, "background") for c in bg)
+        except TypeError as exc:
+            raise ValueError("background must be RGB or RGBA") from exc
+        if len(bg) not in (3, 4):
+            raise ValueError("background must be RGB or RGBA")
         self.w, self.h, self.ss = w, h, ss
         self.dw, self.dh = int(w * ss), int(h * ss)
         self.img = np.zeros((self.dh, self.dw, 4), dtype=np.float32)
@@ -466,36 +577,37 @@ class _Ctx:
     @staticmethod
     def _style_color(st, key, opacity_key):
         col = _color(st.get(key))
-        if col is None:
-            return None, 0.0
-        alpha = col[3]
-        o = st.get(opacity_key)
-        if o is not None:
-            alpha *= float(o)
-        go = st.get("opacity")
-        if go is not None:
-            alpha *= float(go)
+        alpha = col[3] if col is not None else 0.0
+        for name in (opacity_key, "opacity"):
+            if name in st:
+                alpha *= _svg_number(st[name], name)
+        _finite(alpha, "opacity")
         return col, max(0.0, min(1.0, alpha))
 
     def draw(self, shape):
         fill, fa = self._style_color(shape, "fill", "fill-opacity")
         stroke, sa = self._style_color(shape, "stroke", "stroke-opacity")
-        if fill is None and stroke is None:
-            return 0
+        lw = _finite(_stroke_width(shape.get("stroke_width", 1.0)) * self.ss, "stroke-width")
         subpaths = shape["subpaths"]
         sub_closed = shape.get("subpath_closed")
         if sub_closed is None or len(sub_closed) != len(subpaths):
-            sub_closed = [bool(shape["closed"])] * len(subpaths)
+            sub_closed = [bool(shape.get("closed", False))] * len(subpaths)
         else:
             sub_closed = [bool(c) for c in sub_closed]
 
         prepared = []
         for sp, is_closed in zip(subpaths, sub_closed):
-            arr = np.asarray(sp, dtype=np.float64)
+            try:
+                with np.errstate(over="ignore", invalid="ignore"):
+                    arr = np.asarray(sp, dtype=np.float64) * self.ss
+            except (OverflowError, TypeError) as exc:
+                raise ValueError("Invalid SVG coordinates") from exc
             if arr.size == 0:
                 continue
-            prepared.append((arr * self.ss, is_closed))
-        if not prepared:
+            if arr.ndim != 2 or arr.shape[1] != 2 or not np.isfinite(arr).all():
+                raise ValueError("Expected finite pairs of SVG coordinates")
+            prepared.append((arr, is_closed))
+        if not prepared or (fill is None and stroke is None):
             return 0
 
         touched = 0
@@ -507,11 +619,8 @@ class _Ctx:
                 x1 = max(float(arr[:, 0].max()) for arr in fill_polys)
                 y0 = min(float(arr[:, 1].min()) for arr in fill_polys)
                 y1 = max(float(arr[:, 1].max()) for arr in fill_polys)
-                pad = 2.0
-                ix0 = max(0, int(math.floor(x0 - pad)))
-                ix1 = min(self.dw - 1, int(math.ceil(x1 + pad)))
-                iy0 = max(0, int(math.floor(y0 - pad)))
-                iy1 = min(self.dh - 1, int(math.ceil(y1 + pad)))
+                ix0, ix1 = _pixel_bounds(x0, x1, 2.0, self.dw)
+                iy0, iy1 = _pixel_bounds(y0, y1, 2.0, self.dh)
                 if ix1 >= ix0 and iy1 >= iy0:
                     cov = _fill_subpaths(fill_polys, ix0, ix1, iy0, iy1)
                     _composite(self.img, self.painted, cov, fill, fa, ix0, iy0)
@@ -519,19 +628,16 @@ class _Ctx:
 
         # 描边：逐子路径按各自闭合标记切段，避免开放子路径被误连回起点
         if stroke is not None:
-            lw = float(shape["stroke_width"]) * self.ss
             if lw > 0:
                 r = lw / 2.0
                 pad = 2.0 + lw
                 for arr, is_closed in prepared:
-                    segs = _dash_split(arr, is_closed, shape["dash"], self.ss)
+                    segs = _dash_split(arr, is_closed, shape.get("dash"), self.ss)
                     if not segs:
                         continue
                     xs, ys = arr[:, 0], arr[:, 1]
-                    ix0 = max(0, int(math.floor(float(xs.min()) - pad)))
-                    ix1 = min(self.dw - 1, int(math.ceil(float(xs.max()) + pad)))
-                    iy0 = max(0, int(math.floor(float(ys.min()) - pad)))
-                    iy1 = min(self.dh - 1, int(math.ceil(float(ys.max()) + pad)))
+                    ix0, ix1 = _pixel_bounds(xs.min(), xs.max(), pad, self.dw)
+                    iy0, iy1 = _pixel_bounds(ys.min(), ys.max(), pad, self.dh)
                     if ix1 < ix0 or iy1 < iy0:
                         continue
                     scov = np.zeros((iy1 - iy0 + 1, ix1 - ix0 + 1), dtype=np.float32)
@@ -648,45 +754,51 @@ def _capsule(cov, ox, oy, a, b, r):
 
 def _dash_split(pts, closed, dash, ss):
     """折线 → 段列表（`dash` 为 None ⇒ 原样；否则按 SVG 语义做长度切分）。"""
-    segs = []
+    ss = _finite(ss, "ss")
+    if ss <= 0:
+        raise ValueError("ss must be positive")
+    pat = _dash_pattern(dash, ss)
+    _check_points(pts)
     n = len(pts)
     if n < 2:
-        return segs
+        return []
     pairs = [(i, i + 1) for i in range(n - 1)]
     if closed:
         pairs.append((n - 1, 0))
-    if not dash:
-        return [(pts[i], pts[j]) for i, j in pairs]
-    pat = [float(x) * ss for x in str(dash).replace(",", " ").split() if x.strip()]
     if not pat:
         return [(pts[i], pts[j]) for i, j in pairs]
-    if len(pat) == 1:
-        pat = pat * 2
-    total_len = sum(pat)
-    if total_len <= 0:
+    cycle = _finite(sum(pat), "stroke-dasharray length")
+    if cycle == 0:
         return []
-    pos = 0.0
-    pi_ = 0
+    segs = []
+    index = 0
+    remaining = pat[index]
     on = True
     for i, j in pairs:
-        a = np.asarray(pts[i], dtype=np.float64)
-        b = np.asarray(pts[j], dtype=np.float64)
-        seg_len = float(np.hypot(*(b - a)))
-        if seg_len <= 0:
+        ax, ay = map(float, pts[i])
+        bx, by = map(float, pts[j])
+        dx, dy = bx - ax, by - ay
+        seg_len = _finite(math.hypot(dx, dy), "dash segment length")
+        if seg_len == 0:
             continue
+        if seg_len + cycle == seg_len:
+            raise ValueError("stroke-dasharray too small for segment length")
         cur = 0.0
         while cur < seg_len:
-            remain_pat = pat[pi_] - pos
-            step = min(remain_pat, seg_len - cur)
+            end = min(cur + remaining, seg_len)
+            if remaining > 0 and end <= cur:
+                raise ValueError("stroke-dasharray cannot advance along segment")
             if on:
-                t0, t1 = cur / seg_len, (cur + step) / seg_len
-                segs.append((a + (b - a) * t0, a + (b - a) * t1))
-            cur += step
-            pos += step
-            if pos >= pat[pi_] - 1e-12:
-                pos = 0.0
-                pi_ = (pi_ + 1) % len(pat)
+                t0, t1 = cur / seg_len, end / seg_len
+                segs.append(((ax + dx * t0, ay + dy * t0), (ax + dx * t1, ay + dy * t1)))
+            # 零长项保留圆点并立即换项。每轮至少有一项为正，正长项必须前进。
+            if remaining <= seg_len - cur:
+                index = (index + 1) % len(pat)
+                remaining = pat[index]
                 on = not on
+            else:
+                remaining -= seg_len - cur
+            cur = end
     return segs
 
 
@@ -698,28 +810,29 @@ def rasterize(src, width=None, height=None, ss=2, background=(0.0, 0.0, 0.0, 0.0
     _require_numpy("rasterize")
     text = load_svg_text(src)
     shapes, meta, report = parse_svg(text)
-    w = int(round(width or meta["width"]))
-    h = int(round(height or meta["height"]))
-    if w <= 0 or h <= 0:
-        raise ValueError("画布尺寸非法：%dx%d" % (w, h))
+    w = _positive_int(round(meta["width"]) if width is None else width, "width")
+    h = _positive_int(round(meta["height"]) if height is None else height, "height")
+    ss = _positive_int(ss, "ss")
     # viewBox → 画布 的等比缩放（preserveAspectRatio 默认 xMidYMid meet）
     vx, vy, vw, vh = meta["viewbox"]
-    if vw > 0 and vh > 0:
-        s = min(w / vw, h / vh)
-        tx = (w - vw * s) / 2.0 - vx * s
-        ty = (h - vh * s) / 2.0 - vy * s
-    else:
-        s, tx, ty = 1.0, 0.0, 0.0
+    s = _finite(min(w / vw, h / vh), "viewBox scale")
+    tx = _finite((w - vw * s) / 2.0 - vx * s, "viewBox translation")
+    ty = _finite((h - vh * s) / 2.0 - vy * s, "viewBox translation")
+    transform = np.array([[s, 0, tx], [0, s, ty], [0, 0, 1.0]])
     for sh in shapes:
-        sh["subpaths"] = [_apply(np.array([[s, 0, tx], [0, s, ty], [0, 0, 1.0]]), sp)
-                          for sp in sh["subpaths"]]
+        sh["subpaths"] = [_apply(transform, sp) for sp in sh["subpaths"]]
         sh["stroke_width"] = float(sh["stroke_width"]) * s
-    ctx = _Ctx(w, h, ss, background)
-    drawn = 0
-    for sh in shapes:
-        if ctx.draw(sh):
-            drawn += 1
-    img, painted = ctx.result()
+    # 有限的输入仍可能在 float32 颜色转换或像素运算中溢出。
+    try:
+        with np.errstate(over="raise", invalid="raise"):
+            ctx = _Ctx(w, h, ss, background)
+            drawn = 0
+            for sh in shapes:
+                if ctx.draw(sh):
+                    drawn += 1
+            img, painted = ctx.result()
+    except (FloatingPointError, OverflowError) as exc:
+        raise ValueError("Non-finite SVG raster calculation") from exc
     report.update({"width": w, "height": h, "ss": ss, "shapes_parsed": len(shapes),
                    "shapes_drawn": drawn})
     return img, report
@@ -727,6 +840,7 @@ def rasterize(src, width=None, height=None, ss=2, background=(0.0, 0.0, 0.0, 0.0
 
 def foreground_mask(src, width=None, height=None, ss=2, threshold=0.5):
     """前景掩码：alpha ≥ threshold 的像素（用于与 Blender 的 film_transparent 对齐）。"""
+    threshold = _finite(threshold, "threshold")
     img, report = rasterize(src, width=width, height=height, ss=ss)
     return (img[..., 3].astype(np.float32) / 255.0) >= threshold, img, report
 
