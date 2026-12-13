@@ -24,6 +24,7 @@ import importlib
 import json
 import math
 import os
+import re
 import stat
 import sys
 from pathlib import Path
@@ -36,6 +37,13 @@ SCHEMA_PRIOR_BUNDLE = "bridges.atta.prior_bundle/1"
 MM_TO_M = 1e-3
 
 _ALLOWED_PROFILES = ("core", "full")
+_INTENTS = ("manufacture", "asset", "scene", "concept")
+_LAYOUT_TARGET = {"place_on": "surface", "next_to": "ref", "facing": "target"}
+_COLOR_FIELDS = ("color", "hex", "rgb", "base_color", "emission_color")
+_PBR_FACTORS = (
+    "metallic", "roughness", "alpha", "transmission", "coat_weight", "coat_roughness",
+    "sheen_weight", "sheen_roughness", "anisotropic", "subsurface_weight",
+)
 _MATERIAL_COLORS: Dict[str, List[int]] = {
     "steel": [168, 174, 182],
     "aluminum": [196, 202, 208],
@@ -180,7 +188,10 @@ def _require_float(
 ) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise AttaPriorError("%s must be a finite number, got %r" % (name, value))
-    out = float(value)
+    try:
+        out = float(value)
+    except OverflowError as exc:
+        raise AttaPriorError("%s is outside the finite number range" % name) from exc
     if not math.isfinite(out):
         raise AttaPriorError("%s must be finite, got %r" % (name, value))
     if strictly_positive and out <= 0.0:
@@ -271,6 +282,143 @@ def _resolve_color(model_meta: Dict[str, Any], facts: Dict[str, Any], material: 
     return list(_DEFAULT_COLOR)
 
 
+def _material_color(value: Any, where: str) -> Any:
+    if isinstance(value, str) and re.fullmatch(r"#(?:[\da-fA-F]{3}|[\da-fA-F]{6}|[\da-fA-F]{8})", value):
+        return value
+    if isinstance(value, dict) and set(value) == {"r", "g", "b"}:
+        value = [value[key] for key in ("r", "g", "b")]
+    if not isinstance(value, (list, tuple)) or len(value) not in (3, 4):
+        raise AttaPriorError("%s requires a hex or RGB(A) color" % where)
+    limit = 255 if all(type(c) is int for c in value) else 1
+    for channel in value:
+        _require_float(channel, where, min_value=0, max_value=limit)
+    return list(value)
+
+
+def _material_label(value: Any, where: str) -> Any:
+    """Keep the authored preset or color without copying a full shader description."""
+    if isinstance(value, str) and not value.startswith("#"):
+        return _validate_single_line(value, where)
+    if not isinstance(value, dict) or set(value) == {"r", "g", "b"}:
+        return _material_color(value, where)
+    if not value:
+        raise AttaPriorError("%s must not be empty" % where)
+    for key, param in value.items():
+        field = "%s.%s" % (where, key)
+        if key in _COLOR_FIELDS:
+            _material_color(param, field)
+        elif key in ("preset", "name", "label", "category", "texture_set"):
+            _validate_single_line(param, field)
+        elif key in _PBR_FACTORS:
+            _require_float(param, field, min_value=0, max_value=1)
+        elif key in ("emission_strength", "ior", "normal_strength", "roughness_mul"):
+            _require_float(param, field, min_value=0, strictly_positive=key == "ior")
+        elif key == "tint" and "texture_set" in value:
+            if isinstance(param, list):
+                _material_color(param, field)
+            else:
+                _require_float(param, field, min_value=0, max_value=1)
+        elif key == "uv" and "texture_set" in value and isinstance(param, (dict, str)) and param:
+            _validate_finite_nested(param, field)
+        else:
+            raise AttaPriorError("invalid material_map parameter %r" % key)
+    for key in ("preset", "name", *_COLOR_FIELDS):
+        if key in value:
+            return value[key]
+    return "inline"
+
+
+def _material_summary(raw: Any) -> Dict[str, Any]:
+    if not isinstance(raw, dict) or not raw:
+        raise AttaPriorError("material_map must be a non-empty object")
+    mapping = _validate_finite_nested(raw, "material_map")
+    assignments = {}
+    for tag, value in sorted(mapping.items()):
+        _validate_single_line(tag, "material_map tag")
+        assignments[tag] = _material_label(value, "material_map.%s" % tag)
+    return {
+        "count": len(assignments), "tags": list(assignments), "assignments": assignments,
+        "sha256": hashlib.sha256(_canonical_json(mapping, round_digits=None).encode("utf-8")).hexdigest(),
+    }
+
+
+def _layout_rules(raw: Any) -> List[Dict[str, Any]]:
+    """Normalize authored rules and resolve_layout reports, retaining Atta's Z-up axes."""
+    if isinstance(raw, dict):
+        raw = raw.get("placements", raw.get("relations"))
+    if not isinstance(raw, list):
+        raise AttaPriorError("layout requires a list of placements or relations")
+    rules = []
+    for i, row in enumerate(raw):
+        where = "layout[%d]" % i
+        if not isinstance(row, dict):
+            raise AttaPriorError("%s must be an object" % where)
+        op = row.get("op", row.get("type", row.get("kind")))
+        if not isinstance(op, str) or op not in (*_LAYOUT_TARGET, "ground"):
+            raise AttaPriorError("%s.op is unknown: %r" % (where, op))
+        item = _validate_single_line(row.get("item", row.get("part", row.get("src"))), where + ".item")
+        rule = {"op": op, "item": item}
+        if op != "ground":
+            field = _LAYOUT_TARGET[op]
+            target = row.get(field, row.get("dst", row.get("target")))
+            if op == "place_on" and target is None:
+                target = row.get("ref")
+            if op == "facing" and ("target_point_m" in row or "target_point_mm" in row
+                                   or isinstance(target, (list, tuple))):
+                target = row.get("target_point_mm", row.get("target_point_m", target))
+                scale = MM_TO_M if "target_point_mm" in row else 1.0
+                rule["target_point_m"] = [v * scale for v in _require_vec3(target, where + ".target_point")]
+            else:
+                rule[field] = _validate_single_line(target, where + "." + field)
+                if rule[field] == item:
+                    raise AttaPriorError("%s cannot reference itself" % where)
+        for key in ("gap", "z", "offset", "contact"):
+            if key + "_mm" in row or key + "_m" in row:
+                source = key + "_mm" if key + "_mm" in row else key + "_m"
+                scale = MM_TO_M if source.endswith("_mm") else 1.0
+                if key in ("gap", "z"):
+                    rule[key + "_m"] = _require_float(row[source], where + "." + source) * scale
+                else:
+                    rule[key + "_m"] = [v * scale for v in _require_vec3(row[source], where + "." + source)]
+        for key, choices in (("side", ("+x", "-x", "+y", "-y", "+z", "-z")),
+                             ("forward_axis", ("+x", "-x", "+y", "-y")),
+                             ("align_z", ("base", "center", "top")), ("support", ("surface", "bbox"))):
+            if key in row:
+                if row[key] not in choices:
+                    raise AttaPriorError("invalid %s.%s" % (where, key))
+                rule[key] = row[key]
+        for key in ("ray_hit", "raycast", "slope_align"):
+            if key in row:
+                if not isinstance(row[key], bool):
+                    raise AttaPriorError("%s.%s must be a bool" % (where, key))
+                rule[key] = row[key]
+        rules.append(rule)
+    return rules
+
+
+def _atta_metadata(*sources: Dict[str, Any]) -> Dict[str, Any]:
+    """Validate every supplied copy so a valid override cannot hide bad evidence."""
+    metadata = {}
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        for key in ("intent", "material_map", "layout"):
+            if key not in source:
+                continue
+            value = source[key]
+            if key == "intent":
+                if not isinstance(value, str) or value not in _INTENTS:
+                    raise AttaPriorError("unknown Atta intent: %r" % (value,))
+            elif key == "material_map":
+                value = _material_summary(value)
+            else:
+                value = _layout_rules(value)
+            if key in metadata and metadata[key] != value:
+                raise AttaPriorError("conflicting Atta %s declarations" % key)
+            metadata[key] = value
+    return metadata
+
+
 def facts_to_entity_prior(
     inspect_doc: Dict[str, Any],
     *,
@@ -297,8 +445,14 @@ def facts_to_entity_prior(
     )
 
     model_meta: Dict[str, Any] = {}
-    verify_meta: Dict[str, Any] = {}
-    verdict: Optional[str] = None
+    raw_verify = inspect_doc.get("verify")
+    if raw_verify is not None and not isinstance(raw_verify, dict):
+        raise AttaPriorError("inspect_doc.verify must be a dict or None")
+    verify_meta = raw_verify or {}
+    raw_verdict = inspect_doc.get("verdict")
+    verdict = _require_optional_str(
+        verify_meta.get("verdict") if raw_verdict is None else raw_verdict, "verdict"
+    )
 
     if "facts" in inspect_doc:
         facts = inspect_doc.get("facts")
@@ -308,17 +462,8 @@ def facts_to_entity_prior(
         if raw_model is not None and not isinstance(raw_model, dict):
             raise AttaPriorError("inspect_doc.model must be a dict or None")
         model_meta = raw_model or {}
-        raw_verify = inspect_doc.get("verify")
-        if raw_verify is not None and not isinstance(raw_verify, dict):
-            raise AttaPriorError("inspect_doc.verify must be a dict or None")
-        verify_meta = raw_verify or {}
-        raw_verdict = inspect_doc.get("verdict")
-        if raw_verdict is None and verify_meta:
-            raw_verdict = verify_meta.get("verdict")
-        verdict = _require_optional_str(raw_verdict, "verdict")
     elif inspect_doc.get("method") == SCHEMA_ATTA_FACTS:
         facts = inspect_doc
-        verdict = _require_optional_str(inspect_doc.get("verdict"), "verdict")
     else:
         raise AttaPriorError(
             "expected full Atta inspect dict with 'facts' or standalone method=%r" % (SCHEMA_ATTA_FACTS,)
@@ -352,7 +497,9 @@ def facts_to_entity_prior(
     if not isinstance(closed, bool):
         raise AttaPriorError("facts.closed must be a bool, got %r" % (closed,))
 
-    genus = _require_int(facts.get("genus"), "facts.genus")
+    genus = facts.get("genus")
+    if closed or "genus" not in facts or genus is not None:
+        genus = _require_int(genus, "facts.genus", min_value=0)
     components = _require_int(facts.get("components"), "facts.components", min_value=0)
     euler = _require_int(facts.get("euler"), "facts.euler")
     boundary_edges = _require_int(facts.get("boundary_edges"), "facts.boundary_edges", min_value=0)
@@ -409,6 +556,10 @@ def facts_to_entity_prior(
         "material",
     )
     color = _resolve_color(model_meta, facts, material)
+    metadata = _atta_metadata(
+        verify_meta, facts, inspect_doc if inspect_doc is not facts else {},
+        model_meta, inspect_doc.get("geometry"), inspect_doc.get("spec"), model_meta.get("spec"),
+    )
 
     geometry: Dict[str, Any] = {
         "center": center_m,
@@ -433,6 +584,9 @@ def facts_to_entity_prior(
     attrs: Dict[str, Any] = {
         "synthetic": True,
         "source_schema": SCHEMA_ATTA_FACTS,
+        "name": model_name,
+        "model_id": model_id,
+        **metadata,
         "verdict": verdict,
         "metrology": {
             "volume_m3": volume_m3,
@@ -469,6 +623,7 @@ def facts_to_entity_prior(
         },
         "evidence": {
             "kind": "prior",
+            "prior_source": SCHEMA_ATTA_FACTS,
             "confidence": conf_val,
             "credibility": {
                 "visual": 0.0,
@@ -485,6 +640,7 @@ def facts_to_entity_prior(
                     "model_id": model_id,
                     "spec_hash": spec_hash,
                     "mesh_hash": mesh_hash,
+                    **copy.deepcopy(metadata),
                 }
             ],
         },
@@ -495,6 +651,57 @@ def facts_to_entity_prior(
         },
         "attrs": attrs,
     }
+
+
+def _layout_relations(entities: List[Dict[str, Any]], ts: float) -> List[Dict[str, Any]]:
+    """Resolve known entity aliases and scope assembly-local parts to their owning prior."""
+    aliases: Dict[str, set[str]] = {}
+    for ent in entities:
+        attrs = ent["attrs"]
+        for alias in (ent["eid"], attrs.get("model_id"), attrs.get("name")):
+            if alias is not None:
+                aliases.setdefault(_require_nonempty_str(alias, "entity alias"), set()).add(ent["eid"])
+
+    def endpoint(ref: str, owner: str) -> str:
+        matches = aliases.get(ref)
+        if not matches:
+            return owner
+        if len(matches) != 1:
+            raise AttaPriorError("ambiguous layout reference %r" % ref)
+        return next(iter(matches))
+
+    relations = []
+    for ent in entities:
+        owner = ent["eid"]
+        for rule in _layout_rules(ent["attrs"].get("layout", [])):
+            op = rule["op"]
+            if op == "ground":  # Unary placement, retained in the entity's layout.
+                continue
+            item = rule["item"]
+            target = rule.get(_LAYOUT_TARGET[op])
+            # P5 has no orientation predicate. A zero-weight adjacent edge
+            # carries facing without asserting proximity to the target.
+            relation = {
+                "src": endpoint(item, owner),
+                "dst": endpoint(target, owner) if target is not None else owner,
+                "kind": "on" if op == "place_on" else "adjacent",
+                "op": op,
+                "weight": 0.0 if op == "facing" else _require_float(
+                    ent["evidence"].get("confidence"), "confidence", min_value=0, max_value=1
+                ),
+                "ts": ts,
+                "provenance": [{"tool": "atta_layout", "kind": "prior", "synthetic": True,
+                                "eid": owner, **rule}],
+            }
+            if item not in aliases:
+                relation["src_part"] = item
+            if target is None:
+                x, y, z = rule["target_point_m"]
+                relation["target_point_m"] = [x, z, _clean_zero(-y)]
+            elif target not in aliases:
+                relation["dst_part"] = target
+            relations.append(relation)
+    return relations
 
 
 def build_prior_worldstate(
@@ -537,11 +744,18 @@ def build_prior_worldstate(
             raise AttaPriorError(
                 "entities[%d].evidence.kind must be 'prior', got %r" % (idx, kind)
             )
+        attrs = ent.get("attrs")
+        if not isinstance(attrs, dict) or attrs.get("synthetic") is not True:
+            raise AttaPriorError("entities[%d].attrs.synthetic must be true" % idx)
+        time = ent.get("time", {})
+        if not isinstance(time, dict) or time.get("observed_tick") is not None:
+            raise AttaPriorError("entities[%d] cannot have an observed_tick" % idx)
 
         validated.append(copy.deepcopy(_validate_finite_nested(ent, "entities[%d]" % (idx,))))
 
     validated.sort(key=lambda item: item["eid"])
     n_entities = len(validated)
+    relations = _layout_relations(validated, t_val)
 
     worldstate: Dict[str, Any] = {
         "schema": SCHEMA_WORLDSTATE,
@@ -558,13 +772,13 @@ def build_prior_worldstate(
         },
         "cameras": [],
         "entities": validated,
-        "relations": [],
+        "relations": relations,
         "voxels": None,
         "stats": {
             "n_entities": n_entities,
             "n_observed": 0,
             "n_prior": n_entities,
-            "n_relations": 0,
+            "n_relations": len(relations),
         },
     }
     digest = hashlib.sha256(_canonical_json(worldstate, round_digits=6).encode("utf-8")).hexdigest()

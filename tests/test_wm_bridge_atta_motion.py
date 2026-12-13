@@ -228,6 +228,67 @@ def test_solve_status_residual_and_collision_policy_gates():
         AM.validate_motion_doc(_sample_motion_doc(worst_res=0.5), max_residual_mm=0.1)
 
 
+@pytest.mark.parametrize("field,value", [
+    ("top", None), ("top", 0), ("top", "false"),
+    ("complete", None), ("complete", 1), ("complete", "true"),
+    ("unresolved", None), ("unresolved", {}), ("unresolved", ""),
+    ("nfev", True), ("nfev", -1), ("nfev", 1.0), ("nfev", "1"), ("nfev", None),
+])
+def test_motion_completeness_types_are_mandatory_even_with_override(field, value):
+    doc = _sample_motion_doc()
+    if field == "top":
+        doc["complete"] = value
+    else:
+        doc["frames"][1][field] = value
+    with pytest.raises(AM.AttaMotionError, match="complete" if field == "top" else field):
+        AM.validate_motion_doc(doc, allow_incomplete=True)
+
+
+@pytest.mark.parametrize("top,frame,steps,count", [
+    (False, {"complete": True, "unresolved": []}, [], 0),
+    (None, {"complete": False}, [1], 0),
+    (None, {"unresolved": [{"a": "base", "b": "arm"}]}, [1], 1),
+    (True, {"complete": False}, [1], 0),
+    (True, {"complete": True, "unresolved": ["pair1", "pair2"]}, [1], 2),
+])
+def test_incomplete_sweeps_require_explicit_override(top, frame, steps, count):
+    doc = _sample_motion_doc()
+    if top is not None:
+        doc["complete"] = top
+    doc["frames"][1].update(frame)
+    original = json.dumps(doc)
+    with pytest.raises(AM.AttaMotionError, match="allow_incomplete"):
+        AM.motion_to_oracle_doc(doc, scene_name="sweep")
+    with pytest.raises(AM.AttaMotionError, match="allow_incomplete"):
+        AM.validate_motion_doc(doc, allow_incomplete=1)
+    oracle, summary = AM.motion_to_oracle_doc(doc, scene_name="sweep", allow_incomplete=True)
+    for meta in (summary, oracle["scene"]):
+        assert meta["complete"] is False
+        assert meta["declared_complete"] is top
+        assert meta["incomplete_steps"] == steps
+        assert meta["unresolved_count"] == count
+    assert json.dumps(doc) == original
+    assert oracle["scene"]["evidence_boundary"]["tier"] == "E1"
+    assert oracle["scene"]["evidence_boundary"]["kind"] == "synthetic_kinematic_ground_truth"
+
+
+def test_completeness_is_independent_of_status_and_collision():
+    doc = _sample_motion_doc(collision_on_step1=True)
+    assert AM.validate_motion_doc(doc)["complete"] is None
+    for step, frame in enumerate(doc["frames"]):
+        frame.update(complete=True, nfev=step, unresolved=[])
+    oracle, summary = AM.motion_to_oracle_doc(doc, scene_name="col")
+    assert summary["complete"] is True
+    assert summary["unresolved_count"] == 0
+    assert all(row["nfev"] == row["tick"] and row["frame_complete"] for row in oracle["tracks"])
+    doc["complete"] = False
+    with pytest.raises(AM.AttaMotionError, match="reject_collision"):
+        AM.validate_motion_doc(doc, allow_incomplete=True, reject_collision=True)
+    doc["frames"][0]["status"] = "conflict"
+    with pytest.raises(AM.AttaMotionError, match="conflict"):
+        AM.validate_motion_doc(doc, allow_incomplete=True)
+
+
 def test_load_motion_json_rejects_overflow_and_duplicate_keys(tmp_path):
     ov = tmp_path / "overflow.json"
     ov.write_text('{"schema": "atta.assembly.motion/v1", "x": 1e999}', encoding="utf-8")
@@ -308,7 +369,8 @@ def test_export_motion_oracle_containment_delivery_manifest_and_replay(tmp_path)
     assert arm_obs["pos"] == pytest.approx([0.0, 0.01, 0.0], abs=1e-6)
 
 
-def test_cli_import_motion_roundtrip_and_failure_exit_codes(tmp_path):
+@pytest.mark.parametrize("module", ["wm_bridge.atta_motion", "wm_bridge.cli"])
+def test_cli_import_motion_roundtrip_and_failure_exit_codes(tmp_path, module):
     motion_path = tmp_path / "motion.json"
     motion_path.write_text(json.dumps(_sample_motion_doc()), encoding="utf-8")
     out_dir = tmp_path / "cli_out"
@@ -319,7 +381,7 @@ def test_cli_import_motion_roundtrip_and_failure_exit_codes(tmp_path):
             "-X",
             "utf8",
             "-m",
-            "wm_bridge.atta_motion",
+            module,
             "import-motion",
             str(motion_path),
             "--out",
@@ -348,7 +410,7 @@ def test_cli_import_motion_roundtrip_and_failure_exit_codes(tmp_path):
             "-X",
             "utf8",
             "-m",
-            "wm_bridge.atta_motion",
+            module,
             "import-motion",
             str(bad_motion),
             "--out",
@@ -364,6 +426,43 @@ def test_cli_import_motion_roundtrip_and_failure_exit_codes(tmp_path):
     bad_payload = json.loads(proc_bad.stdout)
     assert bad_payload["ok"] is False
     assert not bad_out.exists()
+
+
+def test_main_cli_incomplete_report_and_replay_from_external_cwd(tmp_path):
+    doc = _sample_motion_doc()
+    doc["complete"] = True
+    for step, fr in enumerate(doc["frames"]):
+        fr.update(nfev=step, complete=bool(step), unresolved=[{"error": "unknown"}] * (step + 1))
+    src = tmp_path / "motion.json"
+    src.write_text(json.dumps(doc), encoding="utf-8")
+    out = tmp_path / "out"
+    command = [
+        sys.executable, "-X", "utf8", "-m", "wm_bridge.cli", "import-motion", str(src),
+        "--out", str(out), "--export-frame", "1", "--driver-unit", "deg",
+        "--manifest-out", str(out / "manifest.json"),
+    ]
+    env = dict(os.environ, PYTHONPATH=str(BRIDGE_ROOT))
+    failed = subprocess.run(command, cwd=tmp_path, env=env, capture_output=True,
+                            encoding="utf-8", timeout=30)
+    assert failed.returncode == 2
+    assert "allow_incomplete" in json.loads(failed.stdout)["error"]
+    assert not out.exists()
+    passed = subprocess.run(command + ["--allow-incomplete"], cwd=tmp_path, env=env,
+                            capture_output=True, encoding="utf-8", timeout=30)
+    assert passed.returncode == 0, (passed.stdout, passed.stderr)
+    report = json.loads((out / "motion_report.json").read_text(encoding="utf-8"))
+    assert json.loads(passed.stdout)["report"] == report
+    scene = WA.load_scene(out)
+    for meta in (scene["scene"], report):
+        assert meta["complete"] is False
+        assert meta["unresolved_count"] == 3
+        assert meta["incomplete_steps"] == [0, 1]
+        assert meta["export_frame"] == 1
+    assert WA.metadata(scene)["kind"] == "synthetic_kinematic_ground_truth"
+    for tick, rows in WA.iter_ticks(scene):
+        assert all(row["frame_complete"] is False and row["nfev"] == tick for row in rows)
+        assert all(row["unresolved_count"] == tick + 1 for row in rows)
+    assert M.verify(M.load(str(out / "manifest.json")), str(out), strict=False) == (True, [])
 
 
 def test_no_forbidden_runtime_deps_and_isolated_import(tmp_path):
@@ -390,6 +489,7 @@ def test_no_forbidden_runtime_deps_and_isolated_import(tmp_path):
         [
             sys.executable,
             "-I",
+            "-B",
             "-X",
             "utf8",
             "-c",

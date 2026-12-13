@@ -17,7 +17,7 @@ import json
 import math
 import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import atta_receipt as AR
 from . import geom as G
@@ -71,7 +71,10 @@ def _int_nonbool(value: Any, name: str) -> int:
 def _finite_num(value: Any, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise AttaMotionError("%s 必须是有限数值（禁止 bool）：%r" % (name, value))
-    fval = float(value)
+    try:
+        fval = float(value)
+    except OverflowError as exc:
+        raise AttaMotionError("%s 超出有限数值范围" % name) from exc
     if not math.isfinite(fval):
         raise AttaMotionError("%s 含非有限数值：%r" % (name, value))
     return fval
@@ -223,6 +226,7 @@ def _validate_collision_frames(
 def validate_motion_doc(
     doc: Any,
     *,
+    allow_incomplete: bool = False,
     allow_under_constrained: bool = False,
     allow_conflict: bool = False,
     reject_collision: bool = False,
@@ -246,6 +250,10 @@ def validate_motion_doc(
         if res_limit < 0.0:
             raise AttaMotionError("max_residual_mm 不得为负：%r" % (res_limit,))
 
+    if not isinstance(allow_incomplete, bool):
+        raise AttaMotionError("allow_incomplete 必须是 bool")
+    if "complete" in doc and not isinstance(doc["complete"], bool):
+        raise AttaMotionError("complete 必须是 bool")
     if "ok" in doc and doc["ok"] is not None and not isinstance(doc["ok"], bool):
         raise AttaMotionError("ok 必须是 bool：%r" % (doc["ok"],))
     if (
@@ -280,6 +288,8 @@ def validate_motion_doc(
     observed_max_res = 0.0
     observed_any_col = False
     collision_steps: List[int] = []
+    incomplete_steps: List[int] = []
+    unresolved_count = 0
 
     for i, fr in enumerate(frames):
         if not isinstance(fr, dict):
@@ -288,6 +298,17 @@ def validate_motion_doc(
         if step != i:
             raise AttaMotionError("frames[%d].step=%d 必须从 0 连续递增（期望 %d）" % (i, step, i))
         _finite_num(fr.get("value"), "frames[%d].value" % i)
+
+        if "complete" in fr and not isinstance(fr["complete"], bool):
+            raise AttaMotionError("frames[%d].complete 必须是 bool" % i)
+        unresolved = fr.get("unresolved", [])
+        if not isinstance(unresolved, list):
+            raise AttaMotionError("frames[%d].unresolved 必须是列表" % i)
+        if "nfev" in fr and _int_nonbool(fr["nfev"], "frames[%d].nfev" % i) < 0:
+            raise AttaMotionError("frames[%d].nfev 不得为负" % i)
+        if fr.get("complete") is False or unresolved:
+            incomplete_steps.append(step)
+        unresolved_count += len(unresolved)
 
         status = fr.get("status")
         if not isinstance(status, str) or status not in ALLOWED_STATUSES:
@@ -351,10 +372,27 @@ def validate_motion_doc(
     if (observed_any_col or col_map) and doc.get("has_dynamic_collision") is False:
         raise AttaMotionError("文档矛盾：帧内或 collision_frames 存在碰撞，但 has_dynamic_collision=False")
 
+    # A frame can disprove the producer's aggregate. Legacy sweeps may have
+    # no completeness evidence at all, in which case it remains unknown.
+    complete = doc.get("complete")
+    if incomplete_steps:
+        complete = False
+    elif complete is None and all(fr.get("complete") is True for fr in frames):
+        complete = True
+    if complete is False and not allow_incomplete:
+        raise AttaMotionError(
+            "motion 不完整（complete=False, incomplete_steps=%r, unresolved_count=%d），"
+            "如需放行请显式传 allow_incomplete=True" % (incomplete_steps, unresolved_count)
+        )
+
     return {
         "schema": SCHEMA_ATTA_MOTION,
         "frame_count": len(frames),
         "parts": sorted(expected_parts),
+        "complete": complete,
+        "declared_complete": doc.get("complete"),
+        "incomplete_steps": incomplete_steps,
+        "unresolved_count": unresolved_count,
         "has_dynamic_collision": bool(observed_any_col or bool(col_map) or doc.get("has_dynamic_collision")),
         "collision_steps": collision_steps,
         "collision_map": col_map,
@@ -394,6 +432,7 @@ def motion_to_oracle_doc(
     seed: int = 0,
     category: str = "mechanical",
     driver_unit: Optional[str] = None,
+    allow_incomplete: bool = False,
     allow_under_constrained: bool = False,
     allow_conflict: bool = False,
     reject_collision: bool = False,
@@ -403,6 +442,7 @@ def motion_to_oracle_doc(
     """Validate an Atta motion payload and convert it into a self-checked ``wm_bridge.oracle/1`` doc."""
     summary = validate_motion_doc(
         doc,
+        allow_incomplete=allow_incomplete,
         allow_under_constrained=allow_under_constrained,
         allow_conflict=allow_conflict,
         reject_collision=reject_collision,
@@ -465,6 +505,11 @@ def motion_to_oracle_doc(
                 "solve_status": frame_status,
                 "worst_residual_mm": frame_res,
             }
+            if "complete" in fr or "unresolved" in fr:
+                extra["unresolved_count"] = len(fr.get("unresolved", []))
+                extra["frame_complete"] = False if extra["unresolved_count"] else fr.get("complete")
+            if "nfev" in fr:
+                extra["nfev"] = fr["nfev"]
             if du_norm == "deg":
                 extra["joint_deg"] = round(driver_val, 6)
             try:
@@ -490,6 +535,10 @@ def motion_to_oracle_doc(
         "source": "atta-sweep-motion/wm_bridge",
         "source_schema": SCHEMA_ATTA_MOTION,
         "frame_count": summary["frame_count"],
+        "complete": summary["complete"],
+        "declared_complete": summary["declared_complete"],
+        "incomplete_steps": summary["incomplete_steps"],
+        "unresolved_count": summary["unresolved_count"],
         "has_dynamic_collision": summary["has_dynamic_collision"],
         "max_residual_mm": summary["max_residual_mm"],
         "min_swept_clearance_mm": summary["min_swept_clearance_mm"],
@@ -539,6 +588,7 @@ def export_motion_oracle(
     seed: int = 0,
     category: str = "mechanical",
     driver_unit: Optional[str] = None,
+    allow_incomplete: bool = False,
     allow_under_constrained: bool = False,
     allow_conflict: bool = False,
     reject_collision: bool = False,
@@ -628,6 +678,7 @@ def export_motion_oracle(
         seed=seed,
         category=category,
         driver_unit=driver_unit,
+        allow_incomplete=allow_incomplete,
         allow_under_constrained=allow_under_constrained,
         allow_conflict=allow_conflict,
         reject_collision=reject_collision,
@@ -655,6 +706,10 @@ def export_motion_oracle(
         "world_size": conversion_summary["world_size"],
         "export_frame": conversion_summary["export_frame"],
         "driver_unit": conversion_summary["driver_unit"],
+        "complete": conversion_summary["complete"],
+        "declared_complete": conversion_summary["declared_complete"],
+        "incomplete_steps": conversion_summary["incomplete_steps"],
+        "unresolved_count": conversion_summary["unresolved_count"],
         "has_dynamic_collision": conversion_summary["has_dynamic_collision"],
         "collision_steps": conversion_summary["collision_steps"],
         "max_residual_mm": conversion_summary["max_residual_mm"],
@@ -701,12 +756,8 @@ def export_motion_oracle(
     }
 
 
-def _build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(
-        prog="wm_bridge.atta_motion",
-        description="只读转换 Atta sweep_motion 输出为多 tick World-Atta oracle 场景包",
-    )
-    sub = ap.add_subparsers(dest="cmd", required=True)
+def add_import_motion_parser(sub) -> None:
+    """Register the same motion options on both bridge entry points."""
     im = sub.add_parser("import-motion", help="校验 atta.assembly.motion/v1 并产出 oracle.jsonl")
     im.add_argument("motion_json", help="Atta sweep_motion 导出的 JSON 文件")
     im.add_argument("--out", required=True, help="输出场景目录（不能含 motion_json 或与 delivery_dir 重合）")
@@ -717,6 +768,8 @@ def _build_parser() -> argparse.ArgumentParser:
     im.add_argument("--seed", type=int, default=0)
     im.add_argument("--category", default="mechanical")
     im.add_argument("--driver-unit", choices=DRIVER_UNITS, default=None)
+    im.add_argument("--allow-incomplete", action="store_true",
+                    help="显式接受未完成的碰撞或间隙检查，保留 complete=false 及未决计数")
     im.add_argument("--allow-under-constrained", action="store_true")
     im.add_argument("--allow-conflict", action="store_true")
     im.add_argument("--reject-collision", action="store_true")
@@ -726,6 +779,14 @@ def _build_parser() -> argparse.ArgumentParser:
     im.add_argument("--allow-degraded", action="store_true")
     im.add_argument("--allow-partial", action="store_true")
     im.add_argument("--manifest-out", default=None, help="可选：在 out 内写出 wm_bridge.manifest/1 清单")
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog="wm_bridge.atta_motion",
+        description="只读转换 Atta sweep_motion 输出为多 tick World-Atta oracle 场景包",
+    )
+    add_import_motion_parser(ap.add_subparsers(dest="cmd", required=True))
     return ap
 
 
@@ -733,36 +794,23 @@ def _emit(payload: Dict[str, Any]) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=1, sort_keys=True))
 
 
+def run_import_motion(args: argparse.Namespace, emit: Callable[[Dict[str, Any]], None]) -> int:
+    """Run a parsed import-motion command and emit one JSON result."""
+    options = vars(args).copy()
+    del options["cmd"]
+    motion_path = options.pop("motion_json")
+    out_dir = options.pop("out")
+    try:
+        res = export_motion_oracle(motion_path, out_dir, **options)
+    except (G.GeomError, O.OracleContractError, OSError, ValueError) as exc:
+        emit({"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)})
+        return 2
+    emit({"ok": True, **res})
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
-    args = _build_parser().parse_args(argv)
-    if args.cmd == "import-motion":
-        try:
-            res = export_motion_oracle(
-                args.motion_json,
-                args.out,
-                scene_name=args.scene_name,
-                tick_hz=args.tick_hz,
-                world_size=args.world_size,
-                export_frame=args.export_frame,
-                seed=args.seed,
-                category=args.category,
-                driver_unit=args.driver_unit,
-                allow_under_constrained=args.allow_under_constrained,
-                allow_conflict=args.allow_conflict,
-                reject_collision=args.reject_collision,
-                max_residual_mm=args.max_residual_mm,
-                delivery_dir=args.delivery_dir,
-                delivery_manifest=args.delivery_manifest,
-                allow_degraded=args.allow_degraded,
-                allow_partial=args.allow_partial,
-                manifest_out=args.manifest_out,
-            )
-        except (AttaMotionError, AR.AttaEvidenceError, G.GeomError, O.OracleContractError, OSError, ValueError) as exc:
-            _emit({"ok": False, "error": "%s: %s" % (type(exc).__name__, exc)})
-            return 2
-        _emit({"ok": True, **res})
-        return 0
-    return 2
+    return run_import_motion(_build_parser().parse_args(argv), _emit)
 
 
 if __name__ == "__main__":  # pragma: no cover

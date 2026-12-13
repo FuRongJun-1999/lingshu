@@ -6,13 +6,12 @@ import hashlib
 import json
 import os
 import sys
+import zipfile
+from pathlib import Path
 
 import pytest
 
-BRIDGE_ROOT = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "bridges", "blender",
-)
+BRIDGE_ROOT = str(Path(__file__).resolve().parents[1] / "bridges" / "blender")
 if BRIDGE_ROOT not in sys.path:
     sys.path.insert(0, BRIDGE_ROOT)
 
@@ -22,6 +21,7 @@ from wm_bridge.atta_receipt import (  # noqa: E402
     resolve_relative,
     sha256_file,
     validate_manifest,
+    verify_atta_bundle,
     verify_atta_receipt,
     verify_file_record,
 )
@@ -370,8 +370,6 @@ def test_validate_atta_cli_emits_a_structured_error_for_wrong_verdict_type(tmp_p
 
 
 def test_payload_size_comes_from_the_handle_used_for_hashing(tmp_path, monkeypatch):
-    from pathlib import Path
-
     record = _file_record(tmp_path)
     payload = tmp_path / record["path"]
     path_stat = Path.stat
@@ -392,8 +390,6 @@ def test_payload_size_comes_from_the_handle_used_for_hashing(tmp_path, monkeypat
 
 
 def test_manifest_parse_uses_the_verified_binary_reader(tmp_path, monkeypatch):
-    from pathlib import Path
-
     path = _write_manifest(tmp_path, {"schema": "atta.deliver/v3"})
     original_read_text = Path.read_text
 
@@ -416,7 +412,8 @@ def test_bridge_verifier_runs_with_only_the_bridge_on_its_import_path(tmp_path):
         "from wm_bridge.atta_receipt import verify_atta_receipt; "
         "assert verify_atta_receipt(sys.argv[2])['verified_file_count'] == 1"
     )
-    subprocess.run([sys.executable, "-I", "-c", command, BRIDGE_ROOT, str(tmp_path)], check=True)
+    subprocess.run([sys.executable, "-I", "-B", "-c", command, BRIDGE_ROOT, str(tmp_path)],
+                   encoding="utf-8", check=True)
 
 
 def _gauss_core_manifest(files, *, version="1.3.5beta", codename="gauss-core",
@@ -588,3 +585,240 @@ def test_gauss_core_partial_blender_unavailable_receipt(tmp_path, capsys):
     assert ok_payload["report"]["status"] == "partial"
     assert ok_payload["report"]["verified_file_count"] == 1
     assert ok_payload["report"]["errors"] == errors
+
+
+def _json_bytes(doc):
+    return json.dumps(doc, ensure_ascii=False, indent=2).encode("utf-8")
+
+
+def _bundle_members(*, verdict="pass"):
+    mesh = b"v 0 0 0\nv 0 1 0\nv 1 0 0\nf 1 2 3\n"
+    name = "Test plate.obj"
+    manifest = _gauss_core_manifest([{
+        "format": "obj", "path": name, "bytes": len(mesh), "units": "mm", "ok": True,
+        "sha256": hashlib.sha256(mesh).hexdigest(),
+    }], version="1.4.0beta", codename="forma-hands", verdict=verdict)
+    manifest["verify"]["receipt"] = "verify_receipt.json"
+    receipt = {
+        "method": "atta.verify/v3", "verdict": verdict, "pass": verdict == "pass",
+        "level": "standard", "intent": "asset", "receipt_path": "verify_receipt.json",
+        "model_id": manifest["model_id"], "spec_hash": manifest["spec_hash"],
+        "mesh_hash": manifest["mesh_hash"],
+    }
+    return {
+        name: mesh,
+        "spec.json": _json_bytes({"schema": "atta.spec/v3", "name": "支架"}),
+        "verify_receipt.json": _json_bytes(receipt),
+        "manifest.json": _json_bytes(manifest),
+    }
+
+
+def _checksums(members):
+    return "".join(
+        "%s  %s\n" % (hashlib.sha256(data).hexdigest(), name)
+        for name, data in members.items()
+    ).encode("utf-8")
+
+
+def _bundle(tmp_path, members, *, checksums=None, extra=None):
+    bundle = tmp_path / "plate.atta-bundle.zip"
+    with zipfile.ZipFile(bundle, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, data in members.items():
+            with archive.open(name, "w", force_zip64=True) as dst:
+                dst.write(data)
+        if checksums is not False:
+            archive.writestr("CHECKSUMS.sha256", _checksums(members) if checksums is None else checksums)
+        if extra is not None:
+            archive.writestr(extra, b"extra")
+    return bundle
+
+
+def test_bundle_verifies_exact_bytes_and_keeps_paths_portable(tmp_path, monkeypatch):
+    members = _bundle_members()
+    bundle = _bundle(tmp_path, members)
+    before = bundle.read_bytes()
+
+    def no_extract(*args, **kwargs):
+        pytest.fail("verification must never extract ZIP members")
+
+    monkeypatch.setattr(zipfile.ZipFile, "extract", no_extract)
+    monkeypatch.setattr(zipfile.ZipFile, "extractall", no_extract)
+    report = verify_atta_bundle(bundle)
+    assert report["ok"] and report["synthetic_ground_truth"]
+    assert report["version"] == "1.4.0beta"
+    assert report["status"] == "ok" and report["verdict"] == "pass"
+    assert report["verified_file_count"] == 1
+    assert report["member_count"] == len(members) + 1
+    assert report["files"][0]["path"] == "Test plate.obj"
+    assert report["checksums"] == {
+        name: hashlib.sha256(data).hexdigest() for name, data in members.items()
+    }
+    assert report["verify_receipt"]["intent"] == "asset"
+    assert report["verify_receipt"]["sha256"] == report["checksums"]["verify_receipt.json"]
+    assert tmp_path.name not in json.dumps(report)
+    assert list(tmp_path.iterdir()) == [bundle] and bundle.read_bytes() == before
+
+
+@pytest.mark.parametrize("name", ["Test plate.obj", "spec.json", "manifest.json", "verify_receipt.json"])
+def test_bundle_rejects_tampered_members_even_when_json_remains_valid(tmp_path, name):
+    members = _bundle_members()
+    sums = _checksums(members)
+    members[name] += b" "
+    with pytest.raises(AttaEvidenceError, match="sha256|bytes"):
+        verify_atta_bundle(_bundle(tmp_path, members, checksums=sums))
+
+
+def test_bundle_rejects_missing_malformed_or_inexact_checksums(tmp_path):
+    members = _bundle_members()
+    sums = _checksums(members)
+    first, rest = sums.split(b"\n", 1)
+    for invalid in (False, b"", b"\xff", rest, sums + first, sums + b"\n",
+                    sums + b"0" * 64 + b"  absent.obj\n",
+                    sums + b"0" * 64 + b"  CHECKSUMS.sha256\n",
+                    b"g" + sums[1:], sums[1:], sums.replace(b"  ", b" ", 1),
+                    sums.replace(b"  ", b"   ", 1), sums.replace(b"  ", b"\t", 1)):
+        with pytest.raises(AttaEvidenceError):
+            verify_atta_bundle(_bundle(tmp_path, members, checksums=invalid))
+
+
+@pytest.mark.parametrize("name", [
+    "../evil", "a/../evil", "/etc/passwd", "C:foo", "X:/file", "\\evil", "a\\file",
+    "a//b", "a/./b", "a/.", "trailing.", "a:stream", "NUL.txt", "folder/", "a\x00b",
+    "MANIFEST.json", "test PLATE.obj", "Test plate.obj/child",
+])
+def test_bundle_rejects_unsafe_zip_names_before_any_read(tmp_path, monkeypatch, name):
+    # The ZIP writer normalizes separators and truncates NULs on some platforms.
+    marker = "q" * len(name)
+    bundle = _bundle(tmp_path, _bundle_members(), extra=marker)
+    raw = bundle.read_bytes()
+    assert raw.count(marker.encode()) == 2
+    bundle.write_bytes(raw.replace(marker.encode(), name.encode()))
+    monkeypatch.setattr(zipfile.ZipFile, "open", lambda *a, **kw: pytest.fail("read before index check"))
+    with pytest.raises(AttaEvidenceError):
+        verify_atta_bundle(bundle)
+
+
+@pytest.mark.parametrize("attributes", [0o120777 << 16, 0o040755 << 16, 0o010644 << 16, 0x400, 0x10])
+def test_bundle_rejects_nonregular_zip_members(tmp_path, attributes):
+    info = zipfile.ZipInfo("link")
+    info.create_system = 3
+    info.external_attr = attributes
+    with pytest.raises(AttaEvidenceError, match="non-regular"):
+        verify_atta_bundle(_bundle(tmp_path, _bundle_members(), extra=info))
+
+
+def test_bundle_rejects_duplicate_zip_member_and_oversized_payload(tmp_path, monkeypatch):
+    from wm_bridge import atta_receipt
+
+    with pytest.warns(UserWarning, match="Duplicate"):
+        bundle = _bundle(tmp_path, _bundle_members(), extra="manifest.json")
+    with pytest.raises(AttaEvidenceError, match="duplicate"):
+        verify_atta_bundle(bundle)
+    monkeypatch.setattr(atta_receipt, "_MAX_UNPACKED", 128)
+    with pytest.raises(AttaEvidenceError, match="size"):
+        verify_atta_bundle(_bundle(tmp_path, _bundle_members()))
+
+
+@pytest.mark.parametrize("name", ["manifest.json", "verify_receipt.json"])
+@pytest.mark.parametrize("raw", [
+    None, b"\xff", b"[]", b'{"verdict":"fail","verdict":"pass"}',
+    b'{"verdict":"pass","data":[1e999]}', b'{"verdict":"pass","data":[NaN]}',
+    b'{"verdict":"pass","data":[Infinity]}',
+])
+def test_bundle_missing_or_malformed_control_documents(tmp_path, name, raw):
+    members = _bundle_members()
+    if raw is None:
+        del members[name]
+    else:
+        members[name] = raw
+    with pytest.raises(AttaEvidenceError):
+        verify_atta_bundle(_bundle(tmp_path, members))
+
+
+@pytest.mark.parametrize("changes", [
+    {"bytes": True}, {"bytes": 1}, {"sha256": "0" * 64}, {"sha256": None},
+    {"path": "../bad.obj"}, {"path": "X:bad.obj"}, {"path": "missing.obj"},
+    {"path": "/Test plate.obj"}, {"path": "spec.json"}, {"units": "in"},
+])
+def test_bundle_checks_manifest_file_claims_against_payload(tmp_path, changes):
+    members = _bundle_members()
+    manifest = json.loads(members["manifest.json"])
+    manifest["files"][0].update(changes)
+    members["manifest.json"] = _json_bytes(manifest)
+    with pytest.raises(AttaEvidenceError):
+        verify_atta_bundle(_bundle(tmp_path, members), allow_partial=True)
+
+
+@pytest.mark.parametrize("changes", [
+    {"verdict": "fail"}, {"verdict": "degraded", "pass": False}, {"verdict": []},
+    {"pass": False}, {"model_id": "other"}, {"receipt_path": "../bad"},
+    {"mesh_hash": "0" * 64}, {"spec_hash": "0" * 64}, {"method": "other"},
+])
+def test_bundle_checks_verdict_and_identity_even_with_recomputed_hashes(tmp_path, changes):
+    members = _bundle_members()
+    receipt = json.loads(members["verify_receipt.json"])
+    receipt.update(changes)
+    members["verify_receipt.json"] = _json_bytes(receipt)
+    with pytest.raises(AttaEvidenceError):
+        verify_atta_bundle(_bundle(tmp_path, members), allow_degraded=True)
+
+
+@pytest.mark.parametrize("changes", [
+    {"schema": "other"}, {"status": "failed"}, {"status": "unknown"}, {"status": None},
+    {"verify": {"verdict": "fail", "receipt": "verify_receipt.json"}},
+    {"verify": {"verdict": "pass", "receipt": "../verify_receipt.json"}},
+    {"verify": {"verdict": "pass", "receipt": "verify_receipt.json", "sha256": "0" * 64}},
+])
+def test_bundle_never_overrides_invalid_manifest(tmp_path, changes):
+    members = _bundle_members()
+    manifest = json.loads(members["manifest.json"])
+    manifest.update(changes)
+    members["manifest.json"] = _json_bytes(manifest)
+    with pytest.raises(AttaEvidenceError):
+        verify_atta_bundle(_bundle(tmp_path, members), allow_partial=True, allow_degraded=True)
+
+
+@pytest.mark.parametrize("partial", ["status", "errors", "failed_row"])
+def test_bundle_partial_and_degraded_are_independent(tmp_path, partial):
+    members = _bundle_members(verdict="degraded")
+    manifest = json.loads(members["manifest.json"])
+    if partial == "status":
+        manifest["status"] = "partial"
+    elif partial == "errors":
+        manifest["errors"] = [{"format": "step", "error": "unavailable"}]
+    else:
+        manifest["files"].append({"format": "step", "ok": False})
+    members["manifest.json"] = _json_bytes(manifest)
+    bundle = _bundle(tmp_path, members)
+    with pytest.raises(AttaEvidenceError, match="verdict"):
+        verify_atta_bundle(bundle, allow_partial=True)
+    with pytest.raises(AttaEvidenceError, match="partial"):
+        verify_atta_bundle(bundle, allow_degraded=True)
+    report = verify_atta_bundle(bundle, allow_degraded=True, allow_partial=True)
+    assert report["verdict"] == report["verify_receipt"]["verdict"] == "degraded"
+    assert report["status"] == "partial" and report["verified_file_count"] == 1
+    assert report["failed_file_count"] == int(partial == "failed_row")
+    # Equal-length changes must still trip the stream digest check.
+    sums = _checksums(members)
+    members["Test plate.obj"] = members["Test plate.obj"].replace(b"v 1", b"v 2")
+    with pytest.raises(AttaEvidenceError, match="sha256"):
+        verify_atta_bundle(_bundle(tmp_path, members, checksums=sums),
+                           allow_partial=True, allow_degraded=True)
+
+
+def test_bundle_rejects_missing_nonzip_and_directory(tmp_path):
+    invalid = tmp_path / "bad.zip"
+    invalid.write_bytes(b"not a ZIP file")
+    for path in (tmp_path / "missing.zip", invalid, tmp_path):
+        with pytest.raises(AttaEvidenceError):
+            verify_atta_bundle(path)
+
+
+def test_bundle_rejects_symlink_input(tmp_path):
+    link = tmp_path / "link.zip"
+    try:
+        link.symlink_to(_bundle(tmp_path, _bundle_members()))
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip("symlinks unavailable: %s" % exc)
+    with pytest.raises(AttaEvidenceError):
+        verify_atta_bundle(link)

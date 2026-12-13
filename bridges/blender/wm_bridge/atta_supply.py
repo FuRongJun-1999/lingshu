@@ -4,7 +4,7 @@
 Consumes an Atta ``atta.deliver/v3`` directory only after passing
 ``wm_bridge.atta_receipt.verify_atta_receipt()``, converts verified OBJ meshes
 from declared units (``mm`` -> ``m``, or ``m`` -> ``m``) in Z-up coordinates,
-canonicalizes face ordering via ``wm_bridge.geom.write_obj()`` (so ``mesh.obj``
+canonicalizes face ordering via ``wm_bridge.geom`` (so ``mesh.obj``
 carries ``# normalize: scale=1.0 center=(0.000000,0.000000,0.000000)`` and is
 byte-deterministic), and writes a portable ``supply_receipt.json`` with no host
 absolute paths.
@@ -21,9 +21,12 @@ Design invariants
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import os
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
@@ -85,6 +88,10 @@ def _validate_filename(name: Any, label: str) -> str:
         raise AttaSupplyError("%s 必须是单级文件名：%r" % (label, name))
     if Path(stripped).name != stripped or Path(stripped).drive:
         raise AttaSupplyError("%s 非法文件名：%r" % (label, name))
+    try:
+        AR.require_portable_path(stripped)
+    except AR.AttaEvidenceError as exc:
+        raise AttaSupplyError("%s 非法文件名：%r" % (label, name)) from exc
     return stripped
 
 
@@ -100,6 +107,40 @@ def _resolve_material(doc: Mapping[str, Any]) -> Tuple[str, Tuple[float, float, 
     rgb = MATERIAL_RGB.get(key, _DEFAULT_RGB)
     slug = _sanitize_ident(key, "default")
     return "M_%s" % slug, rgb
+
+
+def _material_name(value: str, line_no: int) -> str:
+    # The downstream MTL reader takes one token after newmtl.
+    if not value or re.search(r"[\x00-\x1f/\\:]", value):
+        raise AttaSupplyError("invalid material name at line %d" % line_no)
+    return value
+
+
+def _parse_mtl(text: str) -> Dict[str, Optional[Tuple[float, float, float]]]:
+    colors = {}
+    current = None
+    for line_no, raw in enumerate(text.splitlines(), 1):
+        fields = raw.partition("#")[0].split(None, 1)
+        if not fields:
+            continue
+        tag, value = fields[0], fields[1].strip() if len(fields) == 2 else ""
+        if tag == "newmtl":
+            current = _material_name(value, line_no)
+            if current in colors:
+                raise AttaSupplyError("duplicate newmtl: %r" % current)
+            colors[current] = None
+        elif tag == "Kd":
+            if current is None or colors[current] is not None:
+                raise AttaSupplyError("unexpected Kd at line %d" % line_no)
+            try:
+                rgb = tuple(float(x) for x in value.split())
+            except ValueError as exc:
+                raise AttaSupplyError("invalid Kd at line %d" % line_no) from exc
+            if len(rgb) != 3 or not all(0.0 <= c <= 1.0 for c in rgb):
+                raise AttaSupplyError("Kd requires three finite channels in [0,1] at line %d" % line_no)
+            colors[current] = rgb
+        # Texture paths and other shader parameters are never followed.
+    return colors
 
 
 def _parse_scale(scale: Any) -> float:
@@ -135,7 +176,7 @@ def parse_atta_obj(
 ) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
     """Parse an Atta Wavefront OBJ into scaled Z-up metre mesh dicts.
 
-    Supports ``v``, ``o``/``g``, and ``f`` (triangles, quads, and n-gons via
+    Supports ``v``, ``o``/``g``, ``mtllib``, ``usemtl`` and ``f`` (triangles, quads, and n-gons via
     fan triangulation; positive 1-based and negative relative indices).
     Each group's referenced vertices are compacted to local 0-based indices so
     ``wm_bridge.geom.write_obj()`` emits self-contained, byte-reproducible groups.
@@ -148,6 +189,9 @@ def parse_atta_obj(
     global_verts: List[Tuple[float, float, float]] = []
     group_order: List[str] = []
     group_tris: Dict[str, List[Tuple[int, int, int]]] = {}
+    group_materials: Dict[str, List[Optional[str]]] = {}
+    libraries: List[str] = []
+    current_material = None
     current_group: Optional[str] = None
 
     stats: Dict[str, int] = {
@@ -164,11 +208,12 @@ def parse_atta_obj(
         if name not in group_tris:
             group_order.append(name)
             group_tris[name] = []
+            group_materials[name] = []
         return name
 
     for line_no, raw_line in enumerate(text.splitlines(), 1):
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
+        line = raw_line.partition("#")[0].strip()
+        if not line:
             continue
         parts = line.split()
         tag = parts[0]
@@ -188,6 +233,16 @@ def parse_atta_obj(
         elif tag in ("o", "g"):
             raw_name = line[len(tag):].strip()
             current_group = _ensure_group(_sanitize_ident(raw_name, base_group))
+        elif tag == "mtllib":
+            # Multiple declarations and sibling filenames containing spaces.
+            for ref in re.split(r"(?<=\.mtl)\s+", line[len(tag):].strip(), flags=re.I):
+                filename = _validate_filename(ref.removeprefix("./"), "mtllib")
+                if not filename.lower().endswith(".mtl"):
+                    raise AttaSupplyError("mtllib must reference a sibling .mtl file")
+                if filename not in libraries:
+                    libraries.append(filename)
+        elif tag == "usemtl":
+            current_material = _material_name(line[len(tag):].strip(), line_no)
         elif tag == "f":
             toks = parts[1:]
             if len(toks) < 3:
@@ -208,7 +263,7 @@ def parse_atta_obj(
                     stats["degenerate_dropped"] += 1
                     continue
                 bucket.append(tri)
-        # Ignore vt, vn, usemtl, mtllib, s, l, etc. cleanly.
+                group_materials[target].append(current_material)
 
     stats["v_in"] = len(global_verts)
     meshes: List[Dict[str, Any]] = []
@@ -225,16 +280,121 @@ def parse_atta_obj(
         cnt = used_names.get(gname, 0)
         used_names[gname] = cnt + 1
         final_name = gname if cnt == 0 else "%s_%d" % (gname, cnt)
-        meshes.append({
+        mesh = {
             "name": final_name,
             "verts": local_verts,
             "tris": local_tris,
-        })
+        }
+        if libraries or any(group_materials[gname]):
+            mesh["mtllibs"] = libraries
+            mesh["face_materials"] = group_materials[gname]
+        meshes.append(mesh)
         stats["tris_out"] += len(local_tris)
 
     if not global_verts or not meshes or stats["tris_out"] == 0:
         raise AttaSupplyError("OBJ 为空或不含有效三角面")
     return meshes, stats
+
+
+def _source_text(path: Path, claim: Optional[Mapping[str, Any]]) -> Tuple[str, str, int]:
+    """Bind the bytes used for conversion to their verified row or sidecar digest."""
+    limit = claim["bytes"] if claim is not None else 16 << 20
+    with AR._open_receipt_file(path) as stream:
+        data = stream.read(limit + 1)
+    digest = hashlib.sha256(data).hexdigest()
+    if claim is not None and (len(data) != limit or digest != claim["sha256"]):
+        raise AttaSupplyError("delivery file changed during import: %s" % path.name)
+    if len(data) > limit:
+        raise AttaSupplyError("MTL sidecar is too large")
+    try:
+        return data.decode("utf-8-sig"), digest, len(data)
+    except UnicodeDecodeError as exc:
+        raise AttaSupplyError("invalid UTF-8 in %s" % path.name) from exc
+
+
+def _load_libraries(obj_path, libraries, root, verified, cache, sources):
+    palette = {}
+    for name in libraries:
+        # Names have already passed the single-component check. Keep the
+        # original path so the regular-file helper can refuse symlinks.
+        path = obj_path.with_name(name)
+        if not AR._inside(root, path):
+            raise AttaSupplyError("mtllib outside delivery root")
+        if path not in cache:
+            claim = verified.get(path)
+            text, digest, size = _source_text(path, claim)
+            cache[path] = _parse_mtl(text)
+            sources.append({"name": path.relative_to(root).as_posix(), "sha256": digest,
+                            "bytes": size, "manifest_verified": claim is not None})
+        for material, rgb in cache[path].items():
+            if material in palette and palette[material] != rgb:
+                raise AttaSupplyError("ambiguous mtllib definition: %s" % material)
+            palette[material] = rgb
+    return palette
+
+
+def _assign_materials(mesh, palette, default, slots, colors):
+    """Resolve colors within this OBJ, then allocate unique names in the combined MTL."""
+    raw_names = mesh.get("face_materials")
+    if raw_names is None:
+        raw_names = [None] * len(mesh["tris"])
+    names = {}
+    for raw in sorted(set(raw_names), key=lambda name: name or ""):
+        label = raw or default[0]
+        rgb = palette.get(raw)
+        if rgb is None:
+            rgb = MATERIAL_RGB.get(raw.lower().removeprefix("m_"), default[1]) if raw else default[1]
+        key = (label, rgb)
+        if key not in slots:
+            base = re.sub(r"\s+", "_", label)
+            token = base
+            number = 1
+            while token in colors:
+                number += 1
+                token = "%s_%d" % (base, number)
+            slots[key] = token
+            colors[token] = rgb
+        names[raw] = slots[key]
+    mapped = [names[name] for name in raw_names]
+    mesh["face_materials"] = mapped
+    mesh["material"] = mapped[0]
+    mesh["materials"] = [(name, colors[name]) for name in sorted(set(mapped))]
+
+
+def _canonical_materials(mesh):
+    """Mirror geom's cyclic triangle order, breaking identical-face ties by material."""
+    buckets = {}
+    for tri, name in zip(mesh["tris"], mesh["face_materials"], strict=True):
+        buckets.setdefault(name, []).append(tri)
+    if len(buckets) == 1:
+        yield from mesh["face_materials"]
+        return
+    pairs = ((tri, name) for name, tris in buckets.items() for tri in G.canonical_tris(tris))
+    for _, name in sorted(pairs):
+        yield name
+
+
+def _write_meshes(mtl_path, obj_path, meshes, head):
+    if all(len(mesh["materials"]) == 1 for mesh in meshes):
+        G.write_obj(str(mtl_path), str(obj_path), meshes, head=head)
+        return
+    # geom formats one usemtl per group. Replace just those switches, leaving
+    # the canonical vertices, global face indices and shared topology intact.
+    text, mtl_rows, _ = G.format_obj(meshes, head=head, mtl_name=mtl_path.name)
+    names = (name for mesh in meshes for name in _canonical_materials(mesh))
+    active = None
+    with obj_path.open("w", encoding="utf-8", newline="\n") as stream:
+        for line in text.splitlines():
+            if line.startswith("usemtl "):
+                active = None
+                continue
+            if line.startswith("f "):
+                name = next(names)
+                if active != name:
+                    stream.write("usemtl %s\n" % name)
+                    active = name
+            stream.write(line + "\n")
+    mtl_path.write_text("\n".join(mtl_rows) + "\n", encoding="utf-8", newline="\n")
 
 
 def _single_mesh_facts(verts: Sequence[Tuple[float, float, float]],
@@ -334,7 +494,7 @@ def supply_from_atta(
     obj_fn = _validate_filename(obj_name, "obj_name")
     mtl_fn = _validate_filename(mtl_name, "mtl_name")
     receipt_fn = _validate_filename(receipt_name, "receipt_name")
-    if len({obj_fn, mtl_fn, receipt_fn}) != 3:
+    if len({obj_fn.casefold(), mtl_fn.casefold(), receipt_fn.casefold()}) != 3:
         raise AttaSupplyError("obj_name / mtl_name / receipt_name 必须互不相同")
 
     if units_override is not None:
@@ -376,7 +536,14 @@ def supply_from_atta(
     obj_rows.sort(key=lambda r: (str(r.get("part") or ""), Path(r["path"]).name))
 
     raw_doc = AR.load_strict_json(summary["manifest_path"])
-    mat_name, mat_rgb = _resolve_material(raw_doc)
+    default_material = _resolve_material(raw_doc)
+    verified = {Path(row["path"]): row for row in summary["files"] if row["ok"]}
+    mtl_cache = {}
+    source_mtl_meta = []
+    material_slots = {}
+    colors = {}
+    counts = Counter()
+    has_materials = False
 
     # 2. Parse & convert every verified OBJ into Z-up metres.
     collected: List[Dict[str, Any]] = []
@@ -399,15 +566,14 @@ def supply_from_atta(
         unit_norm = raw_units.strip().lower()
         scale = _UNIT_TO_METERS[unit_norm]
 
-        try:
-            with AR._open_receipt_file(row["path"]) as stream:
-                text = stream.read().decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise AttaSupplyError("OBJ 文件不是有效 UTF-8：%s" % Path(row["path"]).name) from exc
+        source = Path(row["path"])
+        text, _, _ = _source_text(source, row)
 
         part_label = row.get("part")
         default_group = str(part_label) if part_label else Path(row["path"]).stem
         parsed_meshes, st = parse_atta_obj(text, default_name=default_group, scale=scale)
+        libraries = parsed_meshes[0].get("mtllibs", [])
+        palette = _load_libraries(source, libraries, scene_root, verified, mtl_cache, source_mtl_meta)
         for k, v in st.items():
             agg_stats[k] = agg_stats.get(k, 0) + int(v)
 
@@ -420,13 +586,11 @@ def supply_from_atta(
             cnt = used_group_names.get(base_nm, 0)
             used_group_names[base_nm] = cnt + 1
             uniq_name = base_nm if cnt == 0 else "%s_%d" % (base_nm, cnt)
-            collected.append({
-                "name": uniq_name,
-                "verts": ob["verts"],
-                "tris": ob["tris"],
-                "material": mat_name,
-                "materials": [(mat_name, mat_rgb)],
-            })
+            ob["name"] = uniq_name
+            has_materials |= "face_materials" in ob
+            _assign_materials(ob, palette, default_material, material_slots, colors)
+            counts.update(ob["face_materials"])
+            collected.append(ob)
 
         source_obj_meta.append({
             "part": part_label,
@@ -448,7 +612,7 @@ def supply_from_atta(
     head = G.obj_head() + [
         "# source: %s model_id=%s" % (SCHEMA_SUPPLY, summary["model_id"]),
     ]
-    G.write_obj(str(mtl_path), str(obj_path), collected, head=head)
+    _write_meshes(mtl_path, obj_path, collected, head)
 
     obj_sha = AR.sha256_file(obj_path)
     mtl_sha = AR.sha256_file(mtl_path)
@@ -480,7 +644,7 @@ def supply_from_atta(
             "units": "m",
             "axes": "z-up",
             "normalize_line": G.NORMALIZE_LINE,
-            "material": mat_name,
+            "material": next(iter(colors)) if len(colors) == 1 else None,
             "obj_sha256": obj_sha,
             "obj_bytes": obj_bytes,
             "mtl_sha256": mtl_sha,
@@ -497,7 +661,13 @@ def supply_from_atta(
         ),
     }
 
-    import json
+    if has_materials:
+        receipt["source"]["mtl_files"] = source_mtl_meta
+        receipt["output"].update(
+            material_count=len(colors),
+            materials=sorted(colors),
+            faces_by_material=dict(sorted(counts.items())),
+        )
 
     receipt_text = json.dumps(receipt, ensure_ascii=False, indent=2, sort_keys=True, allow_nan=False) + "\n"
     with open(receipt_path, "w", encoding="utf-8", newline="\n") as fh:

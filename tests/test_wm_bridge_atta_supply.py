@@ -20,6 +20,7 @@ from wm_bridge import geom as G  # noqa: E402
 from wm_bridge import manifest as M  # noqa: E402
 from wm_bridge.atta_receipt import AttaEvidenceError  # noqa: E402
 from wm_bridge.atta_supply import (  # noqa: E402
+    MATERIAL_RGB,
     SCHEMA_SUPPLY,
     AttaSupplyError,
     compute_mesh_facts,
@@ -132,6 +133,9 @@ def test_single_part_mm_obj_supply_roundtrip_and_strict_manifest(tmp_path):
     assert receipt["output"]["axes"] == "z-up"
     assert receipt["output"]["normalize_line"] == G.NORMALIZE_LINE
     assert receipt["output"]["material"] == "M_aluminum"
+    assert "mtl_files" not in receipt["source"]
+    assert Path(res["mtl_path"]).read_bytes() == b"newmtl M_aluminum\nKd 0.770000 0.790000 0.820000\n"
+    assert Path(res["obj_path"]).read_text(encoding="utf-8").count("usemtl M_aluminum\n") == 1
 
     geom = receipt["geometry"]
     assert geom["part_count"] == 1
@@ -229,6 +233,105 @@ def test_face_order_shuffling_yields_byte_identical_mesh_obj(tmp_path):
     assert Path(r1["obj_path"]).read_bytes() == Path(r2["obj_path"]).read_bytes()
 
 
+def _painted_box(*, shuffled=False):
+    lines = _box_obj(80, 50, 40).splitlines()
+    header = ["mtllib Test plate.mtl"] + [line for line in lines if not line.startswith("f ")]
+    faces = [line.split()[1:] for line in lines if line.startswith("f ")]
+    expected = {}
+    groups = []
+    for i, tokens in enumerate(faces):
+        material = "red" if i % 2 else "blue"
+        indices = tuple(int(tok) - 1 for tok in tokens)
+        expected[G.canonical_tris([indices])[0]] = material
+        if shuffled:
+            tokens = tokens[1:] + tokens[:1]
+        groups.append("usemtl %s\nf %s" % (material, " ".join(tokens)))
+    if shuffled:
+        groups.reverse()
+    return ("\n".join(header + groups) + "\n").encode("utf-8"), expected
+
+
+def test_multimaterial_preserves_canonical_face_colors_topology_and_zbuffer(tmp_path):
+    from lingshu.world import mesh3d
+    from lingshu.world.world3d import Camera3D
+
+    mtl = b"newmtl red\nKd 1 0 0 # diffuse\nKs 0 0 0\nnewmtl blue\nKd 0 0 1\n"
+    results = []
+    for i in range(2):
+        src = tmp_path / ("in%d" % i)
+        obj, expected = _painted_box(shuffled=bool(i))
+        _write_delivery(src, [("box.obj", obj, {}), ("Test plate.mtl", mtl, {})])
+        results.append(supply_from_atta(src, tmp_path / ("out%d" % i)))
+    result, shuffled = results
+    for key in ("obj_path", "mtl_path"):
+        assert Path(result[key]).read_bytes() == Path(shuffled[key]).read_bytes()
+    receipt = json.loads(Path(result["receipt_path"]).read_text(encoding="utf-8"))
+    assert tmp_path.name not in json.dumps(receipt)
+    assert receipt["source"]["mtl_files"] == [{
+        "name": "Test plate.mtl", "sha256": hashlib.sha256(mtl).hexdigest(),
+        "bytes": len(mtl), "manifest_verified": True,
+    }]
+    assert receipt["geometry"]["watertight"] and receipt["geometry"]["part_count"] == 1
+    assert receipt["output"]["materials"] == ["blue", "red"]
+    assert receipt["output"]["faces_by_material"] == {"blue": 6, "red": 6}
+    assert receipt["output"]["material_count"] == 2
+    text = Path(result["obj_path"]).read_text(encoding="utf-8")
+    assert G.NORMALIZE_LINE in text and "1 unit = 1 m" in text
+    parsed = G.parse_obj(text)
+    assert parsed["mtllib"] == "mesh.mtl" and parsed["meshes"][0]["tris"] == sorted(expected)
+    assert mesh3d.load_mtl(result["mtl_path"]) == {"red": (255, 0, 0), "blue": (0, 0, 255)}
+
+    cat = "__test_atta_materials__"
+    saved = dict(mesh3d.MESH_LIBRARY)
+    try:
+        reg = mesh3d.register_mesh(cat, result["obj_path"], result["mtl_path"], axis_swap=True)
+        assert reg["dropped"] == 0 and reg["materials"] == 2
+        assert reg["verts"] == 8 and reg["tris"] == 12
+        mesh = mesh3d.MESH_LIBRARY[cat]
+        assert {f.idx: f.mat for f in mesh.faces} == expected
+        assert all(f.color == ((255, 0, 0) if expected[f.idx] == "red" else (0, 0, 255))
+                   for f in mesh.faces)
+        zb = mesh3d.ZBuffer(96, 96)
+        cam = Camera3D(fov_deg=60.0, cx=0.0, cy=0.0, cz=-0.25)
+        stats = {}
+        mesh3d.render_mesh_bitmap(mesh, (0, 0, 0), cam, 96, 96, zb.depth, zb.color, stats=stats)
+        pixels = [zb.color[3*i:3*i+3] for i, z in enumerate(zb.depth) if z > 0]
+        assert stats["pixels_shaded"] > 0
+        assert any(r > b for r, _, b in pixels) and any(b > r for r, _, b in pixels)
+    finally:
+        mesh3d.MESH_LIBRARY.clear()
+        mesh3d.MESH_LIBRARY.update(saved)
+
+
+def test_materials_follow_quad_fans_and_fallback_without_kd(tmp_path):
+    src = tmp_path / "in"
+    obj = (b"mtllib side.mtl\no part\nv 0 0 0\nv 20 0 0\nv 20 10 0\nv 0 10 0\n"
+           b"v 0 0 20\nf 1 5 2\nusemtl brass\nf -5 -4 -3 -2\nusemtl custom\nf 2 5 3\n")
+    _write_delivery(src, [("part.obj", obj, {})], material="copper")
+    (src / "side.mtl").write_bytes(b"newmtl brass\nKa 1 0 0\nnewmtl custom\nmap_Kd ignored.png\n")
+    res = supply_from_atta(src, tmp_path / "out")
+    assert res["receipt"]["source"]["mtl_files"][0]["manifest_verified"] is False
+    assert res["receipt"]["output"]["faces_by_material"] == {"M_copper": 1, "brass": 2, "custom": 1}
+    mtl = Path(res["mtl_path"]).read_text(encoding="utf-8")
+    for name, preset in (("brass", "brass"), ("custom", "copper"), ("M_copper", "copper")):
+        assert "newmtl %s\nKd %.6f %.6f %.6f\n" % (name, *MATERIAL_RGB[preset]) in mtl
+
+
+def test_per_part_libraries_with_reused_material_names_do_not_overwrite_each_other(tmp_path):
+    from lingshu.world import mesh3d
+
+    src = tmp_path / "parts"
+    files = []
+    for part, kd in (("a", "1 0 0"), ("b", "0 1 0")):
+        obj = "mtllib %s.mtl\nusemtl coat\n%s" % (part, _box_obj(10, 10, 10))
+        files.append((part + ".obj", obj.encode(), {"part": part}))
+        files.append((part + ".mtl", ("newmtl coat\nKd " + kd + "\n").encode(), {"part": part}))
+    _write_delivery(src, list(reversed(files)))
+    result = supply_from_atta(src, tmp_path / "out")
+    assert mesh3d.load_mtl(result["mtl_path"]) == {"coat": (255, 0, 0), "coat_2": (0, 255, 0)}
+    assert result["receipt"]["output"]["faces_by_material"] == {"coat": 12, "coat_2": 12}
+
+
 def test_end_to_end_load_and_render_with_lingshu_mesh3d(tmp_path):
     from lingshu.world import mesh3d
     from lingshu.world.world3d import Camera3D
@@ -272,6 +375,54 @@ def test_tampered_obj_rejected_before_creating_out_dir(tmp_path):
     with pytest.raises(AttaEvidenceError):
         supply_from_atta(scene_dir, out_dir)
     assert not out_dir.exists()
+
+
+@pytest.mark.parametrize("ref", [
+    "../outside.mtl", "a/../outside.mtl", "/outside.mtl", "a\\outside.mtl", "C:outside.mtl",
+    "X:/outside.mtl", "\\\\host\\share\\outside.mtl", "sub/material.mtl", "file.mtl:stream",
+    "bad\x00.mtl", "NUL.mtl", "data.json", "", "ok.mtl ../outside.mtl",
+])
+def test_unsafe_mtllib_rejected_before_creating_out_dir(tmp_path, ref):
+    src, out = tmp_path / "delivery", tmp_path / "out"
+    obj = ("mtllib %s\n" % ref + _box_obj(20, 20, 20)).encode("utf-8")
+    (tmp_path / "outside.mtl").write_bytes(b"newmtl outside\nKd 1 1 1\n")
+    _write_delivery(src, [("box.obj", obj, {})])
+    with pytest.raises(AttaSupplyError, match="mtllib"):
+        supply_from_atta(src, out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("mtl", [
+    b"\xff", b"newmtl\n", b"Kd 1 0 0\n", b"newmtl a\nKd nan 1 1\n",
+    b"newmtl a\nKd 1 2 3\n", b"newmtl a\nKd 1 0\n", b"newmtl a\nKd a b c\n",
+    b"newmtl a\nnewmtl a\n", b"newmtl a\nKd 1 0 0\nKd 0 0 1\n",
+])
+def test_invalid_mtl_fails_closed(tmp_path, mtl):
+    src, out = tmp_path / "delivery", tmp_path / "out"
+    obj = ("mtllib box.mtl\nusemtl a\n" + _box_obj(10, 10, 10)).encode()
+    _write_delivery(src, [("box.obj", obj, {}), ("box.mtl", mtl, {})])
+    with pytest.raises(AttaSupplyError):
+        supply_from_atta(src, out)
+    assert not out.exists()
+
+
+def test_material_sidecar_must_match_verified_bytes(tmp_path, monkeypatch):
+    from wm_bridge import atta_receipt
+
+    src, out = tmp_path / "delivery", tmp_path / "out"
+    obj = ("mtllib box.mtl\nusemtl a\n" + _box_obj(10, 10, 10)).encode()
+    _write_delivery(src, [("box.obj", obj, {}), ("box.mtl", b"newmtl a\nKd 1 0 0\n", {})])
+    verify = atta_receipt.verify_atta_receipt
+
+    def change_after_verification(*args, **kwargs):
+        report = verify(*args, **kwargs)
+        (src / "box.mtl").write_bytes(b"newmtl a\nKd 0 0 1\n")
+        return report
+
+    monkeypatch.setattr(atta_receipt, "verify_atta_receipt", change_after_verification)
+    with pytest.raises(AttaSupplyError, match="changed"):
+        supply_from_atta(src, out)
+    assert not out.exists()
 
 
 def test_partial_and_degraded_require_explicit_opt_in(tmp_path):
@@ -415,4 +566,5 @@ def test_isolated_subprocess_import(tmp_path):
         "r = supply_from_atta(sys.argv[2], sys.argv[3]); "
         "assert r['receipt']['geometry']['watertight'] is True"
     )
-    subprocess.run([sys.executable, "-I", "-c", cmd, str(BRIDGE_ROOT), str(scene_dir), str(out_dir)], check=True)
+    subprocess.run([sys.executable, "-I", "-B", "-c", cmd, str(BRIDGE_ROOT), str(scene_dir), str(out_dir)],
+                   encoding="utf-8", check=True)

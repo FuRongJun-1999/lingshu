@@ -1,6 +1,6 @@
 # Atta 轮外几何先验与 DSH MCP 桥接
 
-本目录提供纯 Python 标准库实现（零 `atta` / `bpy` / `numpy` / `scipy` / `trimesh` / `lingshu.world` 依赖），用于把 **Atta `1.3.5beta`** 作为轮外（out-of-wheel）MCP 工具与结构化几何先验源接入灵枢（lingshu）。
+本目录提供纯 Python 标准库实现（零 `atta` / `bpy` / `numpy` / `scipy` / `trimesh` / `lingshu.world` 依赖），用于把 **Atta `1.4.0beta`** 作为轮外（out-of-wheel）MCP 工具与结构化几何先验源接入灵枢（lingshu）。
 
 ## 1. Atta 渐进式 4 工具 MCP（轮外接入）
 
@@ -45,6 +45,13 @@ yaml_text = format_dsh_mcp_yaml(
 - **坐标系与尺度**：将 Atta Z-up（`units="mm"` 按 `1e-3` 缩放为米，`units="m"` 按 `1.0`）通过 `det = +1` 变换 `(x, y, z) -> (x, z, -y)` 转为灵枢右手 Y-up 米制坐标，bbox 尺寸映射为 `(sx * s, sz * s, sy * s)`。
 - **确定性身份与哈希**：P4 `eid` 为规范 JSON 的 `e_<sha256[:12]>` 内容摘要（零随机 UUID）；P5 `worldstate/1` 按 `eid` 排序实体，并在剔除 `hash` 字段后对规范序列化（键排序 + 浮点 `round(..., 6)`）计算 `"sha256:..."`。
 - **Fail-Closed JSON 读取**：`load_strict_json` 在 `lingshu._local_file` 可导入时复用 `open_regular_file`，在 `-I` 独立桥接运行环境下自动回退到本地普通文件（拒绝符号链接）校验，并拒绝重复键、`NaN`/`Infinity` 以及 `1e999` 溢出浮点。
+
+### 1.4.0beta 开放曲面、材质与布局
+
+- 只有显式 `closed=false` 的测量卡可写 `genus=null`。其余情况要求非负整数，禁止布尔值。可选 `verify.intent` 或 `intent` 仅接受 `manufacture`、`asset`、`scene`、`concept`。
+- `attrs` 和 `evidence.provenance` 保留意图、`material_map` 摘要（标签、赋值、数量与摘要哈希）及布局。材质表按面标签索引，可写材质名、十六进制颜色、RGB(A) 或内联 PBR。先验来源固定为 `atta.facts/v1`。
+- `layout` 可为有序规则列表或带 `placements` 的布局报告。P5 将 `place_on` 映射为 `on`，将 `next_to` 映射为 `adjacent`。P5 没有朝向枚举，故用权重为零的 `adjacent` 记录承载 `op="facing"`，不推断距离。原操作和 Z-up 参数保留在关系出处中，点目标在关系顶层转成 Y-up 米制坐标。
+- 端点按 `eid`、模型 ID 或唯一名称匹配。场景内部件以所属实体为端点，另记 `src_part` 和 `dst_part`。单体 `ground` 只保留在布局中。所有关系均随快照计数和哈希，`stats.n_observed` 始终为零。
 
 ## 3. CLI 与 Python API
 
