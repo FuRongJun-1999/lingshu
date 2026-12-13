@@ -253,15 +253,27 @@ PART_MESH_KINDS = ("box", "sphere", "pillar", "cylinder", "cone",
 _SHAPE_SOURCES: Dict[str, str] = {}
 
 
-def _finite3(v):
-    """生效条件：v 是可转成 3 个有限浮点数的序列时返回 tuple，否则返回 None。"""
+def _finite_number(v):
+    """只接受有限数值，避免 float 把布尔值和数字文本当作几何参数。"""
+    if isinstance(v, (bool, str, bytes, bytearray)):
+        return None
     try:
-        a, b, c = (float(x) for x in v)
-    except (TypeError, ValueError):
+        x = float(v)
+    except (TypeError, ValueError, OverflowError):
         return None
-    if not all(math.isfinite(x) for x in (a, b, c)):
+    return x if math.isfinite(x) else None
+
+
+def _finite3(v):
+    """恰有 3 个有限数值时返回浮点三元组，否则返回 None。"""
+    if v is None or isinstance(v, (str, bytes, bytearray, dict)):
         return None
-    return (a, b, c)
+    try:
+        a, b, c = v
+    except (TypeError, ValueError, OverflowError):
+        return None
+    values = (_finite_number(a), _finite_number(b), _finite_number(c))
+    return None if None in values else values
 
 
 def normalize_part(part, where: str = "?") -> Part:
@@ -281,33 +293,28 @@ def normalize_part(part, where: str = "?") -> Part:
     size = _finite3(part.get("size"))
     if size is None or min(size) <= 0:
         raise ValueError("%s: size 非法（须为 3 个正的有限数）：%r" % (where, part.get("size")))
-    col = part.get("color", (170, 170, 175))
-    try:
-        col = tuple(max(0, min(255, int(round(float(c))))) for c in col)
-        if len(col) != 3:
-            raise ValueError
-    except (TypeError, ValueError):
+    col = _finite3(part.get("color", (170, 170, 175)))
+    if col is None:
         raise ValueError("%s: color 非法（须为 3 个 0..255 的数）：%r" % (where, part.get("color")))
+    col = tuple(max(0, min(255, round(c))) for c in col)
     out = {"kind": kind, "pos": pos, "size": size, "color": col}
-    if part.get("rot"):
+    if part.get("rot") is not None:
         rot = _finite3(part["rot"])
         if rot is None:
             raise ValueError("%s: rot 非法（须为 3 个有限数，弧度）：%r" % (where, part.get("rot")))
         out["rot"] = rot
     # 自生成建模扩容：分段数与锥度（只有网格通道消费；缺省不写入 ⇒ 旧部件字节级不变）
-    if part.get("seg") is not None:
-        try:
-            seg = int(part["seg"])
-        except (TypeError, ValueError):
-            raise ValueError("%s: seg 非法（须为整数）：%r" % (where, part.get("seg")))
+    if "seg" in part:
+        seg = part["seg"]
+        if isinstance(seg, bool) or not isinstance(seg, int):
+            raise ValueError("%s: seg 非法（须为整数）：%r" % (where, seg))
         if not (3 <= seg <= 512):
             raise ValueError("%s: seg 越界（须 ∈ [3,512]）：%r" % (where, seg))
         out["seg"] = seg
-    if part.get("top") is not None:
-        try:
-            top = float(part["top"])
-        except (TypeError, ValueError):
-            raise ValueError("%s: top 非法（须为数值）：%r" % (where, part.get("top")))
+    if "top" in part:
+        top = _finite_number(part["top"])
+        if top is None:
+            raise ValueError("%s: top 非法（须为有限数值）：%r" % (where, part.get("top")))
         if not (0.0 <= top < 1.0):
             raise ValueError("%s: top 越界（须 ∈ [0,1)，即顶径/底径）：%r" % (where, top))
         out["top"] = top

@@ -8,7 +8,7 @@
 
 结构：
   Joint   : 命名关节，位置为相对父关节的偏移（局部坐标）
-  Skeleton: 关节树（父子链），递归世界坐标，投影绘制
+  Skeleton: 关节树（父子链），沿父链解算世界坐标，投影绘制
   动画    : 对关节施加旋转（局部旋转矩阵），逐帧重投影 = 骨骼动画
 
 用法（demo 见 __main__）：
@@ -27,6 +27,37 @@ from typing import Dict, List, Optional, Tuple
 
 from .world3d import Camera3D
 
+
+def _check_finite_number(v, name: str) -> float:
+    if isinstance(v, (bool, str, bytes, bytearray)):
+        raise ValueError(f"{name} 须为有限数值")
+    try:
+        x = float(v)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} 须为有限数值") from exc
+    if not math.isfinite(x):
+        raise ValueError(f"{name} 须为有限数值")
+    return x
+
+
+def _check_vec3(v, name: str) -> Tuple[float, float, float]:
+    if v is None or isinstance(v, (str, bytes, bytearray, dict)):
+        raise ValueError(f"{name} 须为 3 个有限数值")
+    try:
+        x, y, z = v
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{name} 须为 3 个有限数值") from exc
+    return (_check_finite_number(x, name), _check_finite_number(y, name),
+            _check_finite_number(z, name))
+
+
+def _check_positive_int(v, name: str) -> int:
+    if isinstance(v, bool) or not isinstance(v, int) or v <= 0:
+        raise ValueError(f"{name} 须为正整数")
+    _check_finite_number(v, name)  # 拒绝超出浮点范围的整数，保留原整数精度
+    return v
+
+
 # ---------------------------------------------------------------------------
 # 关节
 # ---------------------------------------------------------------------------
@@ -42,8 +73,19 @@ class Joint:
     rot: Tuple[float, float, float] = (0.0, 0.0, 0.0)
     radius: float = 0.02                     # 关节画点半径（米）
 
+    def __post_init__(self):
+        if not isinstance(self.name, str) or not self.name:
+            raise ValueError("name 须为非空字符串")
+        if self.parent is not None and (not isinstance(self.parent, str) or not self.parent):
+            raise ValueError("parent 须为非空字符串或 None")
+        self.pos = _check_vec3(self.pos, "pos")
+        self.rot = _check_vec3(self.rot, "rot")
+        self.radius = _check_finite_number(self.radius, "radius")
+        if self.radius < 0.0:
+            raise ValueError("radius 须为非负数")
+
     def _rot_matrix(self) -> List[List[float]]:
-        rx, ry, rz = self.rot
+        rx, ry, rz = _check_vec3(self.rot, "rot")
         cx, sx = math.cos(rx), math.sin(rx)
         cy, sy = math.cos(ry), math.sin(ry)
         cz, sz = math.cos(rz), math.sin(rz)
@@ -75,35 +117,67 @@ def fit_camera(points, screen_w: int, screen_h: int, *,
 
     与 `Skeleton3D.frame_camera` 同一实现；单独抽出来是为了**对整段运动取景**
     （`frame_motion`）：只按一帧取景 ⇒ 别的帧会出框。
+    画布尺寸和迭代次数须为正整数，单边留白比例须在 [0, 0.5) 内。
     """
-    if not points:
+    screen_w = _check_positive_int(screen_w, "screen_w")
+    screen_h = _check_positive_int(screen_h, "screen_h")
+    iters = _check_positive_int(iters, "iters")
+    azimuth_deg = _check_finite_number(azimuth_deg, "azimuth_deg")
+    elevation_deg = _check_finite_number(elevation_deg, "elevation_deg")
+    fov_deg = _check_finite_number(fov_deg, "fov_deg")
+    if not 0.0 < fov_deg < 180.0:
+        raise ValueError("fov_deg 须在 (0, 180) 内")
+    tan_half = math.tan(math.radians(fov_deg) / 2.0)
+    if tan_half == 0.0 or not math.isfinite((screen_w / 2) / tan_half):
+        raise ValueError("fov_deg 与 screen_w 对应的焦距超出浮点范围")
+    margin_frac = _check_finite_number(margin_frac, "margin_frac")
+    if not 0.0 <= margin_frac < 0.5:
+        raise ValueError("margin_frac 须在 [0, 0.5) 内")
+
+    if points is None or isinstance(points, (str, bytes, bytearray, dict)):
+        raise ValueError("fit_camera：points 须为可迭代的三维点集")
+    try:
+        pts = [_check_vec3(p, "point") for p in points]
+    except (TypeError, OverflowError) as exc:
+        raise ValueError("fit_camera：points 须为可迭代的三维点集") from exc
+    if not pts:
         raise ValueError("fit_camera：点集为空")
-    lo = [min(p[k] for p in points) for k in range(3)]
-    hi = [max(p[k] for p in points) for k in range(3)]
-    target = tuple((lo[k] + hi[k]) / 2.0 for k in range(3))
-    span = max(0.5, max(hi[k] - lo[k] for k in range(3)))
+    lo = [min(p[k] for p in pts) for k in range(3)]
+    hi = [max(p[k] for p in pts) for k in range(3)]
+    # 先折半再相加或相减，避免有限坐标在求中点和半跨度时溢出。
+    target = tuple(lo[k] / 2.0 + hi[k] / 2.0 for k in range(3))
+    half_span = max(0.25, max(hi[k] / 2.0 - lo[k] / 2.0 for k in range(3)))
     az, el = math.radians(azimuth_deg), math.radians(elevation_deg)
     ce = math.cos(el)
     d = (ce * math.sin(az), math.sin(el), ce * math.cos(az))
-    half = math.radians(fov_deg) / 2.0
-    dist = (span * 0.5) / math.tan(half) * (1.0 + 2.0 * margin_frac)
+    dist = half_span / tan_half * (1.0 + 2.0 * margin_frac)
     near_depth = 0.11
 
     def minimum_distance(center):
         forward_extent = max(sum((p[k] - center[k]) * d[k] for k in range(3))
-                             for p in points)
+                             for p in pts)
         return forward_extent + near_depth
+
+    def project_at(center, distance):
+        eye = tuple(center[k] + d[k] * distance for k in range(3))
+        if not all(math.isfinite(v) for v in eye):
+            raise ValueError("fit_camera：相机位置溢出")
+        camera = Camera3D.look_at(eye=eye, target=center, fov_deg=fov_deg)
+        projected = []
+        for point in pts:
+            pixel = camera.project(point, screen_w, screen_h)
+            if pixel is None:
+                continue
+            if not all(math.isfinite(v) for v in pixel):
+                raise ValueError("fit_camera：投影坐标溢出")
+            projected.append(pixel)
+        return camera, projected
 
     dist = max(dist, minimum_distance(target))
     fit_w = screen_w * (1.0 - 2.0 * margin_frac)
     fit_h = screen_h * (1.0 - 2.0 * margin_frac)
-    cam = None
-    for _ in range(max(1, int(iters))):
-        dist = max(dist, minimum_distance(target))
-        eye = tuple(target[k] + d[k] * dist for k in range(3))
-        cam = Camera3D.look_at(eye=eye, target=target, fov_deg=fov_deg)
-        sp = [q for q in (cam.project(p, screen_w, screen_h) for p in points)
-              if q is not None]
+    for _ in range(iters):
+        cam, sp = project_at(target, dist)
         if len(sp) < 2:
             if sp:
                 break
@@ -115,12 +189,13 @@ def fit_camera(points, screen_w: int, screen_h: int, *,
         bh = max(1e-9, max(ys) - min(ys))
         if bw <= 1e-8 and bh <= 1e-8:
             break
-        dist = dist / min(fit_w / bw, fit_h / bh)
-        dist = max(dist, minimum_distance(target))
-        eye = tuple(target[k] + d[k] * dist for k in range(3))
-        cam = Camera3D.look_at(eye=eye, target=target, fov_deg=fov_deg)
-        sp = [q for q in (cam.project(p, screen_w, screen_h) for p in points)
-              if q is not None]
+        scale = min(fit_w / bw, fit_h / bh)
+        if scale == 0.0:
+            raise ValueError("fit_camera：投影缩放比例超出浮点范围")
+        dist = max(dist / scale, minimum_distance(target))
+        cam, sp = project_at(target, dist)
+        if not sp:
+            break
         xs = [q[0] for q in sp]
         ys = [q[1] for q in sp]
         cx = (min(xs) + max(xs)) / 2.0
@@ -130,64 +205,79 @@ def fit_camera(points, screen_w: int, screen_h: int, *,
         target = cam.unproject(cx, cy, max(1e-6, cam.depth_of(target)),
                                screen_w, screen_h)
         dist = max(dist, minimum_distance(target))
+    if not sp:
+        raise ValueError("fit_camera：没有可投影的点")
     return cam
-
 
 
 class Skeleton3D:
     """关节树 + 世界坐标解算 + 线条渲染。"""
 
     def __init__(self, center: Tuple[float, float, float] = (0.0, 0.0, 5.0)):
-        self.center = center            # 骨架原点（世界坐标）
+        self.center = _check_vec3(center, "center")  # 骨架原点（世界坐标）
         self.joints: Dict[str, Joint] = {}
         self._bone_color = (220, 220, 230)
         self._joint_color = (255, 180, 120)
 
     # ---- 构建 ----
 
+    def _joint_chain(self, name: str, parent: Optional[str]) -> List[str]:
+        """从当前关节到根。把 name 计入已访问集合，覆盖自指、重挂到子孙及已有环。"""
+        chain = [name]
+        seen = {name}
+        cur = parent
+        while cur is not None:
+            if not isinstance(cur, str) or not cur:
+                raise ValueError("parent 须为非空字符串或 None")
+            if cur in seen:
+                raise ValueError(f"parent cycle detected at joint {cur!r}")
+            if cur not in self.joints:
+                raise ValueError(f"parent joint {cur!r} not found")
+            seen.add(cur)
+            chain.append(cur)
+            cur = self.joints[cur].parent
+        return chain
+
     def add_joint(self, name: str, pos: Tuple[float, float, float],
                   parent: Optional[str] = None, rot: Tuple[float, float, float] = (0, 0, 0),
                   radius: float = 0.02) -> "Skeleton3D":
         """添加关节（相对父的偏移）。父缺省 = 直接挂在骨架原点。"""
-        if parent is not None and parent not in self.joints:
-            raise ValueError(f"parent joint {parent!r} not found")
-        self.joints[name] = Joint(name=name, pos=pos, parent=parent, rot=rot, radius=radius)
+        joint = Joint(name=name, pos=pos, parent=parent, rot=rot, radius=radius)
+        self._joint_chain(name, parent)
+        self.joints[name] = joint
         return self
 
     # ---- 世界坐标解算 ----
 
     def world_pos(self, name: str, memo: Optional[Dict[str, Tuple]] = None) -> Tuple[float, float, float]:
-        """关节的世界坐标（递归：父世界 + 父旋转 ∘ 局部偏移）。"""
+        """先查完整父链，再从根向下解算，避免直接修改 parent 后递归成环。"""
+        chain = self._joint_chain(name, self.joints[name].parent)
         memo = memo if memo is not None else {}
-        if name in memo:
-            return memo[name]
-        j = self.joints[name]
-        if j.parent is None:
-            p = self.center
-            local = j.apply_rot(j.pos)
+        # 缓存只省略坐标计算，不能跳过上面的父链检查。
+        for depth, cur in enumerate(chain):
+            if cur in memo:
+                p = _check_vec3(memo[cur], "world_pos")
+                break
         else:
-            p = self.world_pos(j.parent, memo)
-            # 子偏移先被自身旋转，再沿父链累积：累积旋转 A_child = A_parent · R_child，
-            # 故父链必须从「父」往「根」逐层左乘（父在左、根在右），否则父链合成顺序被反转。
-            local = j.apply_rot(j.pos)
-            chain = []
-            cur = j.parent
-            while cur is not None:
-                chain.append(cur)
-                cur = self.joints[cur].parent
-            for anc in chain:               # 父 → 根
+            depth = len(chain)
+            p = _check_vec3(self.center, "center")
+        for i in range(depth - 1, -1, -1):
+            cur = chain[i]
+            # A_child = A_parent · R_child，局部偏移依次经过自身、父、直至根的旋转。
+            local = _check_vec3(self.joints[cur].pos, "pos")
+            for anc in chain[i:]:
                 local = self.joints[anc].apply_rot(local)
-        w = (p[0] + local[0], p[1] + local[1], p[2] + local[2])
-        memo[name] = w
-        return w
+            p = (p[0] + local[0], p[1] + local[1], p[2] + local[2])
+            if not all(math.isfinite(x) for x in p):
+                raise ValueError(f"world_pos({cur!r}) 坐标溢出")
+            memo[cur] = p
+        return p
 
     def bones(self) -> List[Tuple[str, str]]:
         """所有骨骼（父→子）。"""
         return [(j.parent, name) for name, j in self.joints.items() if j.parent is not None]
 
     # ---- 渲染 ----
-
-
 
     def frame_camera(self, screen_w: int, screen_h: int, *,
                      azimuth_deg: float = 180.0, elevation_deg: float = 8.0,
@@ -215,8 +305,6 @@ class Skeleton3D:
         return fit_camera(pts, screen_w, screen_h, azimuth_deg=azimuth_deg,
                           elevation_deg=elevation_deg, fov_deg=fov_deg,
                           margin_frac=margin_frac, iters=iters)
-
-        return cam
 
     def render(self, screen_w: int = 400, screen_h: int = 400,
                camera: Optional[Camera3D] = None,
