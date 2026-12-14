@@ -10,9 +10,12 @@ bidirectional surface error metrics (Chamfer, Hausdorff, F-scores).
 from __future__ import annotations
 
 import argparse
+from fractions import Fraction
+from functools import cached_property
 import json
 import math
 from pathlib import Path
+import struct
 import sys
 
 import numpy as np
@@ -92,119 +95,185 @@ def _load_obj(path: Path) -> tuple[np.ndarray, np.ndarray]:
     return _validate_mesh_arrays(vertices, triangles)
 
 
-def _load_ascii_ply(path: Path) -> tuple[np.ndarray, np.ndarray]:
-    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    if not lines or lines[0].strip() != "ply":
-        raise ValueError("PLY file must start with 'ply'")
+_PLY_TYPES = {
+    "char": "b", "int8": "b", "uchar": "B", "uint8": "B",
+    "short": "h", "int16": "h", "ushort": "H", "uint16": "H",
+    "int": "i", "int32": "i", "uint": "I", "uint32": "I",
+    "float": "f", "float32": "f", "double": "d", "float64": "d",
+}
+_PLY_ENDIAN = {"ascii": "", "binary_little_endian": "<", "binary_big_endian": ">"}
+_PLY_LIMITS = {code: np.iinfo(code) for code in "bBhHiI"}
 
-    fmt_seen = False
-    elements: list[tuple[str, int, list[tuple[str, str]]]] = []
-    cur_elem: str | None = None
-    header_end = -1
 
-    for idx, raw_line in enumerate(lines[1:], start=1):
-        line = raw_line.strip()
-        if not line or line.startswith("comment ") or line.startswith("obj_info "):
+def _ply_header(stream, file_size):
+    """Parse ordered elements with (value type, optional list count type)."""
+    if stream.readline(5) not in (b"ply\n", b"ply\r\n"):
+        raise ValueError("missing PLY signature")
+    elements = {}
+    props = None
+    endian = None
+    while True:
+        line = stream.readline(65537)
+        if not line or stream.tell() > 65536:
+            raise ValueError("missing or oversized PLY header")
+        tokens = line.decode("ascii").split()
+        if not tokens or tokens[0] in ("comment", "obj_info"):
             continue
-        parts = line.split()
-        cmd = parts[0]
-        if cmd == "format":
-            if len(parts) < 3 or parts[1] != "ascii":
-                raise ValueError("only ASCII PLY format is supported")
-            fmt_seen = True
-        elif cmd == "element":
-            if len(parts) != 3:
-                raise ValueError(f"PLY header line {idx + 1}: invalid element declaration")
-            try:
-                count = int(parts[2])
-            except ValueError as exc:
-                raise ValueError(f"PLY header line {idx + 1}: invalid element count") from exc
-            if count < 0:
-                raise ValueError(f"PLY header line {idx + 1}: negative element count")
-            cur_elem = parts[1]
-            elements.append((cur_elem, count, []))
-        elif cmd == "property":
-            if cur_elem is None or len(parts) < 3:
-                raise ValueError(f"PLY header line {idx + 1}: invalid property declaration")
-            if parts[1] == "list":
-                if len(parts) < 5:
-                    raise ValueError(f"PLY header line {idx + 1}: invalid list property")
-                elements[-1][2].append(("list", parts[-1]))
-            else:
-                elements[-1][2].append(("scalar", parts[-1]))
-        elif cmd == "end_header":
-            header_end = idx
+        if tokens == ["end_header"]:
             break
+        if tokens[0] == "format" and len(tokens) == 3:
+            if endian is not None or tokens[1] not in _PLY_ENDIAN or tokens[2] != "1.0":
+                raise ValueError("unsupported or duplicate PLY format")
+            endian = _PLY_ENDIAN[tokens[1]]
+        elif tokens[0] == "element" and len(tokens) == 3 and endian is not None:
+            name = tokens[1]
+            if name in elements or not tokens[2].isdecimal() or int(tokens[2]) > file_size:
+                raise ValueError("duplicate PLY element or invalid element count")
+            props = {}
+            elements[name] = (int(tokens[2]), props)
+        elif tokens[0] == "property" and props is not None:
+            if len(tokens) == 3 and tokens[1] in _PLY_TYPES:
+                code, length = _PLY_TYPES[tokens[1]], None
+            elif (len(tokens) == 5 and tokens[1] == "list"
+                  and _PLY_TYPES.get(tokens[2]) in _PLY_LIMITS and tokens[3] in _PLY_TYPES):
+                code, length = _PLY_TYPES[tokens[3]], _PLY_TYPES[tokens[2]]
+            else:
+                raise ValueError("invalid PLY property declaration")
+            if tokens[-1] in props:
+                raise ValueError("duplicate PLY property")
+            props[tokens[-1]] = code, length
+        else:
+            raise ValueError("invalid PLY header")
 
-    if not fmt_seen or header_end < 0:
-        raise ValueError("PLY file missing ASCII format or end_header")
+    if endian is None or any(name not in elements or not elements[name][0] for name in ("vertex", "face")):
+        raise ValueError("PLY mesh needs a format, vertices and faces")
+    coords = elements["vertex"][1]
+    if any(key not in coords or coords[key][1] is not None for key in "xyz"):
+        raise ValueError("PLY vertices need scalar x/y/z properties")
+    faces = elements["face"][1]
+    names = faces.keys() & {"vertex_indices", "vertex_index"}
+    if len(names) != 1:
+        raise ValueError("PLY faces need a vertex_indices list")
+    indices = names.pop()
+    code, length = faces[indices]
+    if length is None or code not in _PLY_LIMITS:
+        raise ValueError("PLY face vertex indices must be an integer list")
+    if any(count and not props for count, props in elements.values()):
+        raise ValueError("PLY element needs properties")
+    return endian, elements, indices
 
-    body_idx = header_end + 1
-    vertices: list[tuple[float, float, float]] = []
-    triangles: list[tuple[int, int, int]] = []
-    found_vertex = False
-    found_face = False
 
-    for elem_name, count, props in elements:
-        if body_idx + count > len(lines):
-            raise ValueError(f"PLY truncated while reading element {elem_name!r}")
-        elem_lines = lines[body_idx:body_idx + count]
-        body_idx += count
+def _ascii_scalar(token, code):
+    if b"_" in token:
+        raise ValueError("invalid PLY number")
+    if code in _PLY_LIMITS:
+        value = int(token)
+        limits = _PLY_LIMITS[code]
+        if not limits.min <= value <= limits.max:
+            raise ValueError("out-of-range PLY integer")
+        return value
+    value = float(token)
+    if not math.isfinite(value) or (code == "f" and abs(value) > float(np.finfo(np.float32).max)):
+        raise ValueError("invalid PLY float")
+    return value
 
-        if elem_name == "vertex":
-            found_vertex = True
-            prop_names = [name for kind, name in props if kind == "scalar"]
-            if len(prop_names) != len(props):
-                raise ValueError("PLY vertex element cannot contain list properties")
-            try:
-                ix = prop_names.index("x")
-                iy = prop_names.index("y")
-                iz = prop_names.index("z")
-            except ValueError as exc:
-                raise ValueError("PLY vertex element missing x/y/z properties") from exc
-            for row_offset, raw_row in enumerate(elem_lines):
-                tokens = raw_row.split()
-                if len(tokens) < len(prop_names):
-                    raise ValueError(f"PLY vertex row {row_offset} has too few columns")
-                try:
-                    vx, vy, vz = float(tokens[ix]), float(tokens[iy]), float(tokens[iz])
-                except ValueError as exc:
-                    raise ValueError(f"PLY vertex row {row_offset} has non-numeric coordinate") from exc
-                if not (math.isfinite(vx) and math.isfinite(vy) and math.isfinite(vz)):
-                    raise ValueError(f"PLY vertex row {row_offset} is non-finite")
-                vertices.append((vx, vy, vz))
-        elif elem_name == "face":
-            found_face = True
-            if len(props) != 1 or props[0][0] != "list":
-                raise ValueError("PLY face element must declare a single list property")
-            for row_offset, raw_row in enumerate(elem_lines):
-                tokens = raw_row.split()
-                if not tokens:
-                    raise ValueError(f"PLY face row {row_offset} is empty")
-                try:
-                    n_corners = int(tokens[0])
-                except ValueError as exc:
-                    raise ValueError(f"PLY face row {row_offset}: invalid vertex count") from exc
-                if n_corners < 3 or len(tokens) < 1 + n_corners:
-                    raise ValueError(f"PLY face row {row_offset}: invalid face corner count")
-                corners: list[int] = []
-                for tok in tokens[1:1 + n_corners]:
+
+def _ascii_row(stream, properties):
+    line = stream.readline(16 * 1024**2 + 1)
+    if not line or len(line) > 16 * 1024**2:
+        raise ValueError("missing or oversized PLY row")
+    tokens = line.split()
+    row = {}
+    cursor = 0
+    for name, (code, length) in properties.items():
+        if cursor >= len(tokens):
+            raise ValueError("truncated ASCII PLY row")
+        if length is None:
+            row[name] = _ascii_scalar(tokens[cursor], code)
+            cursor += 1
+        else:
+            size = _ascii_scalar(tokens[cursor], length)
+            cursor += 1
+            if size < 0 or cursor + size > len(tokens):
+                raise ValueError("invalid PLY list length")
+            row[name] = [_ascii_scalar(t, code) for t in tokens[cursor:cursor + size]]
+            cursor += size
+    if cursor != len(tokens):
+        raise ValueError("extra ASCII PLY row values")
+    return row
+
+
+def _binary_row(stream, properties, readers, endian, file_size):
+    row = {}
+    for name, (code, length) in properties.items():
+        reader = readers[length or code]
+        value, = reader.unpack(stream.read(reader.size))
+        if length is None:
+            if not math.isfinite(value):
+                raise ValueError("non-finite binary PLY value")
+            row[name] = value
+        else:
+            nbytes = value * readers[code].size
+            if value < 0 or nbytes > file_size - stream.tell():
+                raise ValueError("invalid or truncated binary PLY list")
+            items = struct.unpack(f"{endian}{value}{code}", stream.read(nbytes))
+            if code in "fd" and not all(map(math.isfinite, items)):
+                raise ValueError("non-finite binary PLY list")
+            row[name] = items
+    return row
+
+
+def _load_ply(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """Read declared ASCII or binary records in order and triangulate polygons."""
+    file_size = path.stat().st_size
+    triangles = []
+    with path.open("rb") as stream:
+        endian, elements, indices = _ply_header(stream, file_size)
+        n_verts = elements["vertex"][0]
+        readers = {code: struct.Struct(endian + code) for code in _PLY_TYPES.values()}
+        for element, (count, props) in elements.items():
+            if not count:
+                continue
+            # Decode packed scalar records, including interleaved vertex
+            # attributes, in one operation without any native struct padding.
+            if endian and all(length is None for _, length in props.values()):
+                dtype = np.dtype([(name, endian + code) for name, (code, _) in props.items()])
+                nbytes = count * dtype.itemsize
+                if nbytes > file_size - stream.tell():
+                    raise ValueError("truncated binary PLY records")
+                data = np.frombuffer(stream.read(nbytes), dtype=dtype, count=count)
+                if any(code in "fd" and not np.isfinite(data[key]).all()
+                       for key, (code, _) in props.items()):
+                    raise ValueError("non-finite binary PLY value")
+                if element == "vertex":
+                    vertices = np.column_stack([data[key].astype(np.float64) for key in "xyz"])
+                continue
+
+            if element == "vertex":
+                vertices = []
+            for _ in range(count):
+                if endian:
                     try:
-                        c_idx = int(tok)
-                    except ValueError as exc:
-                        raise ValueError(f"PLY face row {row_offset}: invalid vertex index") from exc
-                    corners.append(c_idx)
-                v0 = corners[0]
-                for k in range(1, len(corners) - 1):
-                    triangles.append((v0, corners[k], corners[k + 1]))
-
-    if not found_vertex or not found_face or not vertices or not triangles:
-        raise ValueError("PLY mesh is missing vertices or faces")
+                        row = _binary_row(stream, props, readers, endian, file_size)
+                    except struct.error as exc:
+                        raise ValueError("truncated binary PLY record") from exc
+                else:
+                    row = _ascii_row(stream, props)
+                if element == "vertex":
+                    vertices.append((row["x"], row["y"], row["z"]))
+                elif element == "face":
+                    corners = row[indices]
+                    if len(corners) < 3 or min(corners) < 0 or max(corners) >= n_verts:
+                        raise ValueError("invalid PLY face corner count or vertex index")
+                    for i in range(1, len(corners) - 1):
+                        triangles.append((corners[0], corners[i], corners[i + 1]))
+        if any(chunk.strip() for chunk in iter(lambda: stream.read(65536), b"")):
+            raise ValueError("extra PLY payload")
     return _validate_mesh_arrays(vertices, triangles)
 
 
 def load_mesh(path, *, units: str = "m") -> tuple[np.ndarray, np.ndarray]:
-    """Load an ASCII ``.ply``, ``.obj``, or ``.npz`` mesh with unit scaling."""
+    """Load an ASCII or binary PLY, OBJ, or NPZ mesh with unit scaling."""
     if units not in _UNIT_SCALE:
         raise ValueError(f"unsupported units {units!r}; expected 'm' or 'mm'")
     scale = _UNIT_SCALE[units]
@@ -219,7 +288,7 @@ def load_mesh(path, *, units: str = "m") -> tuple[np.ndarray, np.ndarray]:
     elif suffix == ".obj":
         verts, tris = _load_obj(mesh_path)
     elif suffix == ".ply":
-        verts, tris = _load_ascii_ply(mesh_path)
+        verts, tris = _load_ply(mesh_path)
     else:
         raise ValueError(f"unsupported mesh file extension {suffix!r}")
 
@@ -228,31 +297,718 @@ def load_mesh(path, *, units: str = "m") -> tuple[np.ndarray, np.ndarray]:
     return verts, tris
 
 
+# Kept local to both standalone tools so loading either by filename works.
+_BINS = 8
+_PACKET = 4096
+_PAIR_LIMIT = 65536
+_EPS = np.finfo(np.float64).eps
+
+
+def _dot(x, y):
+    return np.einsum("ij,ij->i", x, y)
+
+
+def _vectors(values, name):
+    array = np.asarray(values, dtype=np.float64)
+    if array.ndim == 1 and array.size in (0, 3):
+        array = array.reshape(-1, 3)
+    if array.ndim != 2 or array.shape[1] != 3 or not np.isfinite(array).all():
+        raise ValueError(f"{name} must contain finite (N, 3) vectors")
+    return array
+
+
+def _ranges(starts, sizes):
+    """Flatten node ranges, also returning the owner of each triangle."""
+    owner = np.repeat(np.arange(len(starts)), sizes)
+    offsets = np.cumsum(sizes) - sizes
+    return owner, np.arange(len(owner)) + (starts - offsets)[owner]
+
+
+def _half_area(extent):
+    x, y, z = np.moveaxis(extent, -1, 0)
+    return x * y + y * z + z * x
+
+
+def _partition(order, starts, sizes, centers, lo, hi):
+    """Choose one eight-bin SAH split per pending node in this tree level."""
+    owner, slots = _ranges(starts, sizes)
+    ids = order[slots]
+    offsets = np.cumsum(sizes) - sizes
+    xyz = centers[ids]
+    low = np.minimum.reduceat(xyz, offsets, axis=0)
+    span = np.maximum.reduceat(xyz, offsets, axis=0) - low
+    axis = span.argmax(axis=1)
+    rows = np.arange(len(starts))
+    width = span[rows, axis]
+    coord = xyz[np.arange(len(ids)), axis[owner]]
+    delta = coord - low[rows, axis][owner]
+    bins = (delta / np.where(width > 0, width, 1.0)[owner] * _BINS).astype(np.intp)
+    keys = _BINS * owner + np.clip(bins, 0, _BINS - 1)
+    grouped = ids[np.argsort(keys, kind="stable")]
+
+    # Reduce occupied bins only, then scan prefix and suffix boxes for all cuts.
+    counts = np.bincount(keys, minlength=len(rows) * _BINS)
+    used = counts > 0
+    first = (counts.cumsum() - counts)[used]
+    lower = np.full((len(counts), 3), np.inf)
+    upper = np.full_like(lower, -np.inf)
+    lower[used] = np.minimum.reduceat(lo[grouped], first, axis=0)
+    upper[used] = np.maximum.reduceat(hi[grouped], first, axis=0)
+    lower = lower.reshape(-1, _BINS, 3)
+    upper = upper.reshape(-1, _BINS, 3)
+
+    def prefix_area(low, high):
+        extent = np.maximum.accumulate(high, axis=1) - np.minimum.accumulate(low, axis=1)
+        return _half_area(np.maximum(extent[:, :-1], 0.0))
+
+    left = prefix_area(lower, upper)
+    right = prefix_area(lower[:, ::-1], upper[:, ::-1])[:, ::-1]
+    n = counts.reshape(-1, _BINS).cumsum(axis=1)[:, :-1]
+    cost = n * left + (sizes[:, None] - n) * right
+    cost[(n == 0) | (n == sizes[:, None])] = np.inf
+    cut = cost.argmin(axis=1)
+    count = n[rows, cut]
+    # Empty bins repeat the same cut. Only distinct optimal partitions tie.
+    tied = ((cost == cost[rows, cut, None]) & (n != count[:, None])).any(axis=1)
+    median = tied | (np.minimum(count, sizes - count) * 32 < sizes)
+    if median.any():
+        count[median] = sizes[median] // 2
+        select = median[owner] & (width[owner] > 0)
+        grouped[select] = ids[select][np.lexsort((coord[select], owner[select]))]
+    order[slots] = grouped
+    return starts + count
+
+
+class MeshBVH:
+    """Flat triangle hierarchy. Public face indices refer to the input order."""
+
+    def __init__(self, vertices, triangles, *, leaf_size=12):
+        verts, faces = _validate_mesh_arrays(vertices, triangles)
+        if isinstance(leaf_size, bool) or not isinstance(leaf_size, (int, np.integer)) or leaf_size < 1:
+            raise ValueError("leaf_size must be a positive integer")
+        self.leaf_size = int(leaf_size)
+        self.n_tris = n = len(faces)
+        a, b, c = (verts[col] for col in faces.T)
+        lo = np.minimum(np.minimum(a, b), c)
+        hi = np.maximum(np.maximum(a, b), c)
+        e1, e2 = b - a, c - a
+        centers = (a - a[0]) + (e1 + e2) / 3.0
+        order = np.arange(n)
+
+        # Allocate consecutive sibling nodes. Each node owns a half-open range.
+        start = np.empty(2 * n, dtype=np.intp)
+        end = np.empty_like(start)
+        left = np.full_like(start, -1)
+        start[0], end[0] = 0, n
+        used = 1
+        level = np.array([0])
+        parents = []
+        while len(level):
+            size = end[level] - start[level]
+            nodes = level[size > self.leaf_size]
+            if not len(nodes):
+                break
+            parents.append(nodes)
+            mid = _partition(order, start[nodes], end[nodes] - start[nodes], centers, lo, hi)
+            level = np.arange(used, used + 2 * len(nodes))
+            used += len(level)
+            lchild, rchild = level[::2], level[1::2]
+            left[nodes] = lchild
+            start[lchild], end[lchild] = start[nodes], mid
+            start[rchild], end[rchild] = mid, end[nodes]
+
+        self.tri_start, self.tri_end = start[:used].copy(), end[:used].copy()
+        self.left = left[:used].copy()
+        self.right = np.where(self.left < 0, -1, self.left + 1)
+        self.faces_orig_idx = order
+        self.tmin, self.tmax = lo[order], hi[order]
+        self.v0, self.e1, self.e2 = a[order], e1[order], e2[order]
+        self.cross = np.cross(self.e1, self.e2)
+        lengths = np.linalg.norm(self.cross, axis=1)
+        self.fn = self.cross / np.where(lengths > 0, lengths, 1.0)[:, None]
+
+        leaves = np.flatnonzero(self.left < 0)
+        leaves = leaves[np.argsort(self.tri_start[leaves])]
+        first = self.tri_start[leaves]
+        self.bmin = np.empty((used, 3))
+        self.bmax = np.empty_like(self.bmin)
+        self.bmin[leaves] = np.minimum.reduceat(self.tmin, first, axis=0)
+        self.bmax[leaves] = np.maximum.reduceat(self.tmax, first, axis=0)
+        for nodes in reversed(parents):
+            lchild, rchild = self.left[nodes], self.right[nodes]
+            self.bmin[nodes] = np.minimum(self.bmin[lchild], self.bmin[rchild])
+            self.bmax[nodes] = np.maximum(self.bmax[lchild], self.bmax[rchild])
+        self._verts = verts.copy()
+        self._faces = faces[order]
+        self._tri_idx = np.empty_like(order)
+        self._tri_idx[order] = np.arange(n)
+        self._origin = a[0].copy()
+        self._moments(leaves, parents, centers[order], 0.5 * lengths)
+
+    def _expand(self, rows, nodes):
+        """Stream bounded (query, triangle) arrays even for oversized leaves."""
+        starts = self.tri_start[nodes]
+        sizes = self.tri_end[nodes] - starts
+        total = int(sizes.sum())
+        if total <= _PAIR_LIMIT:
+            owner, tri = _ranges(starts, sizes)
+            yield rows[owner], tri
+            return
+        ends = sizes.cumsum()
+        for first in range(0, total, _PAIR_LIMIT):
+            pos = np.arange(first, min(first + _PAIR_LIMIT, total))
+            owner = np.searchsorted(ends, pos, side="right")
+            yield rows[owner], self.tri_end[nodes[owner]] + pos - ends[owner]
+
+    def _walk(self, rows, bound, best):
+        """Descend the nearer child for each query, deferring the other one."""
+        root = np.zeros_like(rows)
+        stack = [(rows, root, bound(rows, root))]
+        while stack:
+            # Pack small deferred subtrees and recheck against tightened bounds.
+            batch = [stack.pop()]
+            size = len(batch[0][0])
+            while stack and size < _PACKET:
+                batch.append(stack.pop())
+                size += len(batch[-1][0])
+            rows, nodes, lower = (np.concatenate(x) for x in zip(*batch))
+            if size > _PACKET:
+                stack.append((rows[_PACKET:], nodes[_PACKET:], lower[_PACKET:]))
+                rows, nodes, lower = rows[:_PACKET], nodes[:_PACKET], lower[:_PACKET]
+            keep = np.isfinite(lower) & (lower <= best[rows])
+            rows, nodes = rows[keep], nodes[keep]
+            leaves = []
+            while len(rows):
+                left = self.left[nodes]
+                leaf = left < 0
+                if leaf.any():
+                    leaves.append((rows[leaf], nodes[leaf]))
+                    rows, left = rows[~leaf], left[~leaf]
+                    if not len(rows):
+                        break
+                right = left + 1
+                a, b = bound(np.tile(rows, 2), np.concatenate((left, right))).reshape(2, -1)
+                near, far = np.minimum(a, b), np.maximum(a, b)
+                take = np.isfinite(far) & (far <= best[rows])
+                if take.any():
+                    stack.append((rows[take], np.where(a <= b, right, left)[take], far[take]))
+                take = np.isfinite(near) & (near <= best[rows])
+                rows, nodes = rows[take], np.where(a <= b, left, right)[take]
+            if leaves:
+                yield from self._expand(*(np.concatenate(x) for x in zip(*leaves)))
+
+    def _winners(self, rows, tri, values, best, faces):
+        """Reduce repeated rows in place, breaking equal-distance ties by input ID."""
+        improved = (values < best[rows]) | ((values == best[rows]) & (faces[rows] < 0))
+        faces[rows[improved]] = self.n_tris
+        np.minimum.at(best, rows, values)
+        pick = np.flatnonzero(values == best[rows])
+        original = self.faces_orig_idx[tri[pick]]
+        np.minimum.at(faces, rows[pick], original)
+        return pick[original == faces[rows[pick]]]
+
+    def _moments(self, leaves, parents, centers, area):
+        """Integrate the first three dipole moments in local coordinates."""
+        mass = np.empty(len(self.left))
+        local = np.empty_like(self.bmin)
+        self.P = np.empty_like(local)
+        self.Q = np.empty((len(mass), 3, 3))
+        self.H = np.empty((len(mass), 3, 3, 3))
+        first = self.tri_start[leaves]
+
+        def reduce_leaves(values):
+            return np.add.reduceat(values, first, axis=0)
+
+        mass[leaves] = reduce_leaves(area)
+        weights = np.where(mass[leaves] > 0, mass[leaves], 1.0)
+        local[leaves] = reduce_leaves(centers * area[:, None]) / weights[:, None]
+        empty = leaves[mass[leaves] == 0]
+        local[empty] = centers[self.tri_start[empty]]
+        delta = centers - np.repeat(local[leaves], self.tri_end[leaves] - first, axis=0)
+        dipole = 0.5 * self.cross
+        self.P[leaves] = reduce_leaves(dipole)
+        self.Q[leaves] = reduce_leaves(delta[:, :, None] * dipole[:, None, :])
+        # A triangle has nonzero covariance about its own centroid. Integrate
+        # one symmetric component at a time to avoid a full per-face tensor.
+        offset = (self.e1 + self.e2) / 3.0
+        for i in range(3):
+            for j in range(i + 1):
+                covariance = (self.e1[:, i] * self.e1[:, j] + self.e2[:, i] * self.e2[:, j]
+                              - 3 * offset[:, i] * offset[:, j]) / 12
+                second = delta[:, i] * delta[:, j] + covariance
+                self.H[leaves, i, j] = self.H[leaves, j, i] = reduce_leaves(second[:, None] * dipole)
+
+        for nodes in reversed(parents):
+            left, right = self.left[nodes], self.right[nodes]
+            mass[nodes] = mass[left] + mass[right]
+            w = np.divide(mass[right], mass[nodes], out=np.full(len(nodes), 0.5), where=mass[nodes] > 0)
+            local[nodes] = local[left] + w[:, None] * (local[right] - local[left])
+            self.P[nodes] = self.P[left] + self.P[right]
+            self.Q[nodes] = self.Q[left] + self.Q[right]
+            self.H[nodes] = self.H[left] + self.H[right]
+            for child in (left, right):
+                shift = local[child] - local[nodes]
+                dp = np.einsum("ni,nj->nij", shift, self.P[child])
+                dq = np.einsum("ni,njk->nijk", shift, self.Q[child])
+                self.Q[nodes] += dp
+                self.H[nodes] += dq + dq.swapaxes(1, 2) + np.einsum("ni,njk->nijk", shift, dp)
+
+        self._local_center = local
+        self.centroid = self._origin + local
+        corner = np.maximum((self.bmax - self._origin) - local, local - (self.bmin - self._origin))
+        self.radius = np.linalg.norm(corner, axis=1)
+
+    def _project(self, p, tri):
+        """Ericson Voronoi projection for paired queries and triangles."""
+        a = self.v0[tri]
+        ab, ac, normal = self.e1[tri], self.e2[tri], self.fn[tri]
+        ap = p - a
+        height = _dot(normal, ap)
+        # A rounded normal can give a nonzero dot product with its own
+        # edges. Preserve exact vertex hits even with a zero distance limit.
+        at_corner = (ap == ab).all(axis=1) | (ap == ac).all(axis=1)
+        height[at_corner] = 0
+        projected = ap - height[:, None] * normal
+        # Signed subareas avoid subtracting nearly equal Gram products on slivers.
+        va = _dot(np.cross(ab - projected, ac - projected), normal)
+        vb = _dot(np.cross(projected, ac), normal)
+        vc = _dot(np.cross(ab, projected), normal)
+        total = va + vb + vc
+        inside = (va >= 0) & (vb >= 0) & (vc >= 0) & (total > 0)
+        bary = np.column_stack((va, vb, vc)) / np.where(inside, total, 1.0)[:, None]
+        closest = p - height[:, None] * normal
+        best = np.where(inside, height * height, np.inf)
+
+        # A negative coordinate selects its opposite edge. Clamp to include
+        # vertex regions, testing all three segments when a face has collapsed.
+        for i, side in enumerate((va, vb, vc)):
+            rows = np.flatnonzero(~inside & (side <= 0))
+            if not len(rows):
+                continue
+            j, k = (i + 1) % 3, (i + 2) % 3
+            faces = self._faces[tri[rows]]
+            start, end = self._verts[faces[:, j]], self._verts[faces[:, k]]
+            edge = end - start
+            length2 = _dot(edge, edge)
+            u = np.clip(_dot(p[rows] - start, edge) / np.where(length2 > 0, length2, 1.0), 0, 1)
+            q = start + u[:, None] * edge
+            q[u == 1] = end[u == 1]
+            delta = p[rows] - q
+            d2 = _dot(delta, delta)
+            take = d2 < best[rows]
+            rows = rows[take]
+            best[rows], closest[rows] = d2[take], q[take]
+            bary[rows, i] = 0
+            bary[rows, j], bary[rows, k] = 1.0 - u[take], u[take]
+        return best, closest, bary
+
+    def closest_points(self, points, *, max_dist=np.inf, return_barycentrics=False):
+        """Return distance, projection and input face ID, optionally barycentric weights.
+
+        The distance limit is inclusive. Misses return inf, NaN vectors and ID -1.
+        """
+        points = _vectors(points, "points")
+        limit = float(max_dist)
+        if not limit >= 0:
+            raise ValueError("max_dist must be non-negative")
+        best = np.full(len(points), limit * limit)
+        closest = np.full_like(points, np.nan)
+        faces = np.full(len(points), -1, dtype=np.int32)
+        if return_barycentrics:
+            bary = np.full_like(points, np.nan)
+
+        def bound(rows, nodes):
+            p = points[rows]
+            gap = np.maximum(np.maximum(self.bmin[nodes] - p, p - self.bmax[nodes]), 0)
+            return _dot(gap, gap)
+
+        for first in range(0, len(points), _PACKET):
+            packet = np.arange(first, min(first + _PACKET, len(points)))
+            for rows, tri in self._walk(packet, bound, best):
+                # Any candidate vertex gives an upper bound before projection.
+                p = points[rows]
+                witness = p - self.v0[tri]
+                upper = best[packet]
+                np.minimum.at(upper, rows - first, _dot(witness, witness))
+                gap = np.maximum(np.maximum(self.tmin[tri] - p, p - self.tmax[tri]), 0)
+                keep = _dot(gap, gap) <= upper[rows - first]
+                if not keep.any():
+                    continue
+                rows, tri = rows[keep], tri[keep]
+                d2, q, weights = self._project(p[keep], tri)
+                pick = self._winners(rows, tri, d2, best, faces)
+                closest[rows[pick]] = q[pick]
+                if return_barycentrics:
+                    bary[rows[pick]] = weights[pick]
+        best[faces < 0] = np.inf
+        answer = (np.sqrt(best), closest, faces)
+        return answer + (bary,) if return_barycentrics else answer
+
+
+    @cached_property
+    def _edges(self):
+        # Within a face, directed edge i is opposite barycentric coordinate i.
+        u = self._faces[:, [1, 2, 0]].ravel()
+        v = self._faces[:, [2, 0, 1]].ravel()
+        key = np.minimum(u, v).astype(np.int64) * len(self._verts) + np.maximum(u, v)
+        order = np.argsort(key, kind="stable")
+        first = np.flatnonzero(np.r_[True, np.diff(key[order]) != 0])
+        return u, v, order, first, np.diff(first, append=len(order))
+
+    @cached_property
+    def _signed_volume(self):
+        # Translate the tetrahedral fan to the first input vertex. Taking the
+        # cross of the two local edges is equivalent to crossing shifted b,c.
+        return math.fsum(_dot(self.v0 - self._origin, self.cross)) / 6.0
+
+    @cached_property
+    def is_closed_manifold(self):
+        """Check oriented edge pairs and connected vertex links, then cache normals."""
+        if not np.any(self.cross, axis=1).all() or self._signed_volume == 0:
+            return False
+        u, v, order, _, counts = self._edges
+        if np.any(counts != 2):
+            return False
+        a, b = order[::2], order[1::2]
+        if np.any(u[a] != v[b]) or np.any(v[a] != u[b]):
+            return False
+        twin = np.empty_like(order)
+        twin[a], twin[b] = b, a
+        # Follow one outgoing half-edge around each vertex. A bow tie leaves
+        # another cycle unvisited even though all its edges have twins.
+        start = np.full(len(self._verts), -1, dtype=np.intp)
+        start[u] = np.arange(len(u))
+        start = start[start >= 0]
+        successor = twin + np.where(twin % 3 == 2, -2, 1)
+        current = start
+        visited = 0
+        while len(current):
+            visited += len(current)
+            current = successor[current]
+            more = current != start
+            start, current = start[more], current[more]
+        if visited != len(u):
+            return False
+
+        self._face_normals = self.fn * np.sign(self._signed_volume)
+        other = twin.reshape(-1, 3) // 3
+        self._edge_normals = self._face_normals[:, None] + self._face_normals[other]
+        self._vertex_normals = np.zeros_like(self._verts)
+        magnitude = np.linalg.norm(self.cross, axis=1)
+        ab, ac = self.e1, self.e2
+        for corner, (x, y) in enumerate(((ab, ac), (-ab, ac - ab), (-ac, ab - ac))):
+            angle = np.arctan2(magnitude, _dot(x, y))
+            np.add.at(self._vertex_normals, self._faces[:, corner], angle[:, None] * self._face_normals)
+        return True
+
+    def is_inside(self, points):
+        """Use Bærentzen–Aanæs pseudonormals on closed meshes, winding elsewhere."""
+        points = _vectors(points, "points")
+        if not self.is_closed_manifold:
+            return np.abs(self.winding_number(points)) > 0.5
+        _, q, face, weights = self.closest_points(points, return_barycentrics=True)
+        tri = self._tri_idx[face]
+        normal = self._face_normals[tri]
+        zero = weights <= 8 * _EPS
+        count = zero.sum(axis=1)
+        edges, corners = count == 1, count >= 2
+        normal[edges] = self._edge_normals[tri[edges], zero[edges].argmax(axis=1)]
+        vertex = self._faces[tri[corners], weights[corners].argmax(axis=1)]
+        normal[corners] = self._vertex_normals[vertex]
+        return _dot(points - q, normal) < 0
+
+    def _far_angles(self, nodes, r, d2):
+        """Contract the Barill expansion with the radial unit vector."""
+        inv = 1.0 / np.sqrt(d2)
+        u = r * inv[:, None]
+        q, h = self.Q[nodes], self.H[nodes]
+        monopole = _dot(u, self.P[nodes])
+        first = np.trace(q, axis1=1, axis2=2) - 3 * np.einsum("ni,nij,nj->n", u, q, u)
+        traces = np.einsum("niik->nk", h) + 2 * np.einsum("nikk->ni", h)
+        second = 7.5 * np.einsum("nijk,ni,nj,nk->n", h, u, u, u) - 1.5 * _dot(traces, u)
+        return (monopole + inv * (first + inv * second)) / d2
+
+    def winding_number(self, points, accuracy_beta=2.0):
+        """Signed winding, positive for outward normals. Infinite beta requests exact sums."""
+        points = _vectors(points, "points")
+        beta = float(accuracy_beta)
+        if not beta >= 1.0:
+            raise ValueError("accuracy_beta must be at least 1")
+        result = np.zeros(len(points))
+
+        def exact(rows, nodes):
+            # Van Oosterom–Strackee solid angles. The triple product uses local
+            # edges, with zero principal value for singular or collapsed faces.
+            for ids, tri in self._expand(rows, nodes):
+                a = self.v0[tri] - points[ids]
+                b, c = a + self.e1[tri], a + self.e2[tri]
+                la, lb, lc = (np.sqrt(_dot(v, v)) for v in (a, b, c))
+                num = _dot(a, self.cross[tri])
+                den = la * lb * lc + la * _dot(b, c) + lb * _dot(c, a) + lc * _dot(a, b)
+                regular = (num != 0) & (la > 0) & (lb > 0) & (lc > 0)
+                angles = np.where(regular, 2 * np.arctan2(num, den), 0.0)
+                np.add.at(result, ids, angles)
+
+        for start in range(0, len(points), _PACKET):
+            rows = np.arange(start, min(start + _PACKET, len(points)))
+            root = np.zeros_like(rows)
+            if math.isinf(beta):
+                exact(rows, root)
+                continue
+            stack = [(rows, root)]
+            while stack:
+                rows, nodes = stack.pop()
+                leaf = self.left[nodes] < 0
+                if leaf.any():
+                    exact(rows[leaf], nodes[leaf])
+                    rows, nodes = rows[~leaf], nodes[~leaf]
+                    if not len(rows):
+                        continue
+                r = self._local_center[nodes] - (points[rows] - self._origin)
+                d2 = _dot(r, r)
+                far = d2 > (beta * self.radius[nodes]) ** 2
+                if far.any():
+                    angles = self._far_angles(nodes[far], r[far], d2[far])
+                    np.add.at(result, rows[far], angles)
+                    rows, nodes = rows[~far], nodes[~far]
+                for first in range(0, len(rows), _PACKET):
+                    batch = slice(first, first + _PACKET)
+                    left = self.left[nodes[batch]]
+                    stack.append((np.tile(rows[batch], 2), np.concatenate((left, left + 1))))
+
+        result /= 4 * np.pi
+        if math.isfinite(beta):
+            borderline = np.abs(np.abs(result) - 0.5) < 0.1
+            if borderline.any():
+                result[borderline] = self.winding_number(points[borderline], np.inf)
+        return result
+
+
+    def overlapping_pairs(self):
+        """Yield unique pairs of original face IDs with overlapping closed boxes."""
+        root = np.zeros(1, dtype=np.intp)
+        stack = [(root, root)]
+        while stack:
+            a, b = stack.pop()
+            if len(a) > _PACKET:
+                stack.append((a[_PACKET:], b[_PACKET:]))
+                a, b = a[:_PACKET], b[:_PACKET]
+            overlap = ((self.bmin[a] <= self.bmax[b]) & (self.bmin[b] <= self.bmax[a])).all(axis=1)
+            a, b = a[overlap], b[overlap]
+            leaf = (self.left[a] < 0) & (self.left[b] < 0)
+            if leaf.any():
+                yield from self._leaf_overlaps(a[leaf], b[leaf])
+                a, b = a[~leaf], b[~leaf]
+            if not len(a):
+                continue
+
+            # Hold a lone leaf in place. On the diagonal, (R,L) would just
+            # repeat (L,R), so descend into only three of the four quadrants.
+            split_a, split_b = self.left[a] >= 0, self.left[b] >= 0
+            x = np.where(split_a, self.left[a], a)
+            y = np.where(split_b, self.left[b], b)
+            rl = split_a & (a != b)
+            rr = split_a & split_b
+            stack.append((np.concatenate((x, x[split_b], x[rl] + 1, x[rr] + 1)),
+                          np.concatenate((y, y[split_b] + 1, y[rl], y[rr] + 1))))
+
+    def _leaf_overlaps(self, a, b):
+        # Stream the Cartesian products in bounded batches, including when
+        # the caller chooses a leaf large enough to contain the whole mesh.
+        na = self.tri_end[a] - self.tri_start[a]
+        nb = self.tri_end[b] - self.tri_start[b]
+        ends = (na * nb).cumsum()
+        for first in range(0, int(ends[-1]), _PAIR_LIMIT):
+            pos = np.arange(first, min(first + _PAIR_LIMIT, ends[-1]))
+            owner = np.searchsorted(ends, pos, side="right")
+            i, j = np.divmod(ends[owner] - 1 - pos, nb[owner])
+            x = self.tri_start[a[owner]] + i
+            y = self.tri_start[b[owner]] + j
+            keep = x < y
+            for axis in range(3):
+                keep &= self.tmin[x, axis] <= self.tmax[y, axis]
+                keep &= self.tmin[y, axis] <= self.tmax[x, axis]
+            if keep.any():
+                u, v = self.faces_orig_idx[x[keep]], self.faces_orig_idx[y[keep]]
+                yield np.minimum(u, v), np.maximum(u, v)
+
+
+def _exact_overlap(a, b):
+    """Test positive-length crossings or positive-area coplanar overlap exactly."""
+    # Binary64 denominators are powers of two, so the largest clears all of
+    # them. Plane and orientation predicates then use unbounded integers.
+    ratios = [float(x).as_integer_ratio() for x in np.asarray((a, b)).flat]
+    scale = max(d for _, d in ratios)
+    coords = [n * (scale // d) for n, d in ratios]
+    vertices = list(zip(coords[::3], coords[1::3], coords[2::3]))
+    a, b = vertices[:3], vertices[3:]
+
+    def sub(x, y):
+        return x[0] - y[0], x[1] - y[1], x[2] - y[2]
+
+    def cross(x, y):
+        return (x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2],
+                x[0] * y[1] - x[1] * y[0])
+
+    def dot(x, y):
+        return x[0] * y[0] + x[1] * y[1] + x[2] * y[2]
+
+    def normal(tri):
+        return cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]))
+
+    na, nb = normal(a), normal(b)
+    if not any(na) or not any(nb):
+        return False
+    da = [dot(nb, sub(p, b[0])) for p in a]
+    db = [dot(na, sub(p, a[0])) for p in b]
+    if any(min(side) > 0 or max(side) < 0 for side in (da, db)):
+        return False
+    line = cross(na, nb)
+    if not any(line):
+        # In a common plane, a supporting line also excludes pure edge contact.
+        for tri, other, n in ((a, b, na), (b, a, nb)):
+            for i in range(3):
+                inward = cross(n, sub(tri[i], tri[i - 1]))
+                if all(dot(inward, sub(p, tri[i])) <= 0 for p in other):
+                    return False
+        return True
+    if da.count(0) == db.count(0) == 2:
+        return False  # two boundary edges, e.g. an unwelded seam
+
+    # Intersect both triangles with the line of their planes. Only the
+    # interval endpoints formed by proper edge cuts require rational numbers.
+    axis = max(range(3), key=lambda k: abs(line[k]))
+
+    def cut(tri, side):
+        x = [p[axis] for p in tri]
+        values = [v for v, d in zip(x, side) if d == 0]
+        for i in range(3):
+            j = i - 1
+            if side[i] * side[j] < 0:
+                values.append(Fraction(x[j] * side[i] - x[i] * side[j], side[i] - side[j]))
+        return min(values), max(values)
+
+    a0, a1 = cut(a, da)
+    b0, b1 = cut(b, db)
+    return max(a0, b0) < min(a1, b1)
+
+
+def _triangle_overlaps(a, b):
+    """Filter decisive plane and edge signs, resolving roundoff with exact predicates."""
+    hit = np.zeros(len(a), dtype=bool)
+    # Normalize each pair about one vertex. Since the boxes overlap, all
+    # coordinate differences are bounded by twice the largest local span.
+    span = np.maximum(np.ptp(a, axis=1).max(axis=1), np.ptp(b, axis=1).max(axis=1))
+    scale = np.where(span > 0, span, 1.0)[:, None, None]
+    x, y = (a - a[:, :1]) / scale, (b - a[:, :1]) / scale
+    tol = 512 * _EPS
+
+    def plane(tri, other):
+        n = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+        return np.einsum("ni,nji->nj", n, other - tri[:, :1])
+
+    def same_side(values):
+        return (values > tol).all(axis=-1) | (values < -tol).all(axis=-1)
+
+    dx, dy = plane(y, x), plane(x, y)
+    candidates = np.flatnonzero(~(same_side(dx) | same_side(dy)))
+    if not len(candidates):
+        return hit
+    uncertain = ((np.abs(dx[candidates]) <= tol) | (np.abs(dy[candidates]) <= tol)).any(axis=1)
+    clear = candidates[~uncertain]
+    if len(clear):
+        # The nine edge-edge orientations serve both directions. A crossing
+        # segment pierces the opposite face when its three signs agree.
+        p, q = x[clear], y[clear]
+        signs = np.empty((len(clear), 3, 3))
+        for i in range(3):
+            rel = q - p[:, i - 1, None, :]
+            edge = p[:, i] - p[:, i - 1]
+            signs[:, i] = np.einsum("ni,nji->nj", edge, np.cross(rel[:, [2, 0, 1]], rel))
+        for side, values in ((dx[clear], signs), (dy[clear], signs.swapaxes(1, 2))):
+            crossing = (side > 0) != (side[:, [2, 0, 1]] > 0)
+            hit[clear] |= (crossing & same_side(values)).any(axis=1)
+        uncertain[~uncertain] = (np.abs(signs) <= tol).any(axis=(1, 2))
+
+    pending = candidates[uncertain & ~hit[candidates]]
+    if len(pending):
+        # An in-plane separating axis can still rule out coplanar patches.
+        p, q = x[pending], y[pending]
+        n = np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0])
+        inward = np.cross(n[:, None], p - p[:, [2, 0, 1]])
+        projections = np.einsum("nij,nikj->nik", inward, q[:, None] - p[:, :, None])
+        pending = pending[~(projections.max(axis=2) < -16 * tol).any(axis=1)]
+
+    # Repeated instances can have identical coordinates under distinct IDs.
+    # Cache only within the current bounded packet, without rounding positions.
+    exact = {}
+    for i in pending:
+        key = a[i].tobytes(), b[i].tobytes()
+        if key not in exact:
+            exact[key] = _exact_overlap(a[i], b[i])
+        hit[i] = exact[key]
+    return hit
+
+
+def _self_intersections(tree, max_pairs=200_000):
+    """Count non-adjacent crossings, charging only narrow-phase candidates."""
+    checked = intersections = 0
+    involved = np.zeros(tree.n_tris, dtype=bool)
+    truncated = False
+    for u, v in tree.overlapping_pairs():
+        i, j = tree._tri_idx[u], tree._tri_idx[v]
+        a, b = tree._faces[i], tree._faces[j]
+        keep = ~(a[:, :, None] == b[:, None, :]).any(axis=(1, 2))
+        # A contact between two positive-width boxes on their common support
+        # plane can only touch both triangle boundaries. Retain flat boxes.
+        for axis in range(3):
+            al, ah = tree.tmin[i, axis], tree.tmax[i, axis]
+            bl, bh = tree.tmin[j, axis], tree.tmax[j, axis]
+            keep &= ~(((al == bh) | (bl == ah)) & (al < ah) & (bl < bh))
+        rows = np.flatnonzero(keep)
+        if not len(rows):
+            continue
+        if checked + len(rows) > max_pairs:
+            rows = rows[:max_pairs - checked]
+            truncated = True
+        if len(rows):
+            checked += len(rows)
+            hit = _triangle_overlaps(tree._verts[a[rows]], tree._verts[b[rows]])
+            intersections += int(hit.sum())
+            involved[u[rows[hit]]] = involved[v[rows[hit]]] = True
+        if truncated:
+            break
+    return {
+        "self_intersection_pair_count": intersections,
+        "self_intersection_checked_pairs": checked,
+        "self_intersection_ratio": float(involved.mean()),
+        "self_intersection_truncated": truncated,
+    }
+
+
 def mesh_topology_facts(vertices, triangles) -> dict:
-    """Compute geometric extents and edge-manifold topology facts for a mesh."""
-    verts, tris = _validate_mesh_arrays(vertices, triangles)
-    v0 = verts[tris[:, 0]]
-    v1 = verts[tris[:, 1]]
-    v2 = verts[tris[:, 2]]
-    areas = 0.5 * np.linalg.norm(np.cross(v1 - v0, v2 - v0), axis=1)
-    surface_area = float(areas.sum())
+    """Compute extents, oriented enclosure, edge topology and self-intersections."""
+    return _topology_facts(MeshBVH(vertices, triangles))
 
-    bbox_min = verts.min(axis=0)
-    bbox_max = verts.max(axis=0)
+
+def _topology_facts(tree):
+    verts = tree._verts
+    bbox_min, bbox_max = verts.min(axis=0), verts.max(axis=0)
     bbox_size = bbox_max - bbox_min
+    u, v, order, first, counts = tree._edges
+    boundary = order[first[counts == 1]]
+    dangling = np.linalg.norm(verts[u[boundary]] - verts[v[boundary]], axis=1).sum()
+    non_manifold_edges = int(np.count_nonzero(counts > 2))
+    n_vertices, n_edges, n_triangles = len(verts), len(first), tree.n_tris
 
-    e01 = np.sort(tris[:, [0, 1]], axis=1)
-    e12 = np.sort(tris[:, [1, 2]], axis=1)
-    e20 = np.sort(tris[:, [2, 0]], axis=1)
-    edges = np.vstack((e01, e12, e20))
-    unique_edges, counts = np.unique(edges, axis=0, return_counts=True)
-
-    n_vertices = int(len(verts))
-    n_edges = int(len(unique_edges))
-    n_triangles = int(len(tris))
-    boundary_edges = int(np.count_nonzero(counts == 1))
-    non_manifold_edges = int(np.count_nonzero(counts >= 3))
-    is_watertight = bool(boundary_edges == 0 and non_manifold_edges == 0 and n_triangles > 0)
+    area_vectors = 0.5 * tree.cross
+    surface_area = float(np.linalg.norm(area_vectors, axis=1).sum())
+    volume = tree._signed_volume
+    closure = float(np.linalg.norm(area_vectors.sum(axis=0))) / surface_area if surface_area else 0.0
+    # |V - |V|| / |V| is two for a reversed surface, zero for outward winding.
+    orientation = 2.0 if volume < 0 else 0.0
+    if not np.isfinite([surface_area, volume, closure, dangling, *bbox_size]).all():
+        raise ValueError("mesh measurements exceed the finite numeric range")
 
     return {
         "n_vertices": n_vertices,
@@ -262,15 +1018,23 @@ def mesh_topology_facts(vertices, triangles) -> dict:
         "bbox_min": bbox_min.tolist(),
         "bbox_max": bbox_max.tolist(),
         "bbox_size": bbox_size.tolist(),
-        "boundary_edges": boundary_edges,
+        "boundary_edges": len(boundary),
         "non_manifold_edges": non_manifold_edges,
-        "is_watertight": is_watertight,
-        "euler_characteristic": int(n_vertices - n_edges + n_triangles),
+        "is_watertight": len(boundary) == 0 and non_manifold_edges == 0,
+        "euler_characteristic": n_vertices - n_edges + n_triangles,
+        "signed_volume_m3": volume,
+        "flux_enclosure_error": max(closure, orientation),
+        "dangling_edge_length_m": float(dangling),
+        **_self_intersections(tree),
     }
 
 
 def sample_mesh_surface(vertices, triangles, n_samples: int, seed: int = 0) -> np.ndarray:
     """Deterministically sample ``n_samples`` points uniformly by triangle area."""
+    return _sample_mesh_surface_with_faces(vertices, triangles, n_samples, seed)[0]
+
+
+def _sample_mesh_surface_with_faces(vertices, triangles, n_samples, seed=0):
     verts, tris = _validate_mesh_arrays(vertices, triangles)
     if isinstance(n_samples, bool) or not isinstance(n_samples, int) or n_samples < 1:
         raise ValueError("n_samples must be an integer >= 1")
@@ -293,7 +1057,7 @@ def sample_mesh_surface(vertices, triangles, n_samples: int, seed: int = 0) -> n
     w1 = s1 * (1.0 - r2)
     w2 = s1 * r2
     pts = w0[:, None] * v0[tri_idx] + w1[:, None] * v1[tri_idx] + w2[:, None] * v2[tri_idx]
-    return pts.astype(np.float64)
+    return pts.astype(np.float64), tri_idx
 
 
 def umeyama_sim3(src, dst, weights=None) -> dict:
@@ -349,18 +1113,22 @@ def umeyama_sim3(src, dst, weights=None) -> dict:
 def _nearest_indices_and_dists(
     src: np.ndarray, dst: np.ndarray, chunk_size: int = 512
 ) -> tuple[np.ndarray, np.ndarray]:
-    dst_sq = np.sum(dst * dst, axis=1)
+    # Subtract a common origin before the squared-distance identity. In world
+    # coordinates, cancellation can make unrelated samples look coincident.
+    origin = dst[0]
+    local_dst = dst - origin
+    dst_sq = np.sum(local_dst * local_dst, axis=1)
     n = len(src)
     indices = np.empty(n, dtype=np.int64)
     dists = np.empty(n, dtype=np.float64)
     for start in range(0, n, chunk_size):
         end = min(start + chunk_size, n)
-        block = src[start:end]
+        block = src[start:end] - origin
         block_sq = np.sum(block * block, axis=1, keepdims=True)
-        d2 = np.maximum(block_sq + dst_sq[None, :] - 2.0 * (block @ dst.T), 0.0)
+        d2 = np.maximum(block_sq + dst_sq[None, :] - 2.0 * (block @ local_dst.T), 0.0)
         nn = np.argmin(d2, axis=1)
         indices[start:end] = nn
-        dists[start:end] = np.linalg.norm(block - dst[nn], axis=1)
+        dists[start:end] = np.linalg.norm(src[start:end] - dst[nn], axis=1)
     return indices, dists
 
 
@@ -442,6 +1210,85 @@ def _dist_summary(values: np.ndarray) -> dict[str, float]:
     }
 
 
+def _distance_metrics(d_t2r, d_r2t, thresholds):
+    """Use the same directional conventions for sample and surface distances."""
+    t2r, r2t = _dist_summary(d_t2r), _dist_summary(d_r2t)
+    chamfer_l1_m = 0.5 * (t2r["mean"] + r2t["mean"])
+    chamfer_l2_m = 0.5 * (float(np.mean(d_t2r ** 2)) + float(np.mean(d_r2t ** 2)))
+
+    f_scores: dict[str, dict[str, float]] = {}
+    for tau in thresholds:
+        precision = float(np.mean(d_r2t <= tau))
+        recall = float(np.mean(d_t2r <= tau))
+        denom = precision + recall
+        f1 = float(2.0 * precision * recall / denom) if denom > 0.0 else 0.0
+        f_scores[f"{tau:g}"] = {
+            "threshold_m": tau,
+            "precision": precision,
+            "recall": recall,
+            "f1": f1,
+        }
+
+    return {
+        "truth_to_recon": t2r,
+        "recon_to_truth": r2t,
+        "chamfer_l1_m": chamfer_l1_m,
+        "chamfer_l2_m": chamfer_l2_m,
+        "hausdorff_p95_m": max(t2r["p95"], r2t["p95"]),
+        "hausdorff_max_m": max(t2r["max"], r2t["max"]),
+        "f_scores": f_scores,
+    }
+
+
+def _surface_metrics(truth, recon, truth_pts, recon_pts, truth_tri_idx, recon_tri_idx, thresholds):
+    d_t2r, _, r_face = recon.closest_points(truth_pts)
+    d_r2t, _, t_face = truth.closest_points(recon_pts)
+    if np.any(r_face < 0) or np.any(t_face < 0):
+        raise ValueError("cannot compute finite point-to-surface distances")
+
+    def agreement(src, src_face, dst, dst_face):
+        a = src.fn[src._tri_idx[src_face]]
+        b = dst.fn[dst._tri_idx[dst_face]]
+        return float(np.clip(np.abs(_dot(a, b)), 0, 1).mean())
+
+    t2r = agreement(truth, truth_tri_idx, recon, r_face)
+    r2t = agreement(recon, recon_tri_idx, truth, t_face)
+    return {
+        "point_to_surface": _distance_metrics(d_t2r, d_r2t, thresholds),
+        "normal_consistency": 0.5 * (t2r + r2t),
+        "normal_consistency_details": {"truth_to_recon_mean": t2r, "recon_to_truth_mean": r2t},
+    }
+
+
+def _volumetric_metrics(truth, recon, resolution=20):
+    """Estimate volumetric IoU on the same union-box cell centers for both meshes."""
+    lo = np.minimum(truth._verts.min(axis=0), recon._verts.min(axis=0))
+    hi = np.maximum(truth._verts.max(axis=0), recon._verts.max(axis=0))
+    span = hi - lo
+    # Give a flat domain two distinct sides, including at large world offsets.
+    padding = np.maximum(span.max() * 1e-6, resolution * _EPS * np.abs(lo))
+    padding = np.where(span == 0, padding, 0.0)
+    cells = np.indices((resolution,) * 3).reshape(3, -1).T
+    grid = (lo - padding) + ((cells + 0.5) / resolution) * (span + 2 * padding)
+    a = truth.is_inside(grid)
+    b = a if recon is truth else recon.is_inside(grid)
+    intersection = int(np.count_nonzero(a & b))
+    union = int(np.count_nonzero(a | b))
+    return {
+        "volumetric_iou": intersection / union if union else 0.0,
+        "volumetric_iou_details": {
+            "grid_resolution": resolution,
+            "grid_points": len(grid),
+            "truth_inside": int(a.sum()),
+            "recon_inside": int(b.sum()),
+            "intersection": intersection,
+            "union": union,
+            "truth_closed_manifold": truth.is_closed_manifold,
+            "recon_closed_manifold": recon.is_closed_manifold,
+        },
+    }
+
+
 def evaluate_mesh_pair(
     truth_v,
     truth_f,
@@ -465,17 +1312,14 @@ def evaluate_mesh_pair(
     tv, tf = _validate_mesh_arrays(truth_v, truth_f)
     rv, rf = _validate_mesh_arrays(recon_v, recon_f)
 
-    truth_topo = mesh_topology_facts(tv, tf)
-    recon_topo = mesh_topology_facts(rv, rf)
-
     same_mesh = (
         tv.shape == rv.shape
         and tf.shape == rf.shape
         and np.array_equal(tv, rv)
         and np.array_equal(tf, rf)
     )
-    truth_pts = sample_mesh_surface(tv, tf, n_samples, seed=seed)
-    recon_pts = sample_mesh_surface(rv, rf, n_samples, seed=seed if same_mesh else seed + 1)
+    truth_pts, truth_tri_idx = _sample_mesh_surface_with_faces(tv, tf, n_samples, seed)
+    recon_pts, recon_tri_idx = _sample_mesh_surface_with_faces(rv, rf, n_samples, seed if same_mesh else seed + 1)
 
     if align == "sim3":
         fit = _align_meshes_sim3(recon_pts, truth_pts)
@@ -493,26 +1337,18 @@ def evaluate_mesh_pair(
         recon_pts_eval = recon_pts
         rv_eval = rv
 
-    _, d_t2r = _nearest_indices_and_dists(truth_pts, recon_pts_eval)
-    _, d_r2t = _nearest_indices_and_dists(recon_pts_eval, truth_pts)
-
-    chamfer_l1_m = 0.5 * (float(np.mean(d_t2r)) + float(np.mean(d_r2t)))
-    chamfer_l2_m = 0.5 * (float(np.mean(d_t2r ** 2)) + float(np.mean(d_r2t ** 2)))
-    hausdorff_p95_m = max(float(np.quantile(d_t2r, 0.95)), float(np.quantile(d_r2t, 0.95)))
-    hausdorff_max_m = max(float(np.max(d_t2r)), float(np.max(d_r2t)))
-
-    f_scores: dict[str, dict[str, float]] = {}
-    for tau in thresholds:
-        precision = float(np.mean(d_r2t <= tau))
-        recall = float(np.mean(d_t2r <= tau))
-        denom = precision + recall
-        f1 = float(2.0 * precision * recall / denom) if denom > 0.0 else 0.0
-        f_scores[f"{tau:g}"] = {
-            "threshold_m": tau,
-            "precision": precision,
-            "recall": recall,
-            "f1": f1,
-        }
+    truth_bvh = MeshBVH(tv, tf)
+    truth_topo = _topology_facts(truth_bvh)
+    if same_mesh and align == "none":
+        recon_bvh, recon_topo = truth_bvh, truth_topo.copy()
+        d_t2r = d_r2t = np.zeros(n_samples)
+    else:
+        # Preserve the raw reconstruction's topology and metric extents.
+        # The new surface and volume comparisons use the aligned geometry.
+        recon_bvh = MeshBVH(rv_eval, rf)
+        recon_topo = _topology_facts(recon_bvh) if align == "none" else mesh_topology_facts(rv, rf)
+        _, d_t2r = _nearest_indices_and_dists(truth_pts, recon_pts_eval)
+        _, d_r2t = _nearest_indices_and_dists(recon_pts_eval, truth_pts)
 
     t_size = np.asarray(truth_topo["bbox_size"], dtype=np.float64)
     r_size = rv_eval.max(axis=0) - rv_eval.min(axis=0)
@@ -524,17 +1360,14 @@ def evaluate_mesh_pair(
     }
     bbox_ratio["diag"] = float(r_diag / t_diag) if t_diag > 1e-12 else None
 
-    return {
+    report = {
         "schema": SCHEMA_VERSION,
         "n_samples": n_samples,
-        "seed": seed,
-        "truth_to_recon": _dist_summary(d_t2r),
-        "recon_to_truth": _dist_summary(d_r2t),
-        "chamfer_l1_m": chamfer_l1_m,
-        "chamfer_l2_m": chamfer_l2_m,
-        "hausdorff_p95_m": hausdorff_p95_m,
-        "hausdorff_max_m": hausdorff_max_m,
-        "f_scores": f_scores,
+        "seed": int(seed),
+        **_distance_metrics(d_t2r, d_r2t, thresholds),
+        **_surface_metrics(truth_bvh, recon_bvh, truth_pts, recon_pts_eval,
+                           truth_tri_idx, recon_tri_idx, thresholds),
+        **_volumetric_metrics(truth_bvh, recon_bvh),
         "bbox_ratio": bbox_ratio,
         "topology": {"truth": truth_topo, "recon": recon_topo},
         "alignment": {
@@ -545,6 +1378,9 @@ def evaluate_mesh_pair(
             "translation": t.tolist(),
         },
     }
+    # Apply the same finite-number contract to library callers as to the CLI.
+    json.dumps(report, allow_nan=False)
+    return report
 
 
 def _build_parser() -> argparse.ArgumentParser:

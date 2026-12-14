@@ -3,8 +3,7 @@
 Pure stdlib + NumPy implementation that loads a triangle mesh (OBJ), renders
 exact pinhole views matching ``evaluate_truth_assets.camera_rays()`` pixel
 centers ``(xs + 0.5, ys + 0.5)`` and camera-forward ``depth_z`` in meters, and
-writes ``lingshu.independent-reconstruction-truth/1`` truth suites without
-requiring Blender, Open3D, Pillow, SciPy, trimesh, or Atta.
+writes ``lingshu.independent-reconstruction-truth/1`` truth suites.
 """
 
 from __future__ import annotations
@@ -150,24 +149,293 @@ def write_rgba_png(path, rgba) -> None:
     tmp.replace(out_path)
 
 
-def _clip_triangle_near_z(a: np.ndarray, b: np.ndarray, c: np.ndarray, z_near: float) -> np.ndarray | None:
-    """Clip a 3D triangle in camera coordinates to the half-space z >= z_near."""
-    poly = [a, b, c]
-    clipped: list[np.ndarray] = []
-    n = len(poly)
-    for i in range(n):
-        cur = poly[i]
-        nxt = poly[(i + 1) % n]
-        cur_in = cur[2] >= z_near
-        nxt_in = nxt[2] >= z_near
-        if cur_in:
-            clipped.append(cur)
-        if cur_in != nxt_in:
-            alpha = (z_near - cur[2]) / (nxt[2] - cur[2])
-            clipped.append(cur + alpha * (nxt - cur))
-    if len(clipped) < 3:
-        return None
-    return np.asarray(clipped, dtype=np.float64)
+# Kept local to both standalone tools so loading either by filename works.
+_BINS = 8
+_PACKET = 4096
+_PAIR_LIMIT = 65536
+_EPS = np.finfo(np.float64).eps
+_BARY_TOL = -1e-9
+
+
+def _dot(x, y):
+    return np.einsum("...i,...i->...", x, y)
+
+
+def _vectors(values, name):
+    array = np.asarray(values, dtype=np.float64)
+    if array.ndim == 1 and array.size in (0, 3):
+        array = array.reshape(-1, 3)
+    if array.ndim != 2 or array.shape[1] != 3 or not np.isfinite(array).all():
+        raise ValueError(f"{name} must contain finite (N, 3) vectors")
+    return np.ascontiguousarray(array)
+
+
+def _ranges(starts, sizes):
+    """Flatten node ranges, also returning the owner of each triangle."""
+    owner = np.repeat(np.arange(len(starts)), sizes)
+    offsets = np.cumsum(sizes) - sizes
+    return owner, np.arange(len(owner)) + (starts - offsets)[owner]
+
+
+def _half_area(extent):
+    x, y, z = np.moveaxis(extent, -1, 0)
+    return x * y + y * z + z * x
+
+
+def _partition(order, starts, sizes, centers, lo, hi):
+    """Choose one eight-bin SAH split per pending node in this tree level."""
+    owner, slots = _ranges(starts, sizes)
+    ids = order[slots]
+    offsets = np.cumsum(sizes) - sizes
+    xyz = centers[ids]
+    low = np.minimum.reduceat(xyz, offsets, axis=0)
+    span = np.maximum.reduceat(xyz, offsets, axis=0) - low
+    axis = span.argmax(axis=1)
+    rows = np.arange(len(starts))
+    width = span[rows, axis]
+    coord = xyz[np.arange(len(ids)), axis[owner]]
+    delta = coord - low[rows, axis][owner]
+    bins = (delta / np.where(width > 0, width, 1.0)[owner] * _BINS).astype(np.intp)
+    keys = _BINS * owner + np.clip(bins, 0, _BINS - 1)
+    grouped = ids[np.argsort(keys, kind="stable")]
+
+    # Reduce occupied bins only, then scan prefix and suffix boxes for all cuts.
+    counts = np.bincount(keys, minlength=len(rows) * _BINS)
+    used = counts > 0
+    first = (counts.cumsum() - counts)[used]
+    lower = np.full((len(counts), 3), np.inf)
+    upper = np.full_like(lower, -np.inf)
+    lower[used] = np.minimum.reduceat(lo[grouped], first, axis=0)
+    upper[used] = np.maximum.reduceat(hi[grouped], first, axis=0)
+    lower = lower.reshape(-1, _BINS, 3)
+    upper = upper.reshape(-1, _BINS, 3)
+
+    def prefix_area(low, high):
+        extent = np.maximum.accumulate(high, axis=1) - np.minimum.accumulate(low, axis=1)
+        return _half_area(np.maximum(extent[:, :-1], 0.0))
+
+    left = prefix_area(lower, upper)
+    right = prefix_area(lower[:, ::-1], upper[:, ::-1])[:, ::-1]
+    n = counts.reshape(-1, _BINS).cumsum(axis=1)[:, :-1]
+    cost = n * left + (sizes[:, None] - n) * right
+    cost[(n == 0) | (n == sizes[:, None])] = np.inf
+    cut = cost.argmin(axis=1)
+    count = n[rows, cut]
+    # Empty bins repeat the same cut. Only distinct optimal partitions tie.
+    tied = ((cost == cost[rows, cut, None]) & (n != count[:, None])).any(axis=1)
+    median = tied | (np.minimum(count, sizes - count) * 32 < sizes)
+    if median.any():
+        count[median] = sizes[median] // 2
+        select = median[owner] & (width[owner] > 0)
+        grouped[select] = ids[select][np.lexsort((coord[select], owner[select]))]
+    order[slots] = grouped
+    return starts + count
+
+
+class MeshBVH:
+    """Flat triangle hierarchy. Public face indices refer to the input order."""
+
+    def __init__(self, vertices, triangles, *, leaf_size=12):
+        verts, faces = _validate_mesh_arrays(vertices, triangles)
+        if isinstance(leaf_size, bool) or not isinstance(leaf_size, (int, np.integer)) or leaf_size < 1:
+            raise ValueError("leaf_size must be a positive integer")
+        self.leaf_size = int(leaf_size)
+        self.n_tris = n = len(faces)
+        a, b, c = (verts[col] for col in faces.T)
+        lo = np.minimum(np.minimum(a, b), c)
+        hi = np.maximum(np.maximum(a, b), c)
+        e1, e2 = b - a, c - a
+        centers = (a - a[0]) + (e1 + e2) / 3.0
+        order = np.arange(n)
+
+        # Allocate consecutive sibling nodes. Each node owns a half-open range.
+        start = np.empty(2 * n, dtype=np.intp)
+        end = np.empty_like(start)
+        left = np.full_like(start, -1)
+        start[0], end[0] = 0, n
+        used = 1
+        level = np.array([0])
+        parents = []
+        while len(level):
+            size = end[level] - start[level]
+            nodes = level[size > self.leaf_size]
+            if not len(nodes):
+                break
+            parents.append(nodes)
+            mid = _partition(order, start[nodes], end[nodes] - start[nodes], centers, lo, hi)
+            level = np.arange(used, used + 2 * len(nodes))
+            used += len(level)
+            lchild, rchild = level[::2], level[1::2]
+            left[nodes] = lchild
+            start[lchild], end[lchild] = start[nodes], mid
+            start[rchild], end[rchild] = mid, end[nodes]
+
+        self.tri_start, self.tri_end = start[:used].copy(), end[:used].copy()
+        self.left = left[:used].copy()
+        self.right = np.where(self.left < 0, -1, self.left + 1)
+        self.faces_orig_idx = order
+        self.tmin, self.tmax = lo[order], hi[order]
+        self.v0, self.e1, self.e2 = a[order], e1[order], e2[order]
+        self.cross = np.cross(self.e1, self.e2)
+        self._valid_face = np.any(self.cross != 0, axis=1)
+        self._e1_sq = _dot(self.e1, self.e1)
+        lengths = np.linalg.norm(self.cross, axis=1)
+        self.fn = self.cross / np.where(lengths > 0, lengths, 1.0)[:, None]
+
+        leaves = np.flatnonzero(self.left < 0)
+        leaves = leaves[np.argsort(self.tri_start[leaves])]
+        first = self.tri_start[leaves]
+        self.bmin = np.empty((used, 3))
+        self.bmax = np.empty_like(self.bmin)
+        self.bmin[leaves] = np.minimum.reduceat(self.tmin, first, axis=0)
+        self.bmax[leaves] = np.maximum.reduceat(self.tmax, first, axis=0)
+        for nodes in reversed(parents):
+            lchild, rchild = self.left[nodes], self.right[nodes]
+            self.bmin[nodes] = np.minimum(self.bmin[lchild], self.bmin[rchild])
+            self.bmax[nodes] = np.maximum(self.bmax[lchild], self.bmax[rchild])
+        # Two weights can be slightly negative in a valid boundary hit.
+        self._box_pad = (-2 * _BARY_TOL) * (self.bmax - self.bmin)
+
+    def _expand(self, rows, nodes):
+        """Stream bounded (query, triangle) arrays even for oversized leaves."""
+        starts = self.tri_start[nodes]
+        sizes = self.tri_end[nodes] - starts
+        total = int(sizes.sum())
+        if total <= _PAIR_LIMIT:
+            owner, tri = _ranges(starts, sizes)
+            yield rows[owner], tri
+            return
+        ends = sizes.cumsum()
+        for first in range(0, total, _PAIR_LIMIT):
+            pos = np.arange(first, min(first + _PAIR_LIMIT, total))
+            owner = np.searchsorted(ends, pos, side="right")
+            yield rows[owner], self.tri_end[nodes[owner]] + pos - ends[owner]
+
+    def _walk(self, rows, bound, best):
+        """Descend the nearer child for each query, deferring the other one."""
+        root = np.zeros_like(rows)
+        stack = [(rows, root, bound(rows, root))]
+        while stack:
+            # Pack small deferred subtrees and recheck against tightened bounds.
+            batch = [stack.pop()]
+            size = len(batch[0][0])
+            while stack and size < _PACKET:
+                batch.append(stack.pop())
+                size += len(batch[-1][0])
+            rows, nodes, lower = (np.concatenate(x) for x in zip(*batch))
+            if size > _PACKET:
+                stack.append((rows[_PACKET:], nodes[_PACKET:], lower[_PACKET:]))
+                rows, nodes, lower = rows[:_PACKET], nodes[:_PACKET], lower[:_PACKET]
+            keep = np.isfinite(lower) & (lower <= best[rows])
+            rows, nodes = rows[keep], nodes[keep]
+            leaves = []
+            while len(rows):
+                left = self.left[nodes]
+                leaf = left < 0
+                if leaf.any():
+                    leaves.append((rows[leaf], nodes[leaf]))
+                    rows, left = rows[~leaf], left[~leaf]
+                    if not len(rows):
+                        break
+                right = left + 1
+                a, b = bound(np.tile(rows, 2), np.concatenate((left, right))).reshape(2, -1)
+                near, far = np.minimum(a, b), np.maximum(a, b)
+                take = np.isfinite(far) & (far <= best[rows])
+                if take.any():
+                    stack.append((rows[take], np.where(a <= b, right, left)[take], far[take]))
+                take = np.isfinite(near) & (near <= best[rows])
+                rows, nodes = rows[take], np.where(a <= b, left, right)[take]
+            if leaves:
+                yield from self._expand(*(np.concatenate(x) for x in zip(*leaves)))
+
+    def _winners(self, rows, tri, values, best, faces):
+        """Reduce repeated rows in place, breaking equal-distance ties by input ID."""
+        improved = (values < best[rows]) | ((values == best[rows]) & (faces[rows] < 0))
+        faces[rows[improved]] = self.n_tris
+        np.minimum.at(best, rows, values)
+        pick = np.flatnonzero(values == best[rows])
+        original = self.faces_orig_idx[tri[pick]]
+        np.minimum.at(faces, rows[pick], original)
+        return pick[original == faces[rows[pick]]]
+
+    def raycast_first(self, origins, dirs, t_min=1e-6):
+        """Return nearest t > t_min and input face ID, or (+inf, -1) on a miss."""
+        origins = _vectors(origins, "origins")
+        dirs = _vectors(dirs, "dirs")
+        t_min = float(t_min)
+        if len(origins) != len(dirs) or not math.isfinite(t_min):
+            raise ValueError("expected one direction per origin and a finite t_min")
+        best = np.full(len(dirs), np.inf)
+        faces = np.full(len(dirs), -1, dtype=np.int32)
+        bary_tol = _BARY_TOL
+        with np.errstate(divide="ignore", over="ignore"):
+            inv = 1.0 / dirs
+
+        # A pinhole view shares one origin. Reuse its slab offsets and the
+        # direction-independent parts of Möller–Trumbore across the image.
+        # Avoid a linear pass over a large mesh for a handful of rays.
+        shared = len(origins) * self.leaf_size >= self.n_tris and np.all(origins == origins[0])
+        lower, upper = self.bmin, self.bmax
+        if shared:
+            lower, upper = lower - origins[0] - self._box_pad, upper - origins[0] + self._box_pad
+            offset = origins[0] - self.v0
+            qvec = np.cross(offset, self.e1)
+            t_num = _dot(self.e2, qvec)
+
+        def entry(rows, nodes):
+            reciprocal = inv.take(rows, axis=0)
+            lo, hi = lower.take(nodes, axis=0), upper.take(nodes, axis=0)
+            if not shared:
+                o, margin = origins.take(rows, axis=0), self._box_pad.take(nodes, axis=0)
+                lo, hi = lo - o - margin, hi - o + margin
+            with np.errstate(invalid="ignore"):
+                a, b = lo * reciprocal, hi * reciprocal
+            # On a parallel slab boundary, 0 * inf makes BOTH ends NaN
+            # after minimum/maximum. Ignore that axis in both reductions.
+            x, y, z = np.minimum(a, b).T
+            near = np.fmax(np.fmax(x, y), np.fmax(z, t_min))
+            x, y, z = np.maximum(a, b).T
+            far = np.fmin(np.fmin(x, y), np.fmin(z, np.inf))
+            return np.where(near <= far, near, np.inf)
+
+        def intersect(rows, tri=None):
+            # Paired BVH candidates, or broadcast a packet against every face
+            # when the mesh is tiny. Use the same two-sided test for both.
+            def select(values):
+                return values if tri is None else values.take(tri, axis=0)
+
+            d = dirs[rows]
+            e1, e2 = select(self.e1), select(self.e2)
+            h = np.cross(d, e2)
+            det = _dot(e1, h)
+            valid = np.abs(det) > 8 * _EPS * np.sqrt(select(self._e1_sq) * _dot(h, h))
+            valid &= select(self._valid_face)
+            inv_det = np.divide(1.0, det, out=np.zeros_like(det), where=valid)
+            if shared:
+                s, q, numerator = select(offset), select(qvec), select(t_num)
+            else:
+                s = origins[rows] - select(self.v0)
+                q = np.cross(s, e1)
+                numerator = _dot(e2, q)
+            u = _dot(s, h) * inv_det
+            v = _dot(d, q) * inv_det
+            t = numerator * inv_det
+            valid &= (u >= bary_tol) & (v >= bary_tol) & (u + v <= 1.0 - bary_tol)
+            return t, valid & (t > t_min)
+
+        for first in range(0, len(dirs), _PACKET):
+            end = min(first + _PACKET, len(dirs))
+            if self.n_tris <= 32:
+                t, hits = intersect((slice(first, end), None))
+                rows, tri = np.nonzero(hits)
+                self._winners(rows + first, tri, t[rows, tri], best, faces)
+                continue
+            for rows, tri in self._walk(np.arange(first, end), entry, best):
+                t, valid = intersect(rows, tri)
+                valid &= t <= best[rows]
+                if valid.any():
+                    self._winners(rows[valid], tri[valid], t[valid], best, faces)
+        return best, faces
 
 
 def _validate_camera(camera: dict) -> tuple[int, int, np.ndarray, np.ndarray, np.ndarray]:
@@ -203,8 +471,12 @@ def render_mesh_view(
     light_dir=None,
     base_rgb=(180, 190, 200),
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Render an exact pixel-center pinhole view returning (rgba, depth_z, mask)."""
-    verts, tris = _validate_mesh_arrays(vertices, triangles)
+    """Return (rgba, depth_z, mask) with float64 hits before float32 file storage."""
+    tree = MeshBVH(vertices, triangles)
+    return _render_view(tree, camera, light_dir, base_rgb)
+
+
+def _render_view(tree, camera, light_dir=None, base_rgb=(180, 190, 200)):
     width, height, k, r, t = _validate_camera(camera)
 
     rgb_base = np.asarray(base_rgb, dtype=np.float64)
@@ -220,102 +492,24 @@ def render_mesh_view(
     light_norm = float(np.linalg.norm(light_world))
     if light_norm <= 1e-12:
         raise ValueError("light_dir must be non-zero")
-    light_cam = r @ (light_world / light_norm)
-
-    k_inv = np.linalg.inv(k)
+    # Match camera_rays(), including its float32 world-ray representation.
+    # Directions have unit camera-forward component and must stay unnormalized.
     ys, xs = np.mgrid[:height, :width]
-    pix = np.stack((xs + 0.5, ys + 0.5, np.ones((height, width), dtype=np.float64)), axis=-1)
-    d_cam = pix @ k_inv.T
+    pixels = np.column_stack((xs.ravel() + 0.5, ys.ravel() + 0.5, np.ones(height * width)))
+    directions = (pixels @ np.linalg.inv(k).T @ r).astype(np.float32)
+    center = -r.T @ t
+    origins = np.broadcast_to(center.astype(np.float32), directions.shape)
+    hits, faces = tree.raycast_first(origins, directions, t_min=1e-6)
 
-    v_cam = verts @ r.T + t
-    tri_v = v_cam[tris]
-    a = tri_v[:, 0, :]
-    b = tri_v[:, 1, :]
-    c = tri_v[:, 2, :]
-
-    e1 = b - a
-    e2 = c - a
-    n_tri = np.cross(e1, e2)
-    norm_n = np.linalg.norm(n_tri, axis=1)
-    num_t = np.einsum("ij,ij->i", a, n_tri)
-    c0 = np.cross(b, c)
-    c1 = np.cross(c, a)
-    c2 = np.cross(a, b)
-
-    z_near = 1e-6
-    tri_z = tri_v[:, :, 2]
-    all_in_front = np.all(tri_z > z_near, axis=1)
-    any_in_front = np.any(tri_z > z_near, axis=1)
-    non_degenerate = norm_n > 1e-18
-    candidate = any_in_front & non_degenerate
-
-    m_tris = len(tris)
-    x_min = np.full(m_tris, width, dtype=np.int64)
-    x_max = np.full(m_tris, -1, dtype=np.int64)
-    y_min = np.full(m_tris, height, dtype=np.int64)
-    y_max = np.full(m_tris, -1, dtype=np.int64)
-
-    fast_mask = candidate & all_in_front
-    if np.any(fast_mask):
-        proj = tri_v[fast_mask] @ k.T
-        px = proj[:, :, 0] / proj[:, :, 2]
-        py = proj[:, :, 1] / proj[:, :, 2]
-        x_min[fast_mask] = np.maximum(0, np.floor(px.min(axis=1) - 0.5).astype(np.int64) - 1)
-        x_max[fast_mask] = np.minimum(width - 1, np.ceil(px.max(axis=1) - 0.5).astype(np.int64) + 1)
-        y_min[fast_mask] = np.maximum(0, np.floor(py.min(axis=1) - 0.5).astype(np.int64) - 1)
-        y_max[fast_mask] = np.minimum(height - 1, np.ceil(py.max(axis=1) - 0.5).astype(np.int64) + 1)
-
-    straddle_indices = np.flatnonzero(candidate & ~all_in_front)
-    for idx in straddle_indices:
-        poly = _clip_triangle_near_z(a[idx], b[idx], c[idx], z_near)
-        if poly is None:
-            continue
-        proj = poly @ k.T
-        px = proj[:, 0] / proj[:, 2]
-        py = proj[:, 1] / proj[:, 2]
-        x_min[idx] = max(0, int(math.floor(float(px.min()) - 0.5)) - 1)
-        x_max[idx] = min(width - 1, int(math.ceil(float(px.max()) - 0.5)) + 1)
-        y_min[idx] = max(0, int(math.floor(float(py.min()) - 0.5)) - 1)
-        y_max[idx] = min(height - 1, int(math.ceil(float(py.max()) - 0.5)) + 1)
-
-    active_indices = np.flatnonzero(candidate & (x_min <= x_max) & (y_min <= y_max))
-
-    n_unit = np.zeros_like(n_tri)
-    n_unit[non_degenerate] = n_tri[non_degenerate] / norm_n[non_degenerate, None]
-    flip = np.einsum("ij,ij->i", n_unit, a) > 0
-    n_face = np.where(flip[:, None], -n_unit, n_unit)
-    shade = 0.35 + 0.65 * np.clip(n_face @ light_cam, 0.0, 1.0)
-
-    depth_buf = np.full((height, width), np.inf, dtype=np.float64)
-    tri_id_buf = np.full((height, width), -1, dtype=np.int32)
-    bary_tol = -1e-9
-
-    for idx in active_indices:
-        y0, y1 = int(y_min[idx]), int(y_max[idx])
-        x0, x1 = int(x_min[idx]), int(x_max[idx])
-        rays = d_cam[y0:y1 + 1, x0:x1 + 1]
-        w0 = rays @ c0[idx]
-        w1 = rays @ c1[idx]
-        w2 = rays @ c2[idx]
-        denom = w0 + w1 + w2
-        valid_d = np.abs(denom) > 1e-12 * norm_n[idx]
-        inv_d = np.where(valid_d, 1.0 / np.where(valid_d, denom, 1.0), 0.0)
-        u0 = w0 * inv_d
-        u1 = w1 * inv_d
-        u2 = w2 * inv_d
-        t_hit = num_t[idx] * inv_d
-        hit = valid_d & (u0 >= bary_tol) & (u1 >= bary_tol) & (u2 >= bary_tol) & (t_hit > z_near)
-        if not np.any(hit):
-            continue
-        sub_depth = depth_buf[y0:y1 + 1, x0:x1 + 1]
-        closer = hit & (t_hit < sub_depth)
-        if np.any(closer):
-            sub_depth[closer] = t_hit[closer]
-            tri_id_buf[y0:y1 + 1, x0:x1 + 1][closer] = idx
-
+    # Orient the shading normal toward the eye, as in the camera-space view.
+    flip = _dot(tree.fn, tree.v0 - center) > 0
+    intensity = (tree.fn @ (light_world / light_norm)) * np.where(flip, -1.0, 1.0)
+    shade = np.empty(tree.n_tris)
+    shade[tree.faces_orig_idx] = 0.35 + 0.65 * np.clip(intensity, 0.0, 1.0)
+    tri_id_buf = faces.reshape(height, width)
     fg = tri_id_buf >= 0
     mask = fg.astype(np.uint8)
-    depth_z = np.where(fg, depth_buf, np.nan).astype(np.float32)
+    depth_z = np.where(fg, hits.reshape(height, width), np.nan)
     rgba = np.zeros((height, width, 4), dtype=np.uint8)
     if np.any(fg):
         fg_shades = shade[tri_id_buf[fg]][:, None]
@@ -497,6 +691,7 @@ def generate_truth_scene(
     images_dir.mkdir(parents=True, exist_ok=True)
 
     geometry = _save_mesh_assets(truth_dir, verts, tris)
+    tree = MeshBVH(verts, tris)
     cameras: list[dict] = []
     angles = np.linspace(-float(arc_radians), float(arc_radians), views)
     for index, angle in enumerate(angles):
@@ -520,11 +715,11 @@ def generate_truth_scene(
             "intrinsics": intrinsics,
             "cam_from_world": cam_from_world.tolist(),
         }
-        rgba, depth_z, mask = render_mesh_view(verts, tris, record)
+        rgba, depth_z, mask = _render_view(tree, record)
         name = f"view-{index:03d}.png"
         depth_rel = f"truth/depth/view-{index:03d}.npz"
         write_rgba_png(images_dir / name, rgba)
-        np.savez_compressed(out_path / depth_rel, depth_z=depth_z, mask=mask.astype(np.uint8))
+        np.savez_compressed(out_path / depth_rel, depth_z=depth_z.astype(np.float32), mask=mask)
         record.update(image=name, depth=depth_rel, foreground_pixels=int(mask.sum()))
         cameras.append(record)
 
