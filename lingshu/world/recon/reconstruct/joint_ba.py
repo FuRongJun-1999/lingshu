@@ -42,14 +42,71 @@ class JointBAError(ValueError):
     """输入或参数非法。"""
 
 
+def _parameter(value: Any, name: str, *, allow_zero: bool = False) -> float:
+    if (isinstance(value, (bool, np.bool_, np.timedelta64))
+            or not isinstance(value, (int, float, np.integer, np.floating))):
+        raise JointBAError(f"{name} 必须是有限实数")
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise JointBAError(f"{name} 超出浮点范围") from exc
+    if not math.isfinite(number) or number < 0.0 or (number == 0.0 and not allow_zero):
+        limit = ">= 0" if allow_zero else "> 0"
+        raise JointBAError(f"{name} 必须有限且 {limit}")
+    return number
+
+
+def _numbers(value: Any, name: str, shape: Tuple[Optional[int], ...]) -> Array:
+    try:
+        raw = np.asarray(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise JointBAError(f"{name} 必须是规则数值数组") from exc
+    if raw.ndim != len(shape) or any(n is not None and n != m for n, m in zip(shape, raw.shape)):
+        raise JointBAError(f"{name} 的形状必须是 {shape}")
+    if raw.dtype.kind not in "iuf" or (not isinstance(value, np.ndarray) and any(
+            isinstance(x, (bool, np.bool_)) for x in np.asarray(value, dtype=object).flat)):
+        raise JointBAError(f"{name} 必须是非布尔实数数组")
+    arr = raw.astype(np.float64, copy=False)
+    if not np.isfinite(arr).all():
+        raise JointBAError(f"{name} 必须是有限实数")
+    return arr
+
+
+def _rotation(value: Array, name: str) -> Array:
+    R = _numbers(value, name, (3, 3))
+    with np.errstate(over="ignore", invalid="ignore"):
+        if (not np.allclose(R.T @ R, np.eye(3), atol=1e-4, rtol=0.0)
+                or abs(float(np.linalg.det(R)) - 1.0) > 1e-3):
+            raise JointBAError(f"{name} 必须是行列式为 +1 的正交旋转矩阵")
+    return R
+
+
 def rodrigues(omega: Array) -> Array:
-    w = np.asarray(omega, dtype=np.float64)
-    th = float(np.linalg.norm(w))
-    if th < 1e-12:
+    w = _numbers(omega, "omega", (3,))
+    th = math.hypot(*w)
+    if not math.isfinite(th):
+        raise JointBAError("omega 旋转角超出浮点范围")
+    if th == 0.0:
         return np.eye(3)
     k = w / th
     Kx = np.array([[0.0, -k[2], k[1]], [k[2], 0.0, -k[0]], [-k[1], k[0], 0.0]])
-    return np.eye(3) + math.sin(th) * Kx + (1.0 - math.cos(th)) * (Kx @ Kx)
+    return np.eye(3) + math.sin(th) * Kx + 2.0 * math.sin(0.5 * th) ** 2 * (Kx @ Kx)
+
+
+def _log_so3(R: Array) -> Array:
+    """旋转矩阵的主值对数，接近半周时从最大对角元所在行列恢复旋转轴。"""
+    R = _rotation(R, "R")
+    v = np.array([R[2, 1] - R[1, 2], R[0, 2] - R[2, 0], R[1, 0] - R[0, 1]])
+    s = math.hypot(*v)
+    c = float(np.trace(R)) - 1.0
+    angle = math.atan2(s, c)
+    if c >= 0.0 or s > 1e-6:
+        return v * (angle / s if s > 0.0 else 0.5)
+    i = int(np.argmax(np.diag(R)))
+    axis = R[i] + R[:, i] - c * np.eye(3)[i]
+    if axis @ v < 0.0:
+        axis = -axis
+    return axis * (angle / math.hypot(*axis))
 
 
 def tangent_basis(t: Array) -> Tuple[Array, Array]:
@@ -105,23 +162,33 @@ def joint_reproj_ba(pts1: Array, pts2: Array, pts3: Array, K: Array,
                     lam0: float = 1e-3, fd_step: float = 1e-6,
                     improvement_tol: float = 1e-12) -> Dict[str, Any]:
     """以三角化重投影（Huber）为代价，用 Gauss-Newton LM 联合优化 R2,t2,R3,t3。"""
-    p1 = np.asarray(pts1, float)
-    p2 = np.asarray(pts2, float)
-    p3 = np.asarray(pts3, float)
+    if (isinstance(iters, (bool, np.bool_, np.timedelta64))
+            or not isinstance(iters, (int, np.integer)) or iters < 0):
+        raise JointBAError("iters 必须是非负整数")
+    huber_px = _parameter(huber_px, "huber_px")
+    lam0 = _parameter(lam0, "lam0")
+    fd_step = _parameter(fd_step, "fd_step")
+    improvement_tol = _parameter(improvement_tol, "improvement_tol", allow_zero=True)
+    K = _numbers(K, "K", (3, 3))
+    if K[0, 0] <= 0.0 or K[1, 1] <= 0.0:
+        raise JointBAError("K 的 fx 和 fy 必须 > 0")
+    R2_0 = _rotation(R2, "R2")
+    R3_0 = _rotation(R3, "R3")
+    t2_0 = _numbers(t2, "t2", (3,))
+    t3_0 = _numbers(t3, "t3", (3,))
+    p1 = _numbers(pts1, "pts1", (None, 2))
+    p2 = _numbers(pts2, "pts2", (None, 2))
+    p3 = _numbers(pts3, "pts3", (None, 2))
     n = len(p1)
     if not (len(p2) == len(p3) == n):
         raise JointBAError("三视图点数不等：%d/%d/%d" % (len(p1), len(p2), len(p3)))
     if n < 8:
         return {"ok": False, "reason": "点太少（%d < 8）" % n}
     Ku = _K_up(K)
-    R2_0 = np.asarray(R2, float).copy()
-    R3_0 = np.asarray(R3, float).copy()
-    t2_0 = np.asarray(t2, float)
-    t3_0 = np.asarray(t3, float)
-    n2 = float(np.linalg.norm(t2_0))
+    n2 = math.hypot(*t2_0)
     if not math.isfinite(n2) or n2 < 1e-9:
         return {"ok": False, "reason": "t2 无有效基线，无法固定尺度"}
-    n3 = float(np.linalg.norm(t3_0))
+    n3 = math.hypot(*t3_0)
     if not math.isfinite(n3) or n3 < 1e-9:
         return {"ok": False, "reason": "t3 无有效基线"}
     t2_0 = t2_0 / n2
@@ -129,6 +196,9 @@ def joint_reproj_ba(pts1: Array, pts2: Array, pts3: Array, K: Array,
     u2, v2 = tangent_basis(t2_0)
 
     def unpack(p: Array) -> Optional[Tuple[Array, Array, Array, Array]]:
+        # 以原始旋转为基点，只对局部增量求指数，避免在 π 附近跨越对数分支。
+        if not np.isfinite(p).all():
+            return None
         R2i = rodrigues(p[0:3]) @ R2_0
         tt = t2_0 + float(p[3]) * u2 + float(p[4]) * v2
         nn = float(np.linalg.norm(tt))
@@ -144,7 +214,10 @@ def joint_reproj_ba(pts1: Array, pts2: Array, pts3: Array, K: Array,
             return None, float("inf")
         R2i, t2i, R3i, t3i = up
         Ps = [_P(Ku, np.eye(3), np.zeros(3)), _P(Ku, R2i, t2i), _P(Ku, R3i, t3i)]
-        X = _triangulate_batch(Ps, [p1, p2, p3])
+        try:
+            X = _triangulate_batch(Ps, [p1, p2, p3])
+        except np.linalg.LinAlgError:
+            return None, float("inf")
         if not np.isfinite(X).all():
             return None, float("inf")
         # ★ 只在**有效点**上归一，且**不要求先有足够内点**（v0.40 教训）；
@@ -156,12 +229,10 @@ def joint_reproj_ba(pts1: Array, pts2: Array, pts3: Array, K: Array,
             proj, z = _project_batch(P, X)
             valid = np.isfinite(proj).all(axis=1) & (z > 0)
             diff = np.where(valid[:, None], proj - uv, 0.0)
-            rn = np.linalg.norm(diff, axis=1)
-            w = np.where(
-                valid,
-                np.where(rn <= huber_px, 1.0, np.sqrt(huber_px / np.maximum(rn, 1e-12))),
-                0.0,
-            )
+            rn = np.hypot(diff[:, 0], diff[:, 1])
+            # δ > 0，因此内点的权重恰好为 1，且开方前的比值不会超过 1。
+            w = np.sqrt(huber_px / np.maximum(rn, huber_px))
+            w[~valid] = 0.0
             res_parts.append((w[:, None] * diff).ravel())
             if valid.any():
                 ro = rn[valid]

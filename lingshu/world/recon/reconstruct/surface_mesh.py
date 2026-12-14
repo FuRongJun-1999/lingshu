@@ -9,7 +9,7 @@
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Sequence, Tuple
 
 import numpy as np
 
@@ -18,6 +18,52 @@ Array = np.ndarray
 
 class SurfaceMeshError(ValueError):
     """输入或参数非法。"""
+
+
+def _array(value: Any, name: str) -> Array:
+    try:
+        return np.asarray(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise SurfaceMeshError(f"{name} 必须是规则数组") from exc
+
+
+def _triples(value: Any, name: str, *, indices: bool = False) -> Array:
+    arr = _array(value, name)
+    if arr.ndim != 2 or arr.shape[1] != 3:
+        raise SurfaceMeshError(f"{name} 必须是 (N, 3) 数组")
+    # 在混合序列的 bool 被转成整数索引或坐标前检查原始类型。
+    if not isinstance(value, np.ndarray) and any(
+            isinstance(x, (bool, np.bool_)) for x in np.asarray(value, dtype=object).flat):
+        raise SurfaceMeshError(f"{name} 不接受布尔值")
+    if indices:
+        if arr.dtype.kind not in "iu":
+            raise SurfaceMeshError("faces 必须是整数索引")
+        return arr
+    if arr.dtype.kind not in "iuf":
+        raise SurfaceMeshError(f"{name} 必须是实数数组")
+    arr = arr.astype(np.float64, copy=False)
+    if not np.isfinite(arr).all():
+        raise SurfaceMeshError(f"{name} 必须是有限实数")
+    return arr
+
+
+def _validate_mesh(vertices: Array, faces: Array) -> Tuple[Array, Array]:
+    V = _triples(vertices, "vertices")
+    F = _triples(faces, "faces", indices=True)
+    if (F < 0).any() or (F >= len(V)).any():
+        raise SurfaceMeshError("faces 顶点索引越界")
+    return V, F
+
+
+def _smoothing(iters: int, lam: float) -> Tuple[int, float]:
+    if (isinstance(iters, (bool, np.bool_, np.timedelta64))
+            or not isinstance(iters, (int, np.integer)) or iters < 0):
+        raise SurfaceMeshError("iters / smooth_iters 必须是非负整数")
+    if (isinstance(lam, (bool, np.bool_, np.timedelta64))
+            or not isinstance(lam, (int, float, np.integer, np.floating))
+            or not 0.0 <= lam <= 1.0):
+        raise SurfaceMeshError("lam / smooth_lambda 必须是 [0, 1] 内的有限实数")
+    return int(iters), float(lam)
 
 
 # 6 个邻居方向及其对应的四边形面片（右手外法线顺序）
@@ -39,16 +85,22 @@ def extract_surface_mesh(
     smooth_lambda: float = 0.35,
 ) -> Dict[str, Any]:
     """从 3D 布尔体素占据网格提取水密三角网格（共享顶点 + 可选 Laplacian 平滑）。"""
-    occ = np.asarray(occupied, dtype=bool)
-    if occ.ndim != 3:
-        raise SurfaceMeshError("occupied 必须是 3D 布尔数组")
+    occ = _array(occupied, "occupied")
+    if occ.ndim != 3 or not occ.size or occ.dtype.kind not in "biuf" or not np.isfinite(occ).all():
+        raise SurfaceMeshError("occupied 必须是非空 3D 占据数组")
+    occ = occ.astype(bool, copy=False)
     nx, ny, nz = occ.shape
-    bmin = np.asarray(bounds[0], dtype=np.float64)
-    bmax = np.asarray(bounds[1], dtype=np.float64)
-    if bmin.shape != (3,) or bmax.shape != (3,):
+    limits = _triples(bounds, "bounds")
+    if limits.shape != (2, 3):
         raise SurfaceMeshError("bounds 必须是两个 3 元向量")
+    bmin, bmax = limits
+    with np.errstate(over="ignore"):
+        span = bmax - bmin
+    if not np.isfinite(span).all() or (span <= 0.0).any():
+        raise SurfaceMeshError("bounds 各轴跨度必须是有限正数")
+    smooth_iters, smooth_lambda = _smoothing(smooth_iters, smooth_lambda)
 
-    step = (bmax - bmin) / np.maximum(np.array([nx - 1, ny - 1, nz - 1], float), 1.0)
+    step = span / np.maximum(np.array([nx - 1, ny - 1, nz - 1], float), 1.0)
     origin = bmin - 0.5 * step
 
     vert_map: Dict[Tuple[int, int, int], int] = {}
@@ -85,8 +137,8 @@ def extract_surface_mesh(
     V = np.asarray(verts, dtype=np.float64) if verts else np.zeros((0, 3), dtype=np.float64)
     F = np.asarray(faces, dtype=np.int64) if faces else np.zeros((0, 3), dtype=np.int64)
 
-    if len(V) > 0 and len(F) > 0 and int(smooth_iters) > 0:
-        V = laplacian_smooth(V, F, iters=int(smooth_iters), lam=float(smooth_lambda))
+    if len(F) and smooth_iters:
+        V = laplacian_smooth(V, F, iters=smooth_iters, lam=smooth_lambda)
 
     area, volume = mesh_area_and_volume(V, F)
     return {
@@ -103,10 +155,11 @@ def extract_surface_mesh(
 def laplacian_smooth(vertices: Array, faces: Array, *,
                      iters: int = 2, lam: float = 0.35) -> Array:
     """无收缩双步平滑（λ / -μ 交替近似 Taubin 平滑），保留整体体积。"""
-    V = np.asarray(vertices, dtype=np.float64).copy()
-    F = np.asarray(faces, dtype=np.int64)
+    iters, lam = _smoothing(iters, lam)
+    V, F = _validate_mesh(vertices, faces)
+    V = V.copy()
     n = len(V)
-    if n == 0 or len(F) == 0:
+    if not len(F) or iters == 0 or lam == 0.0:
         return V
     nbrs: List[set] = [set() for _ in range(n)]
     for a, b, c in F:
@@ -115,9 +168,9 @@ def laplacian_smooth(vertices: Array, faces: Array, *,
         nbrs[ib].update((ia, ic))
         nbrs[ic].update((ia, ib))
 
-    mu = -float(lam) * 1.02
-    for _ in range(int(iters)):
-        for weight in (float(lam), mu):
+    mu = -lam * 1.02
+    for _ in range(iters):
+        for weight in (lam, mu):
             V_next = V.copy()
             for i in range(n):
                 nb = nbrs[i]
@@ -131,23 +184,24 @@ def laplacian_smooth(vertices: Array, faces: Array, *,
 
 def mesh_area_and_volume(vertices: Array, faces: Array) -> Tuple[float, float]:
     """计算封闭三角网格的总表面积与有向体积（散度定理）。"""
-    V = np.asarray(vertices, dtype=np.float64)
-    F = np.asarray(faces, dtype=np.int64)
-    if len(V) == 0 or len(F) == 0:
+    V, F = _validate_mesh(vertices, faces)
+    if not len(F):
         return 0.0, 0.0
     v0 = V[F[:, 0]]
     v1 = V[F[:, 1]]
     v2 = V[F[:, 2]]
     cross = np.cross(v1 - v0, v2 - v0)
     area = 0.5 * float(np.sum(np.linalg.norm(cross, axis=1)))
-    vol = abs(float(np.sum(np.einsum("ij,ij->i", v0, cross))) / 6.0)
+    # 以网格自身的顶点为四面体扇的原点，避免大世界坐标下的相消误差。
+    origin = V[F[0, 0]]
+    a, b, c = v0 - origin, v1 - origin, v2 - origin
+    vol = abs(float(np.sum(np.einsum("ij,ij->i", a, np.cross(b, c)))) / 6.0)
     return area, vol
 
 
 def to_obj_string(vertices: Array, faces: Array) -> str:
     """导出为标准 Wavefront OBJ 文本（1-indexed）。"""
-    V = np.asarray(vertices, dtype=np.float64)
-    F = np.asarray(faces, dtype=np.int64)
+    V, F = _validate_mesh(vertices, faces)
     lines = ["# lingshu.world.recon surface_mesh"]
     for vx, vy, vz in V:
         lines.append("v %.6f %.6f %.6f" % (vx, vy, vz))

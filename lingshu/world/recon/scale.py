@@ -17,13 +17,65 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Sequence
 
 import numpy as np
 
 
 class ScaleError(ValueError):
     """尺度源不可用（缺参数 / 数值退化 / 输入不自洽）。"""
+
+
+def _real(value: Any, name: str) -> float:
+    if (isinstance(value, (bool, np.bool_, np.timedelta64))
+            or not isinstance(value, (int, float, np.integer, np.floating))):
+        raise ScaleError(f"{name} 必须是有限实数")
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ScaleError(f"{name} 超出浮点范围") from exc
+    if not math.isfinite(number):
+        raise ScaleError(f"{name} 必须是有限实数")
+    return number
+
+
+def _positive(value: Any, name: str) -> float:
+    number = _real(value, name)
+    if number <= 0.0:
+        raise ScaleError(f"{name} 必须 > 0")
+    return number
+
+
+def _confidence(value: float) -> float:
+    number = _real(value, "confidence")
+    if not 0.0 <= number <= 1.0:
+        raise ScaleError("confidence 必须在 [0, 1] 内")
+    return number
+
+
+def _coordinates(value: Any, name: str, *, vector: bool = False) -> np.ndarray:
+    try:
+        raw = np.asarray(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ScaleError(f"{name} 必须是规则坐标数组") from exc
+    if vector and raw.shape != (3,):
+        raise ScaleError(f"{name} 必须是三维向量")
+    if not vector and (raw.ndim != 2 or raw.shape[1] != 3):
+        raise ScaleError(f"{name} 必须是 (N, 3) 点集")
+    if raw.dtype.kind not in "iuf" or (not isinstance(value, np.ndarray) and any(
+            isinstance(x, (bool, np.bool_)) for x in np.asarray(value, dtype=object).flat)):
+        raise ScaleError(f"{name} 必须是非布尔实数数组")
+    arr = raw.astype(np.float64, copy=False)
+    if not np.isfinite(arr).all():
+        raise ScaleError(f"{name} 坐标必须有限")
+    return arr
+
+
+def _eye(camera: Dict[str, Any]) -> np.ndarray:
+    ext = camera.get("extrinsics") if isinstance(camera, dict) else None
+    if not isinstance(ext, dict) or ext.get("eye") is None:
+        raise ScaleError("相机缺 extrinsics.eye")
+    return _coordinates(ext["eye"], "extrinsics.eye", vector=True)
 
 
 @dataclass
@@ -40,8 +92,8 @@ class ScaleEstimate:
     detail: Dict[str, Any]
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"s": round(self.s, 9), "source": self.source, "kind": self.kind,
-                "confidence": round(self.confidence, 4), "detail": self.detail}
+        return {"s": round(_positive(self.s, "s"), 9), "source": self.source, "kind": self.kind,
+                "confidence": round(_confidence(self.confidence), 4), "detail": self.detail}
 
 
 # --------------------------------------------------------------------------
@@ -58,28 +110,21 @@ def from_baseline(est_t: Sequence[float], known_baseline_m: float, *,
     ```
     本质矩阵分解的 t 天然是单位向量，所以 s ≈ 已知基线（当 ‖t‖=1）。
     """
-    t = np.asarray(est_t, dtype=np.float64).reshape(3)
-    n = float(np.linalg.norm(t))
+    t = _coordinates(est_t, "est_t", vector=True)
+    n = math.hypot(*t)
     if not math.isfinite(n) or n < 1e-12:
         raise ScaleError("from_baseline: 估计平移长度为 0（零基线，无法定尺度）")
-    if not (math.isfinite(known_baseline_m) and known_baseline_m > 0):
-        raise ScaleError("from_baseline: 已知基线必须 > 0，得到 %r" % (known_baseline_m,))
-    s = known_baseline_m / n
+    known_baseline_m = _positive(known_baseline_m, "known_baseline_m")
+    s = _positive(known_baseline_m / n, "s")
     return ScaleEstimate(s=s, source="known_baseline", kind="observed",
-                         confidence=confidence,
+                         confidence=_confidence(confidence),
                          detail={"est_t_norm": round(n, 9),
                                  "known_baseline_m": float(known_baseline_m)})
 
 
 def baseline_from_cameras(cam_a: Dict[str, Any], cam_b: Dict[str, Any]) -> float:
     """从两个 camera/1 的中心距得到基线（米）。"""
-    def _eye(c: Dict[str, Any]) -> np.ndarray:
-        ext = c.get("extrinsics") or {}
-        eye = ext.get("eye")
-        if eye is None:
-            raise ScaleError("baseline_from_cameras: 相机缺 extrinsics.eye（basis 相机不支持）")
-        return np.asarray(eye, dtype=np.float64).reshape(3)
-    return float(np.linalg.norm(_eye(cam_a) - _eye(cam_b)))
+    return _real(math.dist(_eye(cam_a), _eye(cam_b)), "baseline")
 
 
 # --------------------------------------------------------------------------
@@ -96,17 +141,20 @@ def from_object_size(est_points: Sequence[Sequence[float]], known_size_m: float,
 
     ⚠ 这是 **prior**：真实尺寸来自语义先验（"椅子约 0.5m"），不是观测。
     """
-    pts = np.asarray(est_points, dtype=np.float64)
-    if pts.ndim != 2 or pts.shape[1] != 3 or pts.shape[0] < 2:
+    if (isinstance(axis, (bool, np.bool_, np.timedelta64)) or not isinstance(axis, (int, np.integer))
+            or axis not in (0, 1, 2)):
+        raise ScaleError("axis 必须是 0、1 或 2 的整数")
+    axis = int(axis)
+    pts = _coordinates(est_points, "est_points")
+    if len(pts) < 2:
         raise ScaleError("from_object_size: est_points 必须是 (N>=2, 3)")
-    span = float(pts[:, axis].max() - pts[:, axis].min())
+    span = _real(float(pts[:, axis].max()) - float(pts[:, axis].min()), "span")
     if span < 1e-12:
         raise ScaleError("from_object_size: 该轴跨度≈0（退化，换一个轴）")
-    if not (math.isfinite(known_size_m) and known_size_m > 0):
-        raise ScaleError("from_object_size: 已知尺寸必须 > 0")
-    s = known_size_m / span
+    known_size_m = _positive(known_size_m, "known_size_m")
+    s = _positive(known_size_m / span, "s")
     return ScaleEstimate(s=s, source="object_size", kind="prior",
-                         confidence=confidence,
+                         confidence=_confidence(confidence),
                          detail={"est_span": round(span, 9), "axis": axis,
                                  "known_size_m": float(known_size_m)})
 
@@ -123,25 +171,20 @@ def from_camera_height(cam: Dict[str, Any], ground_points: Sequence[Sequence[flo
     `ground_points` 是**重建坐标系**里落在地面上的点（如物体底部）。
     真实高度 = s × (相机高度方向上的重建距离)。
     """
-    ext = cam.get("extrinsics") or {}
-    eye = ext.get("eye")
-    if eye is None:
-        raise ScaleError("from_camera_height: 需要 extrinsics.eye")
-    pts = np.asarray(ground_points, dtype=np.float64)
-    if pts.ndim != 2 or pts.shape[1] != 3 or pts.shape[0] < 1:
+    eye = _eye(cam)
+    pts = _coordinates(ground_points, "ground_points")
+    if len(pts) < 1:
         raise ScaleError("from_camera_height: ground_points 必须是 (N>=1, 3)")
     # 世界 y 轴向上（本仓 coord 契约）；地面点 y 应≈常量
-    y_ground = float(np.median(pts[:, 1]))
-    est_height = float(eye[1]) - y_ground
+    with np.errstate(over="ignore", invalid="ignore"):
+        y_ground = _real(np.median(pts[:, 1]), "y_ground")
+    est_height = _real(float(eye[1]) - y_ground, "est_height")
     if abs(est_height) < 1e-9:
         raise ScaleError("from_camera_height: 相机与地面重建高度差≈0（无法定尺度）")
-    if not (math.isfinite(known_height_m) and known_height_m > 0):
-        raise ScaleError("from_camera_height: 已知高度必须 > 0")
-    s = known_height_m / est_height
-    if s <= 0:
-        raise ScaleError("from_camera_height: 解出的尺度为负（相机与地面位置关系不自洽）")
+    known_height_m = _positive(known_height_m, "known_height_m")
+    s = _positive(known_height_m / est_height, "s")
     return ScaleEstimate(s=s, source="camera_height", kind="observed",
-                         confidence=confidence,
+                         confidence=_confidence(confidence),
                          detail={"est_height": round(est_height, 9),
                                  "known_height_m": float(known_height_m)})
 
@@ -151,9 +194,17 @@ def from_camera_height(cam: Dict[str, Any], ground_points: Sequence[Sequence[flo
 # --------------------------------------------------------------------------
 
 
+def _scaled(coords: np.ndarray, s: float) -> np.ndarray:
+    with np.errstate(over="ignore"):
+        result = coords * s
+    if not np.isfinite(result).all():
+        raise ScaleError("缩放后坐标超出浮点范围")
+    return result
+
+
 def apply_to_points(points: Sequence[Sequence[float]], s: float) -> List[List[float]]:
     """点集乘尺度（原点保持）。"""
-    return [[float(v) * s for v in p] for p in points]
+    return _scaled(_coordinates(points, "points"), _positive(s, "s")).tolist()
 
 
 def apply_to_entities(entities: Sequence[Dict[str, Any]],
@@ -164,14 +215,16 @@ def apply_to_entities(entities: Sequence[Dict[str, Any]],
     尺度来自 prior（如物体尺寸）时，实体仍是 prior/inferred，不得因为"有了米制数字"
     就标成 observed。
     """
+    s = _positive(est.s, "est.s")
+    evidence = est.to_dict()
     out = []
     for e in entities:
         e2 = {k: (dict(v) if isinstance(v, dict) else
                   (list(v) if isinstance(v, list) else v)) for k, v in e.items()}
         g = e2["geometry"]
-        g["center"] = [float(v) * est.s for v in g["center"]]
-        g["size"] = [float(v) * est.s for v in g["size"]]
+        for name in ("center", "size"):
+            g[name] = _scaled(_coordinates(g[name], name, vector=True), s).tolist()
         ev = e2["evidence"]
-        ev["scale"] = est.to_dict()
+        ev["scale"] = evidence.copy()
         out.append(e2)
     return out

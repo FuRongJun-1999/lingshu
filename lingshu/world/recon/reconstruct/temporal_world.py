@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
@@ -20,6 +21,26 @@ Array = np.ndarray
 
 class TemporalWorldError(ValueError):
     """输入或参数非法。"""
+
+
+def _finite(value: Any, name: str) -> float:
+    if (isinstance(value, (bool, np.bool_, np.timedelta64))
+            or not isinstance(value, (int, float, np.integer, np.floating))):
+        raise TemporalWorldError(f"{name} 必须是有限实数")
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise TemporalWorldError(f"{name} 超出浮点范围") from exc
+    if not math.isfinite(number):
+        raise TemporalWorldError(f"{name} 必须是有限实数")
+    return number
+
+
+def _fraction(value: Any, name: str) -> float:
+    number = _finite(value, name)
+    if not 0.0 <= number <= 1.0:
+        raise TemporalWorldError(f"{name} 必须在 [0, 1] 内")
+    return number
 
 
 def _color_dist(c1: Optional[Sequence[int]], c2: Optional[Sequence[int]]) -> float:
@@ -42,11 +63,13 @@ class TemporalWorldTracker:
         decay: float = 0.85,
         min_confidence: float = 0.15,
     ) -> None:
-        self.alpha = float(alpha)
-        self.beta = float(beta)
-        self.max_match_dist = float(max_match_dist)
-        self.decay = float(decay)
-        self.min_confidence = float(min_confidence)
+        self.alpha = _fraction(alpha, "alpha")
+        self.beta = _fraction(beta, "beta")
+        self.max_match_dist = _finite(max_match_dist, "max_match_dist")
+        if self.max_match_dist <= 0.0:
+            raise TemporalWorldError("max_match_dist 必须 > 0")
+        self.decay = _fraction(decay, "decay")
+        self.min_confidence = _fraction(min_confidence, "min_confidence")
         self.state: Optional[WorldState] = None
         self.velocities: Dict[str, Array] = {}
         self.hit_counts: Dict[str, int] = {}
@@ -59,38 +82,23 @@ class TemporalWorldTracker:
 
     def update(self, ws_obs: WorldState) -> WorldState:
         """融合新一帧观测 WorldState，返回更新后的全局 4D WorldState。"""
-        if self.state is None:
-            out = WorldState(tick=ws_obs.tick, tick_hz=ws_obs.tick_hz, t=ws_obs.t)
-            for vid, cam in ws_obs.cameras.items():
-                out.add_camera(vid, cam)
-            for ent in ws_obs.entities:
-                eid = self._alloc_eid()
-                g = ent["geometry"]
-                ev = ent["evidence"]
-                app = ent.get("appearance") or {}
-                out.add(
-                    ent["category"],
-                    tuple(g["center"]),
-                    tuple(g["size"]),
-                    eid=eid,
-                    kind=ev["kind"],
-                    confidence=float(ev.get("confidence", 0.5)),
-                    color=tuple(app["color"]) if app.get("color") else None,
-                    verification=ev.get("verification"),
-                    provenance=ev.get("provenance"),
-                    observed_tick=ws_obs.tick,
-                    attrs={**(ent.get("attrs") or {}), "velocity": [0.0, 0.0, 0.0], "hits": 1},
-                )
-                self.velocities[eid] = np.zeros(3, dtype=np.float64)
-                self.hit_counts[eid] = 1
-            self.state = out
-            return out
+        t = _finite(ws_obs.t, "t")
+        tick_hz = _finite(ws_obs.tick_hz, "tick_hz")
+        if tick_hz <= 0.0:
+            raise TemporalWorldError("tick_hz 必须 > 0")
+        if (isinstance(ws_obs.tick, (bool, np.bool_, np.timedelta64))
+                or not isinstance(ws_obs.tick, (int, np.integer)) or ws_obs.tick < 0):
+            raise TemporalWorldError("tick 必须是非负整数")
+        tick = int(ws_obs.tick)
+        dt = 0.0
+        if self.state is not None:
+            if t < self.state.t or tick < self.state.tick:
+                raise TemporalWorldError("t 和 tick 均不得倒退")
+            dt_tick = _finite(tick - self.state.tick, "tick 差值") / tick_hz
+            dt = _finite(max(t - self.state.t, dt_tick), "dt")
 
-        dt = max(float(ws_obs.t - self.state.t),
-                 float(ws_obs.tick - self.state.tick) / max(float(ws_obs.tick_hz), 1e-6),
-                 1e-3)
-
-        prev_ents = self.state.entities
+        # 首帧也通过下方的新实体分支，统一保留证据来源。
+        prev_ents = self.state.entities if self.state is not None else []
         obs_ents = ws_obs.entities
 
         # 运动补偿预测上一帧实体到当前时刻位置
@@ -121,7 +129,7 @@ class TemporalWorldTracker:
                 matched_prev[i] = j
                 matched_obs.add(j)
 
-        out = WorldState(tick=ws_obs.tick, tick_hz=ws_obs.tick_hz, t=ws_obs.t)
+        out = WorldState(tick=tick, tick_hz=tick_hz, t=t)
         for vid, cam in ws_obs.cameras.items():
             out.add_camera(vid, cam)
 
@@ -143,26 +151,33 @@ class TemporalWorldTracker:
                 osize = np.asarray(oe["geometry"]["size"], dtype=np.float64)
                 res = oc - pc
                 c_upd = pc + self.alpha * res
-                v_upd = v_prev + (self.beta / dt) * res
+                # 同一时刻可融合位置，但没有时间差就无法更新速度。
+                with np.errstate(over="ignore"):
+                    v_upd = v_prev + self.beta * res / dt if dt > 0.0 else v_prev
+                if not np.isfinite(v_upd).all():
+                    raise TemporalWorldError("速度更新超出浮点范围")
                 hits = self.hit_counts.get(eid, 1) + 1
+                ev_obs = oe["evidence"]
+                obs_kind = ev_obs["kind"]
                 conf = min(0.98, 0.5 * float(ev_prev.get("confidence", 0.5))
-                           + 0.5 * float(oe["evidence"].get("confidence", 0.6)) + 0.05)
+                           + 0.5 * float(ev_obs.get("confidence", 0.6)) + 0.05)
                 app_obs = oe.get("appearance") or {}
                 col = app_obs.get("color") or app_prev.get("color")
-                prov = list(oe["evidence"].get("provenance") or [])
-                if not prov:
-                    prov = [{"view_id": "temporal_tracker", "method": "alpha_beta"}]
+                prov = list(ev_obs.get("provenance") or [])
+                if obs_kind == "observed" and not prov:
+                    prov = [{"view": "temporal_tracker", "tool": "alpha_beta", "tick": tick}]
                 out.add(
                     oe["category"],
                     (float(c_upd[0]), float(c_upd[1]), float(c_upd[2])),
                     (float(osize[0]), float(osize[1]), float(osize[2])),
                     eid=eid,
-                    kind="observed",
+                    kind=obs_kind,
+                    prior_source=ev_obs.get("prior_source"),
                     confidence=round(conf, 4),
                     color=tuple(col) if col else None,
                     verification="strong" if hits >= 3 else "weak",
                     provenance=prov,
-                    observed_tick=ws_obs.tick,
+                    observed_tick=tick,
                     attrs={"velocity": v_upd.tolist(), "hits": hits},
                 )
                 new_vels[eid] = v_upd
@@ -181,6 +196,7 @@ class TemporalWorldTracker:
                     color=tuple(app_prev["color"]) if app_prev.get("color") else None,
                     verification=ev_prev.get("verification"),
                     provenance=ev_prev.get("provenance"),
+                    prior_source=ev_prev.get("prior_source"),
                     observed_tick=(pe.get("time") or {}).get("observed_tick"),
                     attrs={"velocity": v_prev.tolist(), "hits": self.hit_counts.get(eid, 1)},
                 )
@@ -205,7 +221,8 @@ class TemporalWorldTracker:
                 color=tuple(app["color"]) if app.get("color") else None,
                 verification=ev.get("verification"),
                 provenance=ev.get("provenance"),
-                observed_tick=ws_obs.tick,
+                prior_source=ev.get("prior_source"),
+                observed_tick=tick,
                 attrs={**(oe.get("attrs") or {}), "velocity": [0.0, 0.0, 0.0], "hits": 1},
             )
             new_vels[eid] = np.zeros(3, dtype=np.float64)
@@ -220,11 +237,11 @@ class TemporalWorldTracker:
         """基于当前状态与估计速度前向预测 dt_sec 秒后的 WorldState。"""
         if self.state is None:
             raise TemporalWorldError("尚未有观测状态，无法预测")
-        dt = float(dt_sec)
+        dt = _finite(dt_sec, "dt_sec")
         if dt < 0.0:
             raise TemporalWorldError("dt_sec 必须 >= 0")
-        fut_tick = self.state.tick + int(round(dt * float(self.state.tick_hz)))
-        fut = WorldState(tick=fut_tick, tick_hz=self.state.tick_hz, t=self.state.t + dt)
+        fut_tick = self.state.tick + round(_finite(dt * self.state.tick_hz, "预测 tick 差值"))
+        fut = WorldState(tick=fut_tick, tick_hz=self.state.tick_hz, t=_finite(self.state.t + dt, "预测 t"))
         for vid, cam in self.state.cameras.items():
             fut.add_camera(vid, cam)
         for ent in self.state.entities:
@@ -245,6 +262,7 @@ class TemporalWorldTracker:
                 color=tuple(app["color"]) if app.get("color") else None,
                 verification=ev.get("verification"),
                 provenance=ev.get("provenance"),
+                prior_source=ev.get("prior_source"),
                 observed_tick=(ent.get("time") or {}).get("observed_tick"),
                 attrs={"velocity": v.tolist(), "predicted_dt": dt},
             )
