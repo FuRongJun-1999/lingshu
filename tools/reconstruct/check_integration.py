@@ -36,16 +36,29 @@ def check_run(directory: Path) -> dict:
             pixel = camera.project(point)
             if pixel is None:
                 raise AssertionError("sparse observation is behind its camera")
-            errors.append(math.dist(pixel, observation["pixel_xy"]))
+            if not all(math.isfinite(v) for v in pixel):
+                raise AssertionError("projected pixel is not finite")
+            err = math.dist(pixel, observation["pixel_xy"])
+            if not math.isfinite(err):
+                raise AssertionError("sparse reprojection error is not finite")
+            errors.append(err)
             recovered = camera.unproject(*pixel, camera.camera_depth(point))
             inverse_error = math.dist(point, recovered) / max(1.0, math.dist(point, (0, 0, 0)))
+            if not math.isfinite(inverse_error):
+                raise AssertionError("inverse projection error is not finite")
             max_inverse_error = max(max_inverse_error, inverse_error)
             virtual = camera.as_camera3d().project(point, camera.width, camera.height)
             if virtual is not None:  # Existing renderer has a fixed 0.1 near plane.
-                max_virtual_error = max(max_virtual_error,
-                                        math.dist(virtual, camera.to_virtual_pixel(*pixel)))
+                virtual_err = math.dist(virtual, camera.to_virtual_pixel(*pixel))
+                if not math.isfinite(virtual_err):
+                    raise AssertionError("virtual projection error is not finite")
+                max_virtual_error = max(max_virtual_error, virtual_err)
+    if not errors:
+        raise AssertionError("reconstruction has no sparse observations")
     rmse = math.sqrt(statistics.fmean(e * e for e in errors))
     reported = reconstruction.report["verification"]["reprojection"]["rmse_px"]
+    if not math.isfinite(rmse) or not math.isfinite(reported):
+        raise AssertionError("sparse reprojection RMSE is not finite")
     if not math.isclose(rmse, reported, abs_tol=1e-7, rel_tol=1e-7):
         raise AssertionError("consumer projection differs from the producer's sparse RMSE")
     if max_inverse_error > 1e-9 or max_virtual_error > 1e-7:
@@ -103,8 +116,8 @@ def main() -> int:
         "runs": [check_run(directory) for directory in args.run],
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+    print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
     return 0
 
 
