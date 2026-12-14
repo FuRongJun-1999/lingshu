@@ -16,11 +16,25 @@ memory or world state.
    ticks still fail closed with `WorldAttaProviderError`.
 
 ```sh
-python -m wm_bridge.atta_motion import-motion sweep_motion.json \
-  --out /path/to/world-atta-scene \
-  --driver-unit deg \
-  --tick-hz 10
+python -m wm_bridge.cli import-motion sweep_motion.json --out scene \
+  --driver-unit deg --tick-hz 10 --export-frame 0 \
+  --manifest-out scene/manifest.json
 ```
+
+The standalone `wm_bridge.atta_motion` entry point accepts the same options.
+Success returns JSON with `ok=true` and exit code 0. Conversion errors return
+`ok=false` and exit code 2. The scene contains `oracle.jsonl` and
+`motion_report.json`. Any optional output manifest must be inside the scene.
+
+Atta `1.4.0beta` reports collision and clearance completeness separately
+from solver status. A false document or frame `complete`, or any nonempty
+frame `unresolved` list, blocks import by default. With `--allow-incomplete`
+the scene header and report retain `complete=false`, `declared_complete`,
+`incomplete_steps` and the total `unresolved_count` across frames. Legacy
+sweeps without completeness evidence record `complete=null`. Optional
+`nfev` values must be nonnegative integers and are retained on track rows.
+The override leaves type checks, `--allow-conflict`, `--allow-under-constrained`,
+`--reject-collision` and `--max-residual-mm` independent.
 
 ```python
 from wm_bridge.world_atta import (
@@ -31,7 +45,7 @@ from wm_bridge.world_atta import (
     as_observations,
 )
 
-scene = load_scene("/path/to/world-atta-scene")
+scene = load_scene("scene")
 for tick in ticks(scene):
     observations = as_observations(scene, tick=tick)
     actual = actual_at_tick(scene, tick=tick)

@@ -256,6 +256,165 @@ def test_facts_to_entity_prior_standalone_meter_units_and_mass_props():
     assert ent["eid"] == ent2["eid"]
 
 
+@pytest.mark.parametrize("intent", ["manufacture", "asset", "scene", "concept"])
+def test_intent_and_open_shell_genus_are_preserved_as_priors(intent):
+    from lingshu.world.recon import contracts
+
+    doc = _sample_inspect()
+    doc["verify"]["intent"] = intent
+    if intent != "manufacture":
+        doc["facts"].update(closed=False, genus=None, volume_mm3=0, boundary_edges=4)
+    ent = facts_to_entity_prior(doc)
+    assert ent["attrs"]["intent"] == ent["evidence"]["provenance"][0]["intent"] == intent
+    assert ent["attrs"]["metrology"]["genus"] == doc["facts"]["genus"]
+    assert ent["evidence"]["kind"] == "prior" and ent["attrs"]["synthetic"] is True
+    assert ent["evidence"]["prior_source"] == SCHEMA_ATTA_FACTS
+    assert contracts.validate_entity(ent)["attrs"]["intent"] == intent
+    standalone = dict(doc["facts"], intent=intent)
+    assert facts_to_entity_prior(standalone)["attrs"]["intent"] == intent
+    ws = build_prior_worldstate([ent])
+    assert contracts.validate_worldstate(ws)["stats"]["n_observed"] == 0
+
+
+@pytest.mark.parametrize("closed,genus", [
+    (True, None), (True, True), (True, -1), (False, False), (False, 1.0), (False, "0"), (0, None),
+])
+def test_genus_rejects_invalid_or_missing_values(closed, genus):
+    facts = dict(_sample_facts(), closed=closed, genus=genus)
+    with pytest.raises(AttaPriorError, match="genus|closed"):
+        facts_to_entity_prior(facts)
+    facts["closed"] = False
+    del facts["genus"]
+    with pytest.raises(AttaPriorError, match="genus"):
+        facts_to_entity_prior(facts)
+
+
+@pytest.mark.parametrize("invalid", ["art", "ASSET", " concept ", "", True, None, [], {}])
+def test_reject_unknown_or_shadowed_intent(invalid):
+    doc = _sample_inspect()
+    doc["verify"]["intent"] = invalid
+    with pytest.raises(AttaPriorError, match="intent"):
+        facts_to_entity_prior(doc)
+    doc["verify"]["intent"] = "asset"
+    doc["facts"]["intent"] = invalid
+    with pytest.raises(AttaPriorError, match="intent"):
+        facts_to_entity_prior(doc)
+    doc["facts"]["intent"] = "scene"
+    with pytest.raises(AttaPriorError, match="intent"):
+        facts_to_entity_prior(doc)
+
+
+def test_material_map_summarizes_tags_presets_and_pbr_deterministically():
+    doc = _sample_inspect()
+    palette = {
+        "seat": {"base_color": [0.9, 0.1, 0.3], "roughness": 0.8},
+        "frame": "wood", "cap": {"color": "#abc", "metallic": 0.9},
+        "base": [15, 40, 210], "*": "#ff0000", "trim": {"preset": "gold"},
+    }
+    doc["model"]["material_map"] = palette
+    ent = facts_to_entity_prior(doc)
+    summary = ent["attrs"]["material_map"]
+    assert summary["count"] == len(palette) and summary["tags"] == sorted(palette)
+    assert summary["assignments"]["frame"] == "wood"
+    assert summary["assignments"]["trim"] == "gold"
+    assert summary["assignments"]["cap"] == "#abc"
+    assert summary == ent["evidence"]["provenance"][0]["material_map"]
+    assert summary == build_prior_worldstate([ent])["entities"][0]["attrs"]["material_map"]
+    facts = dict(doc["facts"], material_map=dict(reversed(list(palette.items()))))
+    assert summary == facts_to_entity_prior(facts)["attrs"]["material_map"]
+    palette["seat"]["roughness"] = 0.4
+    assert summary["sha256"] != facts_to_entity_prior(doc)["attrs"]["material_map"]["sha256"]
+    palette["base"][0] = 255
+    assert summary["assignments"]["base"] == [15, 40, 210]
+
+
+@pytest.mark.parametrize("bad", [
+    None, {}, [], "gold", {"": "wood"}, {1: "steel"}, {"a": ""}, {"a": {}}, {"a": True},
+    {"a": []}, {"a": [1, 2]}, {"a": [1, 2, True]}, {"a": [0.1, 0.5, 2.0]},
+    {"a": [255, 256, 100]}, {"a": "#xyz"}, {"a": {"preset": ""}}, {"a": {"unknown": 1}},
+    {"a": {"color": "#12"}}, {"a": {"metallic": float("inf")}}, {"a": {"roughness": -1}},
+])
+def test_bad_material_maps_fail_closed(bad):
+    with pytest.raises(AttaPriorError, match="material_map"):
+        facts_to_entity_prior(dict(_sample_facts(), material_map=bad))
+
+
+def test_layout_projects_into_valid_p5_relations_with_registered_endpoints():
+    from lingshu.world.recon import contracts
+
+    docs = [_sample_inspect(name=name) for name in ("lamp", "desk", "pot")]
+    for i, doc in enumerate(docs):
+        doc["model"]["model_id"] = "model_%d" % i
+    docs[0]["layout"] = [
+        {"op": "place_on", "item": "lamp", "surface": "desk", "offset_mm": [5, 0, 0]},
+        {"op": "next_to", "item": "pot", "ref": "lamp", "side": "+x", "gap_mm": 10},
+        {"op": "facing", "item": "pot", "target": "model_0"},
+    ]
+    entities = [facts_to_entity_prior(doc) for doc in docs]
+    lamp, desk, pot = [e["eid"] for e in entities]
+    rules = entities[0]["attrs"]["layout"]
+    assert rules == entities[0]["evidence"]["provenance"][0]["layout"]
+    assert rules[0]["offset_m"] == [0.005, 0.0, 0.0]
+    assert rules[1]["gap_m"] == 0.01
+    ws = build_prior_worldstate(entities, t=3.5)
+    assert ws == build_prior_worldstate(reversed(entities), t=3.5)
+    assert contracts.worldstate_hash(ws) == ws["hash"]
+    assert contracts.validate_worldstate(ws)["relations"] == ws["relations"]
+    assert ws["stats"] == {"n_relations": 3, "n_observed": 0, "n_prior": 3, "n_entities": 3}
+    assert [(r["src"], r["dst"], r["kind"], r["op"]) for r in ws["relations"]] == [
+        (lamp, desk, "on", "place_on"),
+        (pot, lamp, "adjacent", "next_to"),
+        (pot, lamp, "adjacent", "facing"),
+    ]
+    assert ws["relations"][2]["weight"] == 0
+    for relation in ws["relations"]:
+        source = relation["provenance"][0]
+        assert source["kind"] == "prior" and source["synthetic"] is True
+        assert source["op"] == relation["op"] and relation["ts"] == 3.5
+    assert all(e["evidence"]["kind"] == "prior" and e["attrs"]["synthetic"] is True
+               for e in ws["entities"])
+
+
+def test_layout_report_retains_part_scope_and_rotates_point_target_once():
+    facts = _sample_facts(name="assembly")
+    facts["layout"] = {"placements": [
+        {"op": "ground", "item": "desk", "z_m": 0},
+        {"op": "place_on", "item": "lamp", "surface": "desk", "ray_hit": True, "support": "surface"},
+        {"op": "next_to", "item": "pot", "ref": "lamp", "side": "+x", "gap_m": 0.01},
+        {"op": "facing", "item": "pot", "target_point_mm": [100, 200, 300]},
+    ]}
+    ent = facts_to_entity_prior(facts)
+    ws = build_prior_worldstate([ent])
+    assert len(ent["evidence"]["provenance"][0]["layout"]) == 4
+    assert ws["stats"]["n_relations"] == 3
+    assert all(r["src"] == r["dst"] == ent["eid"] for r in ws["relations"])
+    assert ws["relations"][0]["src_part"] == "lamp"
+    assert ws["relations"][0]["dst_part"] == "desk"
+    assert ws["relations"][2]["target_point_m"] == pytest.approx([0.1, 0.3, -0.2])
+    assert ws["relations"][2]["provenance"][0]["target_point_m"] == pytest.approx([0.1, 0.2, 0.3])
+
+
+@pytest.mark.parametrize("layout", [
+    None, {}, "place_on", {"placements": "bad"}, [None], [{"op": "unknown", "item": "a"}],
+    [{"op": "place_on", "surface": "b"}], [{"op": "next_to", "item": "a"}],
+    [{"op": "facing", "item": "a", "target": "a"}],
+    [{"op": "next_to", "item": "a", "ref": "b", "side": "front"}],
+    [{"op": "facing", "item": "a", "target_point_m": [1, float("nan"), 0]}],
+    [{"op": "next_to", "item": "a", "ref": "b", "gap_mm": True}],
+])
+def test_malformed_layout_is_rejected(layout):
+    with pytest.raises(AttaPriorError, match="layout"):
+        facts_to_entity_prior(dict(_sample_inspect(), layout=layout))
+
+
+@pytest.mark.parametrize("key,value", [("synthetic", False), ("synthetic", 1), ("observed_tick", 0)])
+def test_worldstate_cannot_claim_measured_evidence(key, value):
+    ent = facts_to_entity_prior(_sample_facts())
+    ent["attrs" if key == "synthetic" else "time"][key] = value
+    with pytest.raises(AttaPriorError, match=key):
+        build_prior_worldstate([ent])
+
+
 def test_facts_to_entity_prior_rejects_invalid_inputs():
     base = _sample_inspect()
 

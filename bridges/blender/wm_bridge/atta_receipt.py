@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Read-only verification for portable Atta delivery manifests.
+"""Read-only verification for Atta delivery manifests and in-memory ZIP members.
 
 This module is an external bridge adapter, not an Atta runtime dependency.  It
 checks the documented ``atta.deliver/v3`` file receipt before a downstream
@@ -19,6 +19,12 @@ import hashlib
 import json
 import math
 import os
+import re
+import stat
+import struct
+import unicodedata
+import zipfile
+import zlib
 from contextlib import contextmanager
 from functools import cache
 from importlib import import_module
@@ -30,6 +36,12 @@ SCHEMA = "atta.deliver/v3"
 METHOD = "atta.deliver/v3"
 _SHA256_LEN = 64
 _FILE_UNITS = ("mm", "m")
+_CHECKSUMS = "CHECKSUMS.sha256"
+_MAX_MEMBERS = 4096
+_MAX_UNPACKED = 1 << 30
+_MAX_DOCUMENT = 16 << 20
+_MAX_CHECKSUMS = 2 << 20
+_RESERVED_STEM = re.compile(r"CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]", re.I)
 
 
 class AttaEvidenceError(ValueError):
@@ -85,9 +97,13 @@ def _open_receipt_file(path):
 
 def load_strict_json(path: os.PathLike[str] | str) -> Dict[str, Any]:
     """Load one JSON object with duplicate-key and NaN/Inf rejection."""
+    with _open_receipt_file(path) as stream:
+        return _parse_strict_json(stream.read())
+
+
+def _parse_strict_json(data: bytes) -> Dict[str, Any]:
     try:
-        with _open_receipt_file(path) as stream:
-            text = stream.read().decode("utf-8")
+        text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise AttaEvidenceError("JSON 必须使用 UTF-8 编码") from exc
     try:
@@ -99,7 +115,7 @@ def load_strict_json(path: os.PathLike[str] | str) -> Dict[str, Any]:
         )
     except AttaEvidenceError:
         raise
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, RecursionError) as exc:
         raise AttaEvidenceError("JSON 非法：%s" % exc) from exc
     if not isinstance(doc, dict):
         raise AttaEvidenceError("JSON 顶层必须是对象")
@@ -165,6 +181,14 @@ def _hex_sha(value: Any, where: str) -> str:
     if any(ch not in "0123456789abcdef" for ch in lowered):
         raise AttaEvidenceError("%s.sha256 不是十六进制：%r" % (where, value))
     return lowered
+
+
+def _file_claims(record: Dict[str, Any], where: str) -> tuple[int, str]:
+    digest = _hex_sha(record.get("sha256"), where)
+    size = record.get("bytes")
+    if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+        raise AttaEvidenceError("%s.bytes 必须是非负整数" % where)
+    return size, digest
 
 
 def _optional_nonempty_str(mapping: Dict[str, Any], key: str, where: str) -> Optional[str]:
@@ -260,10 +284,7 @@ def verify_file_record(root: os.PathLike[str] | str, record: Dict[str, Any], *, 
     # ``ok`` is absent on older/simpler receipts; treat that as a success row.
     rel = record.get("path")
     path = resolve_relative(root, rel)
-    digest = _hex_sha(record.get("sha256"), where)
-    size = record.get("bytes")
-    if isinstance(size, bool) or not isinstance(size, int) or size < 0:
-        raise AttaEvidenceError("%s.bytes 必须是非负整数" % where)
+    size, digest = _file_claims(record, where)
     with _open_receipt_file(path) as stream:
         actual_size = os.fstat(stream.fileno()).st_size
         if actual_size != size:
@@ -286,6 +307,14 @@ def _nonempty_text(doc: Dict[str, Any], key: str) -> str:
     return value
 
 
+def _verdict(doc: Dict[str, Any], allow_degraded: bool) -> str:
+    verdict = doc.get("verdict")
+    allowed = ("pass", "degraded") if allow_degraded else ("pass",)
+    if not isinstance(verdict, str) or verdict not in allowed:
+        raise AttaEvidenceError("verify.verdict 不可作为证据：%r" % verdict)
+    return verdict
+
+
 def validate_manifest(doc: Dict[str, Any], *, allow_degraded: bool = False,
                       allow_partial: bool = False,
                       require_method: str = METHOD) -> Dict[str, Any]:
@@ -293,8 +322,8 @@ def validate_manifest(doc: Dict[str, Any], *, allow_degraded: bool = False,
 
     ``files[]`` is one row per *file*, not per format: an assembly delivery
     exports each part separately (``<stem>_<part>.obj``), so the same ``format``
-    legitimately repeats.  The uniqueness key is therefore ``(format, part,
-    path)``.  Duplicate ``path`` values are still rejected — one file must not
+    legitimately repeats.  The uniqueness key is therefore ``(format, part)``.
+    Duplicate ``path`` values are still rejected — one file must not
     be registered twice.
 
     ``allow_partial`` exists because Atta's own ``status`` is ``partial``
@@ -330,10 +359,7 @@ def validate_manifest(doc: Dict[str, Any], *, allow_degraded: bool = False,
     verify = doc.get("verify")
     if not isinstance(verify, dict):
         raise AttaEvidenceError("缺 verify 对象")
-    verdict = verify.get("verdict")
-    allowed = ("pass", "degraded") if allow_degraded else ("pass",)
-    if not isinstance(verdict, str) or verdict not in allowed:
-        raise AttaEvidenceError("verify.verdict 不可作为证据：%r" % verdict)
+    verdict = _verdict(verify, allow_degraded)
     receipt = verify.get("receipt")
     if not isinstance(receipt, str) or not receipt.strip():
         raise AttaEvidenceError("verify.receipt 必须是非空路径字符串")
@@ -381,7 +407,10 @@ def validate_manifest(doc: Dict[str, Any], *, allow_degraded: bool = False,
         seen_keys.add(key)
     # Completeness requires both no export errors and no declared failed rows;
     # a geometry verdict of `pass` alone cannot make a partial delivery whole.
-    status = "partial" if errors or failed_rows else "ok"
+    declared = doc.get("status", "ok")
+    if declared not in ("ok", "partial"):
+        raise AttaEvidenceError("manifest.status 不可作为证据：%r" % (declared,))
+    status = "partial" if errors or failed_rows or declared == "partial" else "ok"
     if status != "ok" and not allow_partial:
         codes = []
         for error in errors:
@@ -462,3 +491,186 @@ def verify_atta_receipt(scene_dir: os.PathLike[str] | str, *, manifest_path: Opt
         "geometry_proof": "verify receipt only; visual files are tessellated derivatives",
     })
     return summary
+
+
+def require_portable_path(name: Any) -> str:
+    """Check a literal relative archive path before any host normalization."""
+    if (not isinstance(name, str) or not name or len(name) > 1024
+            or re.search(r'[\\:*?"<>|\x00-\x1f\x7f]', name)):
+        raise AttaEvidenceError("unsafe portable path: %r" % (name,))
+    for part in name.split("/"):
+        if (not part or len(part) > 255 or part != part.strip() or part.endswith(".")
+                or _RESERVED_STEM.fullmatch(part.partition(".")[0].rstrip())):
+            raise AttaEvidenceError("unsafe portable path: %r" % name)
+    return name
+
+
+def _bundle_index(archive: zipfile.ZipFile) -> Dict[str, zipfile.ZipInfo]:
+    """Atta writes regular files only. Inspect the entire index before opening a member."""
+    infos = archive.infolist()
+    if len(infos) > _MAX_MEMBERS:
+        raise AttaEvidenceError("too many ZIP members")
+    entries = {}
+    folded = set()
+    total = 0
+    for info in infos:
+        # ZipInfo.filename can already have lost a NUL suffix or had separators rewritten.
+        name = require_portable_path(info.orig_filename)
+        if name != info.filename:
+            raise AttaEvidenceError("ambiguous ZIP member name")
+        key = unicodedata.normalize("NFC", name).casefold()
+        if key in folded:
+            raise AttaEvidenceError("duplicate ZIP member: %r" % name)
+        folded.add(key)
+        mode = stat.S_IFMT(info.external_attr >> 16)
+        # DOS volume label, directory and reparse point flags are also unsafe.
+        if mode not in (0, stat.S_IFREG) or info.external_attr & 0x418 or info.is_dir():
+            raise AttaEvidenceError("non-regular ZIP member: %r" % name)
+        if info.flag_bits & 0x41 or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise AttaEvidenceError("encrypted or unsupported ZIP member: %r" % name)
+        total += info.file_size
+        if (total > _MAX_UNPACKED or info.file_size > 1000 * info.compress_size
+                or (info.compress_type == zipfile.ZIP_STORED and info.file_size != info.compress_size)):
+            raise AttaEvidenceError("unsafe ZIP size or compression ratio: %r" % name)
+        entries[name] = info
+    for key in folded:
+        prefix, _, _ = key.rpartition("/")
+        while prefix:
+            if prefix in folded:
+                raise AttaEvidenceError("ZIP member also used as directory: %r" % prefix)
+            prefix, _, _ = prefix.rpartition("/")
+    for required in (_CHECKSUMS, "manifest.json"):
+        if required not in entries:
+            raise AttaEvidenceError("missing ZIP member: %s" % required)
+    return entries
+
+
+def _bundle_checksums(archive: zipfile.ZipFile, entries: Dict[str, zipfile.ZipInfo]) -> Dict[str, str]:
+    info = entries[_CHECKSUMS]
+    if info.file_size > _MAX_CHECKSUMS:
+        raise AttaEvidenceError("CHECKSUMS.sha256 is too large")
+    try:
+        text = archive.read(info).decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise AttaEvidenceError("CHECKSUMS.sha256 must be UTF-8") from exc
+    sums = {}
+    for line in text.replace("\r\n", "\n").removesuffix("\n").split("\n"):
+        if line[64:66] != "  ":
+            raise AttaEvidenceError("invalid CHECKSUMS.sha256 line")
+        name = require_portable_path(line[66:])
+        if name in sums:
+            raise AttaEvidenceError("duplicate CHECKSUMS.sha256 entry: %r" % name)
+        sums[name] = _hex_sha(line[:64], "CHECKSUMS")
+    if set(sums) != set(entries) - {_CHECKSUMS}:
+        raise AttaEvidenceError("CHECKSUMS.sha256 must cover exactly all other ZIP members")
+    return sums
+
+
+def _bundle_json(archive: zipfile.ZipFile, info: zipfile.ZipInfo, digest: str) -> Dict[str, Any]:
+    if info.file_size > _MAX_DOCUMENT:
+        raise AttaEvidenceError("bundle document too large: %s" % info.filename)
+    data = archive.read(info)
+    if len(data) != info.file_size or hashlib.sha256(data).hexdigest() != digest:
+        raise AttaEvidenceError("ZIP sha256 mismatch: %s" % info.filename)
+    return _parse_strict_json(data)
+
+
+def _check_bundle_receipt(receipt: Dict[str, Any], manifest: Dict[str, Any],
+                          digest: str, allow_degraded: bool) -> Dict[str, Any]:
+    verify = manifest["verify"]
+    path = verify["receipt"]
+    verdict = _verdict(receipt, allow_degraded)
+    if verdict != verify["verdict"] or ("pass" in receipt and receipt["pass"] is not (verdict == "pass")):
+        raise AttaEvidenceError("inconsistent verification verdict")
+    if receipt.get("receipt_path", path) != path:
+        raise AttaEvidenceError("inconsistent verification receipt_path")
+    if "method" in receipt and receipt["method"] not in ("atta.verify/v3", "atta.assembly.verify/v1"):
+        raise AttaEvidenceError("invalid verification method")
+    if receipt.get("model_id", manifest["model_id"]) != manifest["model_id"]:
+        raise AttaEvidenceError("inconsistent verification model_id")
+    for key in ("mesh_hash", "spec_hash"):
+        if key in receipt and _hex_sha(receipt[key], key) != manifest[key].lower():
+            raise AttaEvidenceError("inconsistent verification %s" % key)
+    for key in ("sha256", "receipt_sha256"):
+        if key in verify and _hex_sha(verify[key], "verify") != digest:
+            raise AttaEvidenceError("verification receipt sha256 mismatch")
+    result = {"path": path, "sha256": digest, "verdict": verdict}
+    if "intent" in receipt:
+        if receipt["intent"] not in ("manufacture", "asset", "scene", "concept"):
+            raise AttaEvidenceError("invalid verification intent")
+        result["intent"] = receipt["intent"]
+    return result
+
+
+def _verify_bundle(archive: zipfile.ZipFile, *, allow_degraded: bool, allow_partial: bool,
+                   require_method: str) -> Dict[str, Any]:
+    entries = _bundle_index(archive)
+    sums = _bundle_checksums(archive, entries)
+    manifest = _bundle_json(archive, entries["manifest.json"], sums["manifest.json"])
+    summary = validate_manifest(manifest, allow_degraded=allow_degraded, allow_partial=allow_partial,
+                                require_method=require_method)
+    receipt_name = require_portable_path(manifest["verify"]["receipt"])
+    if (receipt_name not in sums or receipt_name in ("manifest.json", "spec.json")
+            or ("verify_receipt.json" in sums and receipt_name != "verify_receipt.json")):
+        raise AttaEvidenceError("missing or ambiguous verify.receipt member")
+    receipt = _bundle_json(archive, entries[receipt_name], sums[receipt_name])
+    verification = _check_bundle_receipt(receipt, manifest, sums[receipt_name], allow_degraded)
+
+    documents = {"manifest.json", receipt_name, "spec.json"}
+    payloads = set(sums) - documents
+    files = []
+    for i, record in enumerate(manifest["files"]):
+        where = "files[%d]" % i
+        ok = record.get("ok", True)
+        if "path" in record and record["path"] is not None:
+            require_portable_path(record["path"])
+        row = {"format": record["format"].strip().lower(), "part": record.get("part"), "ok": ok}
+        if ok:
+            name = record["path"]
+            if name not in payloads:
+                raise AttaEvidenceError("%s.path does not name a bundle payload" % where)
+            size, digest = _file_claims(record, where)
+            if size != entries[name].file_size or digest != sums[name]:
+                raise AttaEvidenceError("%s.bytes or sha256 disagrees with ZIP" % where)
+            payloads.remove(name)
+            row.update(path=name, bytes=size, sha256=digest)
+            row.update(_validate_optional_file_fields(record, where=where))
+        files.append(row)
+    if payloads or not summary["verified_file_count"]:
+        raise AttaEvidenceError("manifest files must describe all bundle payloads")
+
+    # Control documents have already been hashed over the bytes we parsed.
+    # Stream the remaining members, including spec.json, without extracting.
+    for name, digest in sums.items():
+        if name in ("manifest.json", receipt_name):
+            continue
+        info = entries[name]
+        with archive.open(info) as stream:
+            count, actual = _hash_stream(stream, max_bytes=info.file_size)
+        if count != info.file_size or actual != digest:
+            raise AttaEvidenceError("ZIP sha256 mismatch: %s" % name)
+
+    # Omit free-form diagnostic details, which may contain producer-local paths.
+    error_count = len(summary.pop("errors"))
+    summary.pop("bevel_policy")
+    return {
+        **summary, "ok": True, "error_count": error_count, "files": files,
+        "member_count": len(entries), "checksums": sums, "verify_receipt": verification,
+        "synthetic_ground_truth": True,
+        "geometry_proof": "verified bundle integrity and producer verdict only",
+    }
+
+
+def verify_atta_bundle(bundle_path: os.PathLike[str] | str, *, allow_degraded: bool = False,
+                       allow_partial: bool = False, require_method: str = METHOD) -> Dict[str, Any]:
+    """Validate an Atta bundle on a single regular-file handle without extracting it."""
+    try:
+        with _open_receipt_file(bundle_path) as stream:
+            with zipfile.ZipFile(stream, mode="r") as archive:
+                return _verify_bundle(archive, allow_degraded=allow_degraded, allow_partial=allow_partial,
+                                      require_method=require_method)
+    except AttaEvidenceError:
+        raise
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, zlib.error, struct.error, EOFError,
+            RuntimeError, ValueError, OverflowError, TypeError) as exc:
+        raise AttaEvidenceError("invalid Atta ZIP bundle: %s" % exc) from exc
