@@ -191,7 +191,7 @@ def hex_conv(feature: np.ndarray, kernel7: np.ndarray,
     if k.shape not in ((7,), (C, 7)):
         raise ValueError("kernel7 must have shape (7,) or (C, 7)")
     if k.ndim == 1:
-        k = np.tile(k, (C, 1))          # (C,7) 共享核
+        k = k[None, :]                  # (1,7) 沿通道广播共享核
     out = np.zeros_like(feature, dtype=np.float32)
     padded = _hex_pad_replicate(feature)
     # padded: (rows+2, cols+2, C)——错行阵列的六邻偏移
@@ -201,6 +201,8 @@ def hex_conv(feature: np.ndarray, kernel7: np.ndarray,
     even_off = [(-1, 0), (1, 0), (-1, -1), (0, -1), (-1, 1), (0, 1)]
     odd_off = [(-1, 0), (1, 0), (0, -1), (1, -1), (0, 1), (1, 1)]
     acc = k[:, 0][None, None, :] * padded[1:-1, 1:-1, :]
+    rowmask = np.zeros((rows, 1, 1), dtype=np.float32)
+    rowmask[1::2] = 1.0
     for i in range(6):
         dq, dr = even_off[i]
         e = padded[1 + dr: 1 + dr + rows, 1 + dq: 1 + dq + cols, :]
@@ -208,8 +210,6 @@ def hex_conv(feature: np.ndarray, kernel7: np.ndarray,
         dq2, dr2 = odd_off[i]
         o = padded[1 + dr2: 1 + dr2 + rows, 1 + dq2: 1 + dq2 + cols, :]
         # 奇数行用 odd 偏移，偶数行用 even 偏移——按行 mask 混合
-        rowmask = np.zeros((rows, 1, 1), dtype=np.float32)
-        rowmask[1::2] = 1.0
         acc = acc + rowmask * k[:, i + 1][None, None, :] * (o - e)
     out[:] = acc
     return out

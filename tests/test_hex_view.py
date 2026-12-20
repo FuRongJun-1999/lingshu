@@ -185,3 +185,52 @@ def test_cli_rejects_training_set_overlap(tmp_path):
                           "--load-head", str(checkpoint), "--split", "test"],
                          cwd=ROOT, capture_output=True, timeout=30)
     assert run.returncode and b"overlap between training and evaluation" in run.stderr
+
+
+def test_fixed_grids_match_dynamic_geometry_and_explicit_per_channel_smoothing():
+    from lingshu.nn.hex_cnn import hex_conv, kernel_smooth
+
+    rng = np.random.default_rng(329)
+    for shape in ((1, 1, 1), (5, 4, 3), (2, 3, 11), (39, 12, 3)):
+        inp = rng.normal(size=shape).astype(np.float32)
+        for kernel in (kernel_smooth(), rng.normal(size=7).astype(np.float32)):
+            expanded = np.repeat(kernel[None], shape[2], axis=0)
+            np.testing.assert_array_equal(hex_conv(inp, kernel), hex_conv(inp, expanded))
+
+    image = rng.integers(0, 256, (256, 512, 3), dtype=np.uint8)[:, ::-1]
+    stats = []
+    for rays in sp._rings():
+        sample = sp.sample_erp(image, rays) / 255.
+        stats.extend([sample.mean(axis=2) - .5, sample.std(axis=2)])
+    blocks = [np.concatenate(stats, axis=-1).astype(np.float32)]
+    for step in (4, 8):
+        cells = sp.sample_erp(image, sp.tangent_rays(hex_view.offsets(step)))
+        blocks.append(hex_view.pool(np.clip(cells / 255., 0., 1.)).reshape(16, 32, -1))
+    np.testing.assert_array_equal(native.describe(image), np.concatenate(blocks, axis=-1))
+
+
+@pytest.mark.parametrize("cap", [(-180, 0, 10), (179, -12, 23), (13, 89, 40)])
+def test_cap_samples_only_complete_blocks_with_identical_report(cap, monkeypatch):
+    rng = np.random.default_rng(973)
+    ref = rng.integers(0, 256, (256, 512, 3), dtype=np.uint8)
+    query = np.roll(ref, -128, axis=1)
+    geometry = native._cap_geometry(cap)
+    estimate = dict(rotation=[[0, -1, 0], [1, 0, 0], [0, 0, 1]],
+                    photometric=dict(gain=.92, bias=8.1))
+    rotate = sp.rotate_erp
+    seen = []
+
+    def full(source, rotation, *, mask):
+        seen.append(mask.copy())
+        return rotate(source, rotation)[mask]
+
+    result = native._regional_check(ref, query, estimate, *geometry)
+    monkeypatch.setattr(sp, "rotate_erp", full)
+    assert native._regional_check(ref, query, estimate, *geometry) == result
+    assert len(seen) == 1
+    assert 0 < seen[0].sum() == result["blocks"] * 16 < 256 * 512
+    axis, radius = geometry
+    inside = sp.directions(256) @ axis >= np.cos(np.deg2rad(radius))
+    assert not (seen[0] & ~inside).any()
+    groups = seen[0].reshape(64, 4, 128, 4)
+    np.testing.assert_array_equal(groups.any(axis=(1, 3)), groups.all(axis=(1, 3)))

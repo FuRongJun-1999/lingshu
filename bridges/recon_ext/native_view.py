@@ -16,10 +16,8 @@ _WIDTH = 32
 
 
 @lru_cache(maxsize=2)
-def _cells(step):
-    rays = spherical.tangent_rays(hex_view.offsets(step))
-    rays.flags.writeable = False
-    return rays
+def _patch_sampler(step):
+    return spherical.rgb_sampler(256, spherical.tangent_rays(hex_view.offsets(step)))
 
 
 def describe(rgb):
@@ -28,7 +26,7 @@ def describe(rgb):
         raise ValueError("expected 256x512 uint8 ERP RGB")
     blocks = [spherical.ring_features(rgb)]
     for step in (4, 8):
-        cells = spherical.sample_erp(rgb, _cells(step))
+        cells = _patch_sampler(step)(rgb)
         pooled = hex_view.pool(np.clip(cells / 255., 0., 1.))
         blocks.append(pooled.reshape(16, 32, -1))
     return np.concatenate(blocks, axis=2)
@@ -133,16 +131,20 @@ def _regional_check(ref_rgb, query_rgb, estimate, axis, radius):
         return region
     # Predict held-out query pixels from the first RGB frame. Only complete
     # 4x4 blocks inside the spherical cap are compared, including at the seam.
-    predicted = spherical.rotate_erp(ref_rgb, estimate["rotation"])
-    light = estimate.get("photometric")
-    if light is not None:
-        # Never fit an exposure model on the target itself.
-        predicted = np.clip(light["gain"] * predicted + light["bias"], 0., 255.)
     mask = spherical.directions(256) @ axis >= np.cos(np.deg2rad(radius))
     inside = mask.reshape(64, 4, 128, 4).all(axis=(1, 3))
     region["blocks"] = int(inside.sum())
-    if inside.sum() < 8:
+    if region["blocks"] < 8:
         return dict(region, reason="too_small")
+    pixels = inside.repeat(4, axis=0).repeat(4, axis=1)
+    patch = spherical.rotate_erp(ref_rgb, estimate["rotation"], mask=pixels)
+    light = estimate.get("photometric")
+    if light is not None:
+        # Never fit an exposure model on the target itself.
+        patch = np.clip(light["gain"] * patch + light["bias"], 0., 255.)
+    # Restore the block layout so the mean uses the same reduction order.
+    predicted = np.zeros(ref_rgb.shape, dtype=patch.dtype)
+    predicted[pixels] = patch
     w = spherical.area_weights(64)[inside]
     w = w / w.sum()
 
