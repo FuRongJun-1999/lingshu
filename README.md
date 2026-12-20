@@ -53,7 +53,7 @@
 自研视频跟踪器的 v12 HexTrackV2 遮挡核验、断点续跑和 129 段 VOT / DAVIS 2017 复测见[评测报告](docs/testing/world-video-native/verified-v12.md)。
 
 身体侧模块化导出 v0.1 已入仓——**`lingshu` Python 包**（core 存算一体 15 件 ·
-world 世界模型 114 件（含子包） · nn 自研神经网络 16 件 · gen 图像生成 7 件 · vision 视觉/音频感知 5 件 · world_video 视频工作台 13 件）：
+world 世界模型 115 件（含子包） · nn 自研神经网络 16 件 · gen 图像生成 7 件 · vision 视觉/音频感知 5 件 · world_video 视频工作台 13 件）：
 
 ```bash
 pip install -e .             # 轻核：core 纯标准库，零依赖可跑
