@@ -6,6 +6,8 @@ No depth, translation, identity or independent observation can be inferred.
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 
 
@@ -47,19 +49,9 @@ def sample_erp(source, rays):
             or source.dtype not in (np.uint8, np.float32, np.float64)
             or not np.isfinite(source).all()):
         raise ValueError("expected finite H x 2H x C ERP data")
-    r = np.asarray(rays)
-    if (r.ndim < 1 or r.shape[-1] != 3 or r.dtype.kind not in "fiu"
-            or r.size // 3 * source.shape[2] > 8_388_608):
-        raise ValueError("invalid direction array")
-    r = r.astype(np.float64, copy=False)
-    if (not np.isfinite(r).all() or np.any(np.abs(r) > 1.00001)
-            or not np.allclose(np.linalg.norm(r, axis=-1), 1., atol=1e-5, rtol=0)):
-        raise ValueError("expected finite unit rays")
-    h, w, _ = source.shape
-    u = (np.arctan2(r[..., 1], r[..., 0]) / np.pi + 1) * h - .5
-    v = np.clip(np.arccos(np.clip(r[..., 2], -1, 1)) * h / np.pi - .5, 0, h - 1)
-    i, j = np.floor(u).astype(np.intp), v.astype(np.intp)
-    a, b = (u - i)[..., None], (v - j)[..., None]
+    h, w, channels = source.shape
+    i, j, a, b = _mapping(h, rays, channels)
+    a, b = a[..., None], b[..., None]
     left, right = i % w, (i + 1) % w
     below = np.minimum(j + 1, h - 1)
     top = (1 - a) * source[j, left] + a * source[j, right]
@@ -67,12 +59,72 @@ def sample_erp(source, rays):
     return (1 - b) * top + b * bottom
 
 
-def rotate_erp(source, rotation):
-    """Resample about the same optical center. Do not count this as a new view."""
-    if not isinstance(source, np.ndarray) or source.ndim != 3:
+def _mapping(h, rays, channels):
+    r = np.asarray(rays)
+    if (r.ndim < 1 or r.shape[-1] != 3 or r.dtype.kind not in "fiu"
+            or r.size // 3 * channels > 8_388_608):
+        raise ValueError("invalid direction array")
+    r = r.astype(np.float64, copy=False)
+    if (not np.isfinite(r).all() or np.any(np.abs(r) > 1.00001)
+            or not np.allclose(np.linalg.norm(r, axis=-1), 1., atol=1e-5, rtol=0)):
+        raise ValueError("expected finite unit rays")
+    u = (np.arctan2(r[..., 1], r[..., 0]) / np.pi + 1) * h - .5
+    v = np.clip(np.arccos(np.clip(r[..., 2], -1, 1)) * h / np.pi - .5, 0, h - 1)
+    i, j = np.floor(u).astype(np.intp), v.astype(np.intp)
+    return i, j, u - i, v - j
+
+
+def rgb_sampler(height, rays):
+    """Precompute a fixed bilinear lookup for repeated uint8 RGB frames.
+
+    The callable captures only pixel indices and fractions. No caller array,
+    frame or sampled value is retained. Interpolation order matches sample_erp.
+    """
+    if type(height) is not int or not 2 <= height <= 1024:
+        raise ValueError("invalid panorama height")
+    width = 2 * height
+    i, j, a, b = _mapping(height, rays, 3)
+    stride = width + 1
+    index = j * stride + i % width
+    for array in (index, a, b):
+        np.asarray(array).flags.writeable = False
+
+    def sample(rgb):
+        if (not isinstance(rgb, np.ndarray) or rgb.shape != (height, width, 3)
+                or rgb.dtype != np.uint8):
+            raise ValueError("expected uint8 RGB panorama of the prepared size")
+        # Pad a wrapped column and a clamped row, so one stored index
+        # locates all four neighbours, even at the seam and south pole.
+        planes = np.empty((3, height + 1, stride), dtype=np.uint8)
+        planes[:, :-1, :-1] = rgb.transpose(2, 0, 1)
+        planes[:, :-1, -1] = planes[:, :-1, 0]
+        planes[:, -1] = planes[:, -2]
+        planes = planes.reshape(3, -1)
+        top = (1 - a) * planes.take(index, 1) + a * planes.take(index + 1, 1)
+        below = index + stride
+        bottom = (1 - a) * planes.take(below, 1) + a * planes.take(below + 1, 1)
+        return np.ascontiguousarray(np.moveaxis((1 - b) * top + b * bottom, 0, -1))
+
+    return sample
+
+
+def rotate_erp(source, rotation, *, mask=None):
+    """Resample about the same optical center. This is not a new observation.
+
+    With a boolean H x 2H mask, return just the selected output pixels, in
+    row-major order, as if indexing the full result with that mask.
+    """
+    if (not isinstance(source, np.ndarray) or source.ndim != 3
+            or source.shape[1] != 2 * len(source)):
         raise ValueError("expected an ERP array")
     r = _rotation(rotation)
-    result = sample_erp(source, directions(len(source)) @ r.T)
+    if mask is not None and (not isinstance(mask, np.ndarray) or mask.dtype != np.bool_
+                             or mask.shape != source.shape[:2]):
+        raise ValueError("expected a boolean panorama mask")
+    rays = directions(len(source)) @ r.T
+    if mask is not None:
+        rays = rays[mask]
+    result = sample_erp(source, rays)
     if source.dtype == np.uint8:
         result = np.rint(result)
     return result.astype(source.dtype, copy=False)
@@ -103,21 +155,34 @@ def tangent_rays(offsets):
     return rays * np.cos(rho) + tangent * np.sinc(rho / np.pi)
 
 
-def ring_features(rgb):
-    """Weight-free baseline. Pool RGB on concentric circles at fixed angular radii."""
-    if (not isinstance(rgb, np.ndarray) or rgb.dtype != np.uint8 or rgb.ndim != 3
-            or rgb.shape[2] != 3 or rgb.shape[1] != 2 * len(rgb) or not 16 <= len(rgb) <= 1024):
-        raise ValueError("expected a full uint8 RGB panorama")
+def _rings():
     rays = directions()
     east = np.cross([0., 0., 1.], rays)
     east /= np.linalg.norm(east, axis=-1, keepdims=True)
     north = np.cross(rays, east)
     phi = np.arange(24)[:, None] * (2 * np.pi / 24)
     ring = east[..., None, :] * np.cos(phi) + north[..., None, :] * np.sin(phi)
-    stats = []
     for angle in np.deg2rad([3., 7., 15., 30.]):
-        sample = rays[..., None, :] * np.cos(angle) + ring * np.sin(angle)
-        values = sample_erp(rgb, sample) / 255.
+        yield rays[..., None, :] * np.cos(angle) + ring * np.sin(angle)
+
+
+@lru_cache(maxsize=1)
+def _standard_rings():
+    return tuple(rgb_sampler(256, rays) for rays in _rings())
+
+
+def ring_features(rgb):
+    """Weight-free baseline. Pool RGB on concentric circles at fixed angular radii."""
+    if (not isinstance(rgb, np.ndarray) or rgb.dtype != np.uint8 or rgb.ndim != 3
+            or rgb.shape[2] != 3 or rgb.shape[1] != 2 * len(rgb) or not 16 <= len(rgb) <= 1024):
+        raise ValueError("expected a full uint8 RGB panorama")
+    if len(rgb) == 256:
+        samples = (lookup(rgb) for lookup in _standard_rings())
+    else:
+        samples = (sample_erp(rgb, rays) for rays in _rings())
+    stats = []
+    for sample in samples:
+        values = sample / 255.
         stats.extend([values.mean(axis=2) - .5, values.std(axis=2)])
     return np.concatenate(stats, axis=-1).astype(np.float32)
 
@@ -143,8 +208,14 @@ def correspondences(reference, query):
     similarity[:, ~np.any(ref, axis=1)] = -np.inf
 
     def nearest(scores):
-        first = scores.argmax(axis=1)
-        best, second = np.partition(scores, -2, axis=1)[:, [-1, -2]].T
+        # The runner-up is the row maximum after masking just one winner.
+        # A duplicate winner remains in the row and still invalidates a tie.
+        rest = scores.copy()
+        first = rest.argmax(axis=1)
+        selected = np.arange(len(first)), first
+        best = rest[selected]
+        rest[selected] = -np.inf
+        second = rest.max(axis=1)
         ok = np.isfinite(second) & (best > second + 1e-7)
         return np.where(ok, first, -1)
 

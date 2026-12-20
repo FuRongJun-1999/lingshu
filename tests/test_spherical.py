@@ -118,3 +118,100 @@ def test_concentric_features_follow_longitude_across_the_seam():
     for invalid in (image[:, 1:], image[..., 0], image.astype(float)):
         with pytest.raises(ValueError):
             sp.ring_features(invalid)
+
+
+def test_repeated_rgb_lookup_respects_layout_and_keeps_no_input_or_output():
+    import weakref
+
+    rng = np.random.default_rng(63)
+    image = rng.integers(0, 256, (19, 38, 3), dtype=np.uint8)
+    rays = sp.directions(13)[:, ::-2].copy()
+    rays[0, :3] = [[-1., 0., 0.], [0., 0., 1.], [0., 0., -1.]]
+    original = rays.copy()
+    lookup = sp.rgb_sampler(19, rays)
+    rays.fill(0.)
+    for frame in (image, image[::-1, :, ::-1], np.asfortranarray(image)):
+        result = lookup(frame)
+        np.testing.assert_array_equal(result, sp.sample_erp(frame, original))
+        result.fill(-1)
+    image.fill(127)
+    np.testing.assert_array_equal(lookup(image), sp.sample_erp(image, original))
+    image_ref, rays_ref = weakref.ref(image), weakref.ref(rays)
+    del image, rays, frame
+    assert image_ref() is None and rays_ref() is None
+
+    pixel = sp.rgb_sampler(19, [-1, 0, 0])
+    rgb = rng.integers(0, 256, (19, 38, 3), dtype=np.uint8)
+    np.testing.assert_array_equal(pixel(rgb), sp.sample_erp(rgb, [-1, 0, 0]))
+    assert sp.rgb_sampler(19, np.empty((0, 3)))(rgb).shape == (0, 3)
+
+
+def test_invalid_lookup_geometry_and_images():
+    for h in (True, 0, 2., 1025):
+        with pytest.raises(ValueError):
+            sp.rgb_sampler(h, [0., 1., 0.])
+    for rays in ([1., 2.], [0., 0., .1], [np.nan, 0., 0.], [1j, 0., 0.],
+                 np.broadcast_to(np.array([1, 0, 0]), (2800000, 3))):
+        with pytest.raises(ValueError):
+            sp.rgb_sampler(2, rays)
+    sample = sp.rgb_sampler(2, [1., 0., 0.])
+    for bad in (None, np.zeros((2, 4, 3)), np.zeros((2, 4), np.uint8),
+                np.zeros((2, 4, 4), np.uint8), np.zeros((3, 6, 3), np.uint8)):
+        with pytest.raises(ValueError):
+            sample(bad)
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.float32, np.float64])
+def test_masked_turn_matches_full_turn_in_pixel_order(dtype):
+    rng = np.random.default_rng(132)
+    rgb = rng.integers(0, 256, size=(32, 64, 3)).astype(dtype)[:, ::-1]
+    mask = rng.random(rgb.shape[:2]) < .14
+    mask[[0, -1], :] = True
+    mask[:, [0, -1]] = True
+    for rotation in (yaw(180 / 64), yaw(170) @ np.eye(3)[[1, 2, 0]]):
+        expected = sp.rotate_erp(rgb, rotation)
+        for use in (mask[:, ::-1], np.ones_like(mask), np.zeros_like(mask)):
+            selected = sp.rotate_erp(rgb, rotation, mask=use)
+            assert selected.shape == (use.sum(), 3) and selected.dtype == dtype
+            np.testing.assert_array_equal(selected, expected[use])
+    for bad in (mask.astype(int), mask[..., None], mask[:-1], True):
+        with pytest.raises(ValueError):
+            sp.rotate_erp(rgb, np.eye(3), mask=bad)
+    with pytest.raises(ValueError):
+        sp.rotate_erp(rgb[:, :-1], np.eye(3), mask=mask[:, :-1])
+    with pytest.raises(ValueError):
+        sp.rotate_erp(rgb, -np.eye(3), mask=np.zeros_like(mask))
+
+
+def test_mutual_winner_and_runner_up_match_full_ordering():
+    rng = np.random.default_rng(821)
+    first, second = rng.normal(size=(2, 16, 32, 9))
+    first[7] = 0
+    first[0, :9] = first[1, :9]
+    second[3] = second[2]
+    second[7, :9] = first[1, :9]
+    second[4, 1] = 0.
+
+    def unit(x):
+        flat = x.reshape(512, -1)
+        return flat / np.maximum(1e-12, np.linalg.norm(flat, axis=1, keepdims=True))
+
+    a, b = unit(first), unit(second)
+    matrix = b @ a.T
+    matrix[~b.any(axis=1)] = -np.inf
+    matrix[:, ~a.any(axis=1)] = -np.inf
+
+    def best(scores):
+        rival, winner = np.sort(scores, axis=1)[:, -2:].T
+        valid = np.isfinite(rival) & (winner > rival + 1e-7)
+        return np.where(valid, scores.argmax(axis=1), -1)
+
+    forward, back = best(matrix), best(matrix.T)
+    ids, mutual = sp.correspondences(first, second)
+    np.testing.assert_array_equal(ids, forward)
+    np.testing.assert_array_equal(mutual, (forward >= 0) & (back[forward] == np.arange(512)))
+    assert (ids.reshape(16, 32)[7, :9] == -1).all()
+    first.fill(0.)
+    first[0, 0] = 1.
+    ids, mutual = sp.correspondences(first, second)
+    assert (ids == -1).all() and not mutual.any()
