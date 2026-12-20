@@ -102,7 +102,7 @@ def _cap_geometry(cap):
     return np.array([np.cos(a) * np.cos(b), np.sin(a) * np.cos(b), np.sin(b)]), radius
 
 
-def _local_structure(rays, axis, radius, a, b, w, scale):
+def _local_structure(rays, axis, radius, a, b, w, scale, usable):
     """Worst contrast/structure agreement and color error in seven subcaps."""
     tangent = np.cross(np.eye(3)[np.argmin(np.abs(axis))], axis)
     tangent /= np.linalg.norm(tangent)
@@ -113,6 +113,7 @@ def _local_structure(rays, axis, radius, a, b, w, scale):
     areas = (rays @ centers.T >= np.cos(.48 * angle)).T * w
     if np.any(np.count_nonzero(areas, axis=1) < 3):
         return None
+    evidence = np.count_nonzero(areas[:, usable], axis=1)
     areas /= areas.sum(axis=1, keepdims=True)
     # Stabilized contrast-structure term, pooled across RGB. Mean color
     # changes are checked separately, with no target-specific correction.
@@ -122,7 +123,7 @@ def _local_structure(rays, axis, radius, a, b, w, scale):
     residual = np.sum(areas * ((u - v) ** 2).mean(axis=2), axis=1)
     structure = 1. - residual / (scatter + 2 * (4 * scale) ** 2)
     color = areas @ np.abs(a - b).mean(axis=1)
-    return float(structure.min()), float(color.max())
+    return float(structure.min()), float(color.max()), int(evidence.min())
 
 
 def _regional_check(ref_rgb, query_rgb, estimate, axis, radius):
@@ -168,12 +169,22 @@ def _regional_check(ref_rgb, query_rgb, estimate, axis, radius):
         scale = min(1., light["gain"])
         tail = float(w @ (errors > 16. * scale))
         region["outlier_area"] = tail
-        parts = _local_structure(spherical.directions(64)[inside], axis, radius, a, b, w, scale)
+        # A white or black patch can agree perfectly after clipping even
+        # when the underlying surface changes. Keep all pixels in the error
+        # checks, but require shared, measurable channels for support.
+        measured = query_rgb[pixels]
+        shared = ((patch > .5) & (patch < 254.5) & (measured > 0) & (measured < 255))
+        usable = np.zeros_like(pixels)
+        usable[pixels] = shared.any(axis=1)
+        blocks = usable.reshape(64, 4, 128, 4).sum(axis=(1, 3))[inside] >= 8
+        parts = _local_structure(spherical.directions(64)[inside], axis, radius, a, b, w, scale, blocks)
         if parts is not None:
-            structure, worst = parts
+            structure, worst, live = parts
             region.update(min_structure=structure, max_local_mae=worst)
             if (corr >= .95 and error <= 8. * scale and tail <= .05
                     and structure >= .90 and worst <= 8. * scale):
+                if live < 3:
+                    return dict(region, reason="clipped_subregion", min_usable_blocks=live)
                 return dict(region, status="supported", reason=None)
     elif corr >= .75 and error <= 32:
         return dict(region, status="supported", reason=None)

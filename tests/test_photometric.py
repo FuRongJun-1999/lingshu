@@ -172,17 +172,21 @@ def test_bad_exposure_scale_cannot_be_used_for_validation():
     assert bad["rotation"] is None
 
 
-def test_benchmark_rejects_overlap_before_reading_images(tmp_path):
+@pytest.mark.parametrize("module, split, extra", [
+    ("bench_photometric", "confirm", ["--all-donors"]),
+    ("bench_highlights", "highlight", ["--details"]),
+])
+def test_benchmark_rejects_overlap_before_reading_images(tmp_path, module, split, extra):
     pytest.importorskip("cv2", reason="offline HDR benchmark only")
     import csv
     from lingshu.nn.hex_view import Projection
 
     with (ROOT / "bench" / "cross_view_scenes.csv").open(encoding="utf-8") as stream:
-        held = next(row for row in csv.DictReader(stream) if row["split"] == "confirm")
+        held = next(row for row in csv.DictReader(stream) if row["split"] == split)
     path = tmp_path / "trained.json"
     native.save(path, Projection(np.zeros(144), np.eye(144, 32)), [held["sha256"]])
-    cmd = [sys.executable, "-m", "bench.bench_photometric", str(tmp_path), "--projection", str(path),
-           "--split", "confirm", "--all-donors"]
+    cmd = [sys.executable, "-m", f"bench.{module}", str(tmp_path), "--projection", str(path),
+           "--split", split, *extra]
     run = subprocess.run(cmd, cwd=ROOT, capture_output=True, timeout=30)
     assert run.returncode and b"overlap between training and evaluation" in run.stderr
 
@@ -331,3 +335,113 @@ def test_offline_robot_plan_keeps_fresh_frames_apart_and_counts_all_translations
     assert result["same"]["masked"]["within_5"] == 1
     assert result["shift_40mm"]["masked"]["candidates"] == 1
     assert "within_5" not in result["shift_40mm"]["masked"]
+
+
+@pytest.mark.parametrize("saturated", [0, 255])
+def test_clipping_can_hide_a_replacement_even_with_perfect_global_agreement(saturated):
+    cap = (-179, 5, 23)
+    rays = sp.directions(256)
+    axis = _axis(cap)
+    core = rays @ axis >= np.cos(np.deg2rad(15.))
+    ref = _texture(rays)
+    ref[core] = 245 if saturated else 9
+    gain, bias = (1.2, 4.) if saturated else (1., -25.)
+    alternative = ref.copy()
+    alternative[core] = 219 if saturated else 17
+
+    def expose(x):
+        return np.rint(np.clip(gain * x + bias, 0., 255.)).astype(np.uint8)
+
+    # Two different center patches produce the very same 8-bit input.
+    assert np.all(ref[core] != alternative[core])
+    query = expose(alternative)
+    np.testing.assert_array_equal(query, expose(ref))
+    estimate = dict(rotation=np.eye(3), photometric=dict(gain=gain, bias=bias))
+    local = native._regional_check(ref, query, estimate, axis, cap[2])
+    assert local["correlation"] > .99 and local["min_structure"] > .99
+    assert local["min_usable_blocks"] == 0
+    assert local["status"] == "deferred" and local["reason"] == "clipped_subregion"
+    assert not local["observed"]
+
+
+def test_shared_color_channels_count_before_averaging_clipped_blocks():
+    cap = (0, 0, 23)
+    rays = sp.directions(256)
+    axis = _axis(cap)
+    core = rays @ axis >= np.cos(np.deg2rad(15.))
+    ref = _texture(rays)
+    i, j = np.indices(core.shape)
+    # Black/white endpoint samples look like usable gray after pooling.
+    ref[core] = (255 * ((i + j) % 2))[core, None]
+    est = dict(rotation=np.eye(3), photometric=dict(gain=1., bias=0.))
+    local = native._regional_check(ref, ref, est, axis, cap[2])
+    assert local["reason"] == "clipped_subregion" and local["min_usable_blocks"] == 0
+    # One jointly measurable channel suffices when all checks still pass.
+    ref[core, 1] = 140
+    supported = native._regional_check(ref, ref, est, axis, cap[2])
+    assert supported["status"] == "supported" and not supported["observed"]
+
+
+def test_clipped_exposure_refit_cannot_use_the_held_out_target():
+    cap = (-179, 5, 23)
+    rays = sp.directions(256)
+    x = _texture(rays) + 25
+    y = np.rint(np.clip(1.2 * np.roll(x, -128, axis=1) + 4., 0., 255.)).astype(np.uint8)
+    _, _, estimate, clean = native.compare(x, y, refine=True, cap=cap)
+    _assert_turn(estimate, np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]]), .15)
+    light = estimate["photometric"]
+    assert light["gain"] == pytest.approx(1.2, abs=.01)
+    assert light["bias"] == pytest.approx(4., abs=1.)
+    assert light["clipped_fraction"] > .02 and light["rgb_mae_reduction"] >= .25
+    assert clean["status"] == "supported"
+    y[rays @ _axis(cap) >= np.cos(np.deg2rad(23))] = 255
+    after, local = native.compare(x, y, refine=True, cap=cap)[2:]
+    assert estimate == after
+    assert local["status"] == "deferred"
+    json.dumps(after, allow_nan=False)
+
+
+def test_no_clipping_or_no_contrast_yields_no_response_override():
+    x = _texture(sp.directions(256))
+    flat = np.full_like(x, 110)
+    geometry = native._cap_geometry((0, 0, 23))
+    for source, target in ((x, x), (x, np.full_like(x, 255)), (flat, x + 47)):
+        assert direct._highlight_fit(source, target, geometry, np.eye(3), 1., 0.) is None
+
+
+def test_response_fitted_to_clipped_tiles_must_also_help_on_unseen_tiles():
+    x = _texture(sp.directions(256)) + 25
+    y = np.rint(np.clip(1.2 * x + 4., 0., 255.)).astype(np.uint8)
+    geometry = native._cap_geometry((35, 68, 23))
+    assert direct._highlight_fit(x, y, geometry, np.eye(3), 1., 0.) is not None
+    # Keep the exact same fit samples. Only the separate check tiles now
+    # favor the initial model. A fit on its own cannot override it.
+    i, j = np.indices(y.shape[:2])
+    check = (i // 32 + j // 32) % 2 == 1
+    y[check] = x[check]
+    assert direct._highlight_fit(x, y, geometry, np.eye(3), 1., 0.) is None
+
+
+def test_substitution_benchmark_counts_invisible_changes_and_reuses_noise():
+    pytest.importorskip("cv2", reason="offline HDR benchmark only")
+    with pytest.MonkeyPatch.context() as paths:
+        paths.syspath_prepend(str(ROOT))
+        from bench import bench_highlights as bench
+
+    cap = (-179, 5, 23)
+    rays = sp.directions(256)
+    x = np.full(rays.shape, 219, dtype=np.uint8)
+    donor = np.full_like(x, 245)
+
+    def checks(other, noise):
+        responses = bench._responses(x, noise)
+        estimates = {key: dict(rotation=None) for key in responses}
+        rows = list(bench._replacements(x, x, other, cap, rays, estimates, responses, noise))
+        assert all(r["status"] == "deferred" and r["reason"] == "no_alignment" for r in rows)
+        return rows
+
+    rows = checks(donor, None)
+    assert len(rows) == 9
+    assert all((r["changed_pixels"] > 0) == (r["case"] == "clean") for r in rows)
+    rows = checks(x, np.random.default_rng(71).normal(0., 2., x.shape))
+    assert len(rows) == 12 and all(r["changed_pixels"] == 0 for r in rows)

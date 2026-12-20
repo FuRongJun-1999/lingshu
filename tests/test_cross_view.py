@@ -168,4 +168,5 @@ def test_scene_manifest_keeps_each_source_in_one_split():
     assert len(set(r["asset"] for r in rows)) == len(set(r["sha256"] for r in rows)) == len(rows)
     assert Counter((r["group"], r["split"]) for r in rows) == {
         (group, split): count for group in ("indoor", "outdoor")
-        for split, count in (("train", 12), ("dev", 4), ("test", 8), ("unseen", 12), ("confirm", 8))}
+        for split, count in (("train", 12), ("dev", 4), ("test", 8), ("unseen", 12), ("confirm", 8),
+                             ("highlight", 12))}
