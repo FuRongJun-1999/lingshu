@@ -65,7 +65,7 @@ def _normalize_inplace(patch):
 
 def _correlate(normalized, candidates):
     std = _normalize_inplace(candidates)
-    candidates *= normalized
+    np.multiply(candidates, normalized, out=candidates)
     return candidates.mean(axis=-1), std
 
 

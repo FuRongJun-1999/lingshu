@@ -66,7 +66,7 @@ def harris_response(gray: Array, *, k: float = 0.04, window_r: int = 2) -> Array
     sxx = _window_sum(ix * ix, window_r)
     syy = _window_sum(iy * iy, window_r)
     # 两个平方项已算完。交叉项占用本地梯度缓冲，进入积分前释放另一个。
-    ix *= iy
+    np.multiply(ix, iy, out=ix)
     del iy
     sxy = _window_sum(ix, window_r)
     del ix
