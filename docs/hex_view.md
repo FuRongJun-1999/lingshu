@@ -19,6 +19,7 @@ python -m bridges.recon_ext.panorama hex a.png b.png --projection head.json --ca
   摘要用于发现损坏，不能证明文件来源。仅使用可信数据。模型文件包含训练资产摘要，不含原始像素。
 - 需要更高的转角精度或画面经历了整体曝光变化时，可显式加
   [`--refine`](photometric_turn.md)。它需要背景额外通过像素复核，局部要求也更严格。
+- 若装置有已知固定遮挡，可用 [`--refine --mount-mask`](mount_mask.md) 排除两侧支架。与 `--cap` 互斥。
 - `--cap` 指定**第二帧**球面区域的经度、纬度和角半径，单位为度，角半径范围 10 至 40。
   `estimate.rotation` 从第二帧指向第一帧。初次使用请阅读[坐标与评分](spherical.md)。
 - `region.status` 单独报告目标外观是否与预测相容。只有 `supported` 表示通过局部检查。
