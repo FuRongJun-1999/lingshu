@@ -44,13 +44,16 @@ def to_gray(img: Array) -> Array:
 
 def _window_sum(x: Array, r: int) -> Array:
     """(2r+1)x(2r+1) 窗口求和（积分图；边缘 edge padding）。"""
-    pad = np.pad(x, r, mode="edge")
-    ii = pad.cumsum(axis=0).cumsum(axis=1)
+    # 只复用新分配的积分图，保持先列后行与四角相减的顺序。
+    ii = np.pad(x, r, mode="edge").cumsum(axis=0)
+    ii.cumsum(axis=1, out=ii)
     ii = np.pad(ii, ((1, 0), (1, 0)))
     k = 2 * r + 1
     h, w = x.shape
-    return (ii[k:k + h, k:k + w] - ii[0:h, k:k + w]
-            - ii[k:k + h, 0:w] + ii[0:h, 0:w])
+    result = ii[k:, k:] - ii[:h, k:]
+    result -= ii[k:, :w]
+    result += ii[:h, :w]
+    return result
 
 
 def harris_response(gray: Array, *, k: float = 0.04, window_r: int = 2) -> Array:
@@ -62,7 +65,11 @@ def harris_response(gray: Array, *, k: float = 0.04, window_r: int = 2) -> Array
     iy[1:-1, :] = (g[2:, :] - g[:-2, :]) / 2.0
     sxx = _window_sum(ix * ix, window_r)
     syy = _window_sum(iy * iy, window_r)
-    sxy = _window_sum(ix * iy, window_r)
+    # 两个平方项已算完。交叉项占用本地梯度缓冲，进入积分前释放另一个。
+    np.multiply(ix, iy, out=ix)
+    del iy
+    sxy = _window_sum(ix, window_r)
+    del ix
     det = sxx * syy - sxy * sxy
     tr = sxx + syy
     return det - k * tr * tr
@@ -84,17 +91,19 @@ def _nms(resp: Array, radius: int = 1, *, tie_break: bool = True) -> Array:
         eps = max(scale, 1.0) * 1e-9
         idx = np.arange(resp.size, dtype=np.float64).reshape(resp.shape)
         resp = resp - idx * eps
-    out = np.ones_like(resp, dtype=bool)
+        del idx, finite
+    # 越界邻居等价于 -inf。先排除无效中心，再只比较两幅移位切片的交集。
+    out = resp > -np.inf
     h, w = resp.shape
-    for dy in range(-r, r + 1):
-        for dx in range(-r, r + 1):
+    ry, rx = min(r, h - 1), min(r, w - 1)
+    for dy in range(-ry, ry + 1):
+        for dx in range(-rx, rx + 1):
             if dy == 0 and dx == 0:
                 continue
-            shifted = np.full_like(resp, -np.inf)
             ys0, ys1 = max(0, dy), min(h, h + dy)
             xs0, xs1 = max(0, dx), min(w, w + dx)
-            shifted[ys0:ys1, xs0:xs1] = resp[ys0 - dy:ys1 - dy, xs0 - dx:xs1 - dx]
-            out &= resp > shifted
+            center = np.s_[ys0:ys1, xs0:xs1]
+            out[center] &= resp[center] > resp[ys0 - dy:ys1 - dy, xs0 - dx:xs1 - dx]
     return out
 
 
@@ -195,8 +204,7 @@ def detect_corners(img: Array, *, max_n: int = 2000, rel_thresh: float = 0.005,
         resp[:, -border:] = -np.inf
     if not np.isfinite(resp).any():
         raise FeatureError("detect_corners: 图像太小或全为常数")
-    pos = resp[np.isfinite(resp)]
-    thr = float(pos.max()) * float(rel_thresh)
+    thr = float(resp[np.isfinite(resp)].max()) * float(rel_thresh)
     mask = _nms(resp, nms_radius) & (resp > thr)
     ys, xs = np.nonzero(mask)
     if len(xs) == 0:

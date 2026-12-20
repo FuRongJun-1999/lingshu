@@ -61,6 +61,59 @@ def test_subpixel_disparity_on_band_limited_texture():
     assert np.percentile(abs(x - u - 12.5), 95) < .1
 
 
+def test_correlation_matches_unmodified_patch_arithmetic():
+    rng = np.random.default_rng(634)
+    a = rng.random((7, 1, 81), dtype=np.float32) * 255.
+    b = rng.random((7, 129, 81), dtype=np.float32) * 255.
+    a[1] = 128.
+    b[2, 0] = 0.
+    b[4, 1] = a[4, 0]
+    b[5, 2] = 255. - a[5, 0]
+    b[6, 3] *= 1e-8
+
+    def standard(patch):
+        diff = patch - patch.mean(axis=-1, keepdims=True)
+        std = np.sqrt((diff * diff).mean(axis=-1))
+        return diff / np.maximum(std[..., None], 1e-5), std
+
+    x, first_std = standard(a)
+    y, second_std = standard(b)
+    expected = (x * y).mean(axis=-1)
+    normalized = a.copy()
+    np.testing.assert_array_equal(_rectified._normalize_inplace(normalized), first_std)
+    normalized.flags.writeable = False
+    corr, std = _rectified._correlate(normalized, b.copy())
+    np.testing.assert_array_equal(std, second_std)
+    np.testing.assert_array_equal(corr, expected)
+
+
+@pytest.mark.parametrize("limit", [8, 64, 192, 256])
+def test_other_batch_boundaries_match_and_leave_inputs_untouched(monkeypatch, limit):
+    a, b = _pair(seed=limit, disparity=5, shape=(136, 336))
+    a, b = a[::-1], b[::-1]
+    saved = (a.copy(), b.copy())
+    a.flags.writeable = b.flags.writeable = False
+    for width in (limit + 1, 2 * limit + 1):
+        indices = np.arange(499)
+        groups = [indices[s] for s in _rectified._batches(len(indices), width)]
+        np.testing.assert_array_equal(np.concatenate(groups), indices)
+        assert max(map(len, groups)) * width <= 2048
+
+    def check():
+        return cross_view.match_rectified(a, b, max_disparity=limit, ranked=True)
+
+    actual = check()
+    assert actual["status"] == "candidate"
+
+    def fixed_batches(count, width):
+        return (slice(i, i + 11) for i in range(0, count, 11))
+
+    monkeypatch.setattr(_rectified, "_batches", fixed_batches)
+    assert actual == check()
+    np.testing.assert_array_equal(a, saved[0])
+    np.testing.assert_array_equal(b, saved[1])
+
+
 def test_two_depths_stay_separate_and_invalid_right_strip_has_no_support():
     # Distinct constant disparities above/below a horizontal boundary.
     a1, b1 = _pair(61, 8)
@@ -297,3 +350,29 @@ assert _score(p, d * np.nan)['curve'] is None
         run = subprocess.run([sys.executable, "-m", "bench.bench_rectified_order", str(tmp_path),
                               "--split", split], cwd=ROOT, capture_output=True, timeout=30)
         assert run.returncode and b"unexpected benchmark file digest" in run.stderr
+
+
+def test_runtime_benchmark_separates_warmup_and_allocation_tracking():
+    script = """
+from hashlib import sha256
+import json
+import numpy as np
+from bench.bench_rectified_runtime import _run
+from lingshu.world.recon.cross_view import match_rectified
+
+a = np.random.default_rng(91).integers(0, 256, size=(90, 160), dtype=np.uint8)
+b = np.roll(a, -8, axis=1)
+inputs = [('synthetic', 'shift', 'same', 24, a, b)]
+for memory in (False, True):
+    report = _run(inputs, 1, memory)
+    assert report['initial']['iteration'] == 0
+    assert report['initial']['checksum'] == report['cases'][0]['checksum']
+    assert [r['ranked'] for r in report['cases']] == [False, True]
+    for r in report['cases']:
+        assert r['iteration'] == 1 and r['status'] == 'candidate'
+        assert ('peak_bytes' in r) == memory and ('ms' in r) != memory
+        actual = match_rectified(a, b, max_disparity=24, ranked=r['ranked'])
+        data = json.dumps(actual, sort_keys=True, allow_nan=False).encode()
+        assert r['checksum'] == sha256(data).hexdigest()
+"""
+    subprocess.run([sys.executable, "-c", script], cwd=ROOT, check=True, timeout=30)
