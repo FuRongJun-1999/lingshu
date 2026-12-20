@@ -247,6 +247,42 @@ def match_views(reference, current, *, regions=()):
                 pairs=np.column_stack([source, target]).tolist(), regions=checks)
 
 
+def match_rectified(left, right, *, max_disparity):
+    """Propose sparse points for a known, horizontally rectified stereo rig.
+
+    Specify an upper search limit for x_left - x_right in original pixels.
+    This positive-disparity mode has no homography, range or pose output.
+    Left/right order, synchronization and calibration are caller prerequisites.
+    """
+    from . import _rectified
+
+    original = _size(left)
+    if original != _size(right):
+        raise ValueError("image sizes differ")
+    if type(max_disparity) is not int or not 1 <= max_disparity < original[0]:
+        raise ValueError("max_disparity must be a positive integer below the image width")
+    size = tuple(round(v * min(1., 1024 / max(original))) for v in original)
+    if min(size) < 48:
+        raise ValueError("unsupported aspect ratio")
+    scale = np.array(size) / original
+    limit = max_disparity * size[0] // original[0]
+    if not 8 <= limit <= 256:
+        raise ValueError("expected 8 to 256 disparity steps at working resolution")
+    p, q, metrics = _rectified.match(_gray(left, size), _gray(right, size), limit)
+    report = dict(schema="lingshu.rectified-pairs/1", status="deferred", observed=False,
+                  image_size=list(original), working_size=list(size), metrics=metrics,
+                  max_disparity=max_disparity, pairs=[])
+    if p is None:
+        reason = "uncertain_rows" if metrics["row_votes"] < 12 else "row_disagreement"
+        return dict(report, reason=reason)
+    if len(p) < 12:
+        return dict(report, reason="too_few_consistent")
+    if not _spans_frame(p, size) or not _spans_frame(q, size):
+        return dict(report, reason="limited_coverage")
+    source, target = [(points + .5) / scale - .5 for points in (p, q)]
+    return dict(report, status="candidate", reason=None, pairs=np.column_stack([source, target]).tolist())
+
+
 def main(argv=None):
     """Read two local images; emit one strict JSON document, without side effects."""
     import argparse
@@ -256,8 +292,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference")
     parser.add_argument("current")
-    parser.add_argument("--roi", action="append", nargs=4, type=float,
-                        metavar=("X", "Y", "W", "H"), default=[])
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--roi", action="append", nargs=4, type=float,
+                      metavar=("X", "Y", "W", "H"), default=[])
+    mode.add_argument("--rectified", type=int, metavar="MAX_DISPARITY",
+                      help="horizontal rectified stereo only, with a positive pixel search bound")
     parser.add_argument("--pairs", action="store_true", help="include native [x1,y1,x2,y2] proposals")
     args = parser.parse_args(argv)
 
@@ -270,7 +309,11 @@ def main(argv=None):
             return np.array(image)
 
     try:
-        result = match_views(read(args.reference), read(args.current), regions=args.roi)
+        ref, cur = read(args.reference), read(args.current)
+        if args.rectified is None:
+            result = match_views(ref, cur, regions=args.roi)
+        else:
+            result = match_rectified(ref, cur, max_disparity=args.rectified)
     except (OSError, ValueError, Image.DecompressionBombError) as exc:
         print(json.dumps(dict(status="error", reason=str(exc)), ensure_ascii=False))
         return 2
