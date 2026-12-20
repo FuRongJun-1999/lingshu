@@ -5,13 +5,13 @@ from contextlib import closing
 
 import pytest
 
-pytest.importorskip("numpy")
+np = pytest.importorskip("numpy")
 pytest.importorskip("cv2")
 pytest.importorskip("onnxruntime")
 
 from lingshu.world_video import session
 from lingshu.world_video.__main__ import main
-from lingshu.world_video.hextrack import PRE_RELEASE_63, RELEASES, _codec
+from lingshu.world_video.hextrack import PRE_RELEASE_63, RELEASES, _codec, _readout
 from lingshu.world_video.perception import ASSETS
 
 VIDEO = ASSETS / "demo.avi"
@@ -96,3 +96,18 @@ def test_tampered_graph_is_rejected_before_decoding(tmp_path, monkeypatch):
     monkeypatch.setattr(_codec, "HERE", tmp_path)
     with pytest.raises(ValueError, match="checksum"):
         _codec.read_blob("graphs.htu", expected)
+
+
+def test_readout_preserves_proposal_and_falls_back_on_nonfinite_features():
+    # The policy owns this box and uses it to seed the next frame.
+    proposal = np.array(ROI, dtype=np.float32)
+    features, _, _, _ = _readout.params()
+    box, score = _readout.correct(features.copy(), proposal, 0.75)
+    assert np.isfinite(box).all() and min(box[2:]) > 0
+    assert 0 <= score <= 1
+    np.testing.assert_array_equal(proposal, ROI)
+
+    invalid = np.full_like(features, np.nan)
+    box, score = _readout.correct(invalid, proposal, 0.75)
+    np.testing.assert_array_equal(box, ROI)
+    assert score == 0.75
