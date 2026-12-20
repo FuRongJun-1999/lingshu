@@ -5,6 +5,7 @@ from PyInstaller.utils.hooks import collect_data_files
 root=Path(SPECPATH).parents[1]
 entries=Path(SPECPATH)
 data=collect_data_files("lingshu.world_video",includes=["assets/*"])
+data+=collect_data_files("lingshu.world_video.hextrack",includes=["assets/*"])
 data+=collect_data_files("lingshu.nn",includes=["assets/*.json"])
 exclusions=["torch","diffusers","scipy","pyarrow","pytest","IPython","matplotlib","pandas","numpy.testing"]
 common=dict(pathex=[str(root)],binaries=[],datas=data,

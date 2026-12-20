@@ -24,12 +24,29 @@ python -m lingshu.world_video approach --target right --target-motion patrol --s
 
 这个模拟使用已标定的固定俯视相机和同一高度的标记。遮挡通过在指定帧隐藏所选标记实现。`VideoWorld` 从像素检测框分配轨迹编号，`Camera3D.unproject` 把中心反投影到标记平面，`SevenLayerLoop` 以该轨迹为目标向模拟器发出动作。感知、行动反馈和预测核验共用该时刻的相机观测。这里的距离适用于此模拟平面。
 
+## 轻量框选
+
+**新视频首选「轻量6.3」**。打开本地视频后，在第一帧拖框，按住 Shift 可继续增加目标。点击“开始分析”，选择新会话文件。程序在本机 CPU 上运行，不会上传视频或在线下载模型。已有 V6.2 任务可选择「回退6.2」。演示按钮仍保留各自的原有模式。
+
+源码安装用 `python -m pip install -e ".[video]"`。以下两条命令用同一段内置视频，分别创建会话和从已提交帧继续。运行时请从仓库根目录执行，首次试跑使用新文件名。
+
+```sh
+python -m lingshu.world_video analyze lingshu/world_video/assets/demo.avi lite63.sqlite --roi 216 126 48 48 --limit 81
+python -m lingshu.world_video resume lite63.sqlite --source lingshu/world_video/assets/demo.avi
+```
+
+- 命令行指定 `--roi` 而未指定模式时，使用 `hex63-lite`。没有初始框时仍默认检测常见物体。Python 的 `session.analyze` 保留原默认值，框选请传 `mode="hex63-lite"`。
+- 切换至 V6.2 时使用 `--mode hex62-lite` 和另一份 SQLite 文件。坐标是首帧原图上的整数像素，按左上角 x、y、宽、高排列。框需完整位于画面中，每条边至少 5 像素。
+- 两版共享视觉骨干与目标记忆，V6.3 对已接纳的框修正位置、尺寸和置信度。打开旧会话会依照检查点识别版本，拒绝跨版本混跑。详见[实测记录](testing/world-video-native/hextrack-lite.md)。
+
 ## 视频与会话
 
 打开视频后按需要选择模式。
 
 | 模式 | 适用输入 | 输出 |
 |---|---|---|
+| 轻量6.3（首选） | 首帧框选一个或多个目标 | 双路跟踪、目标框校正与置信度 |
+| 回退6.2 | 兼容旧版轻量跟踪 | 同一双路跟踪器的原始输出 |
 | 物体 | 自然画面 | NanoDet 的 80 类 COCO 常见物体及检测框，跨帧关联编号 |
 | 框选 | 首帧上手动框选一个目标 | ViTTrack 的目标框、外观得分及暂时丢失状态 |
 | 几何 | 单个红、绿或蓝色圆形、三角形、条纹 | 形状与颜色、坐标框；低信噪比或轮廓含混时可返回空观察 |

@@ -85,3 +85,4 @@ include = ["lingshu*"]
 # nn 模块附属固化物（白箱固化产物，JSON 可直读；见 docs/intake/body-export-v0.2/）
 "lingshu.nn" = ["assets/*.json"]
 "lingshu.world_video" = ["assets/*.onnx", "assets/*.avi", "assets/*.txt", "assets/*.png", "assets/*.sqlite"]
+"lingshu.world_video.hextrack" = ["assets/*.htu", "assets/*.xz", "assets/*.npz", "assets/runtime.json"]

@@ -1,0 +1,54 @@
+{
+  "appearance": {
+    "sha": "a19c15d37c10a02b951f0baaa104d65fab5a135e092010c8fed498b7b3f3905a",
+    "size": 3411647
+  },
+  "boundaryRef": {
+    "sha": "5273ee5a6d0060eb79b521ba046ac248f6621ccec4341d27336a602e06ada42c",
+    "size": 811829
+  },
+  "frame": {
+    "sha": "7c73669fe2a7d60691055781fa92f173a85dca853b012cdcd5970dc79549f16e",
+    "size": 6326742
+  },
+  "framePrepare": {
+    "sha": "1fe5ea5069a4d61a7061bcda75e9273152227cc4105403364a6743d770ca58f7",
+    "size": 174759
+  },
+  "frameStep": {
+    "sha": "04b393ad8198b02491b6632fefaff3f75986957d07ce0dcd7f3405443e842737",
+    "size": 6168907
+  },
+  "identity": {
+    "sha": "ad290fa6c5cfff24e32b5b6c86e1bf3b2fe1cdbdbfcfddc566399154a69eef3e",
+    "size": 68654591
+  },
+  "ort": "1.32.0",
+  "param": 1570711,
+  "profile": "spring",
+  "recover": {
+    "sha": "9ac6542abffbb523b3d8be64af60c721d02f58d14b10d0ce1ee9d4a449132b77",
+    "size": 6326742
+  },
+  "recoverPrepare": {
+    "sha": "0bd7bc3a202ea1d071851e9f2efed6cd00a35c4e1bacfcd9377d521ea66404f5",
+    "size": 174759
+  },
+  "recoverStep": {
+    "sha": "94d205c4fadea84cced027817653938880e82ca4f0d37daf9ce03faf779f8ceb",
+    "size": 6168907
+  },
+  "template": {
+    "sha": "d84da9f89b9e7392562692722addfe8c359ed1f8f1d8d286fbc384390a8eb2bc",
+    "size": 3411661
+  },
+  "verify_param": 17182480,
+  "model_blob": {
+    "size": 9609274,
+    "sha": "2036370d14548490ccc6bf8091ce017c43684a7cf3a1464d74cad2c08bcf2e68"
+  },
+  "controller_blob": {
+    "size": 271440,
+    "sha": "768073fdae7db4932d50bbae1ba5150e68f8d0f8d8afc7704a9a72367a2eac6d"
+  }
+}

@@ -31,7 +31,8 @@ from .session import (
 )
 
 MODES = {"常见物体": "objects", "框选跟踪": "target", "几何图形": "shapes",
-         "原生框选": "native", "长时框选": "native-longterm", "遮挡核验": "native-verified"}
+         "原生框选": "native", "长时框选": "native-longterm", "遮挡核验": "native-verified",
+         "轻量6.3": "hex63-lite", "回退6.2": "hex62-lite"}
 POLICIES = {
     "hold": "保持位置",
     "velocity": "速度外推",
@@ -110,7 +111,7 @@ class Studio:
         self.play_db = None
         self.anchor = None
         self._setting = False
-        self.mode = tk.StringVar(value="常见物体")
+        self.mode = tk.StringVar(value="轻量6.3")
         self.icons = {}
         self.status = tk.StringVar(value="就绪")
         self.title = tk.StringVar(value="未打开视频")
@@ -199,7 +200,7 @@ class Studio:
         self.selectors = []
         for column in range(3):
             segment.columnconfigure(column, weight=1, uniform="tracking-mode")
-        titles = ("物体", "ViT框选", "几何", "原生框选", "长时框选", "遮挡核验")
+        titles = ("物体", "ViT框选", "几何", "原生框选", "长时框选", "遮挡核验", "轻量6.3", "回退6.2")
         for index, (name, title) in enumerate(zip(MODES, titles, strict=True)):
             control = tk.Radiobutton(
                 segment,
@@ -334,7 +335,7 @@ class Studio:
             except self.session_errors as exc:
                 self.fail(exc)
 
-    def load_source(self, path, mode="objects"):
+    def load_source(self, path, mode="hex63-lite"):
         with video_reader(path) as cap:
             ok, first = cap.read()
             if not ok:
