@@ -1,7 +1,7 @@
 """Offline spherical comparison. No model runs unless explicitly requested.
 
-Use two raw little-endian float32 grids, or select an external interpreter
-and a locally provisioned model with the 'encode' subcommand. Never unpickle
+Use 'rings' for a native baseline, 'grids' for raw little-endian float32
+or 'encode' for an external interpreter and local model. Never unpickle
 a tensor, import a model SDK or download weights in the Lingshu process.
 """
 from __future__ import annotations
@@ -75,9 +75,10 @@ def _read_grid(path):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
+    rings = sub.add_parser("rings", help="compare two RGB panoramas without a model")
     grids = sub.add_parser("grids", help="read trusted raw .f32 feature grids")
     model = sub.add_parser("encode", help="explicit external encoder on two RGB panoramas")
-    for command in (grids, model):
+    for command in (rings, grids, model):
         command.add_argument("reference", type=Path)
         command.add_argument("query", type=Path)
         command.add_argument("--rotation", type=float, nargs=9, help="query to reference, scoring only")
@@ -89,7 +90,10 @@ def main(argv=None):
     model.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     args = parser.parse_args(argv)
     try:
-        if args.mode == "encode":
+        if args.mode == "rings":
+            ref, cur = [spherical.ring_features(_read_image(p)) for p in (args.reference, args.query)]
+            source = "rings"
+        elif args.mode == "encode":
             images = [_read_image(p) for p in (args.reference, args.query)]
             ref, cur = encode(images, interpreter=args.interpreter, upstream=args.upstream,
                               checkpoint=args.checkpoint, dino_dir=args.dino_dir, device=args.device)

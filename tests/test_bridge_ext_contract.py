@@ -113,3 +113,16 @@ def test_offline_cli_estimate_is_independent_of_scoring_truth(tmp_path, capsys):
     a.write_bytes(b"truncated")
     assert bridge.main(base) == 2
     assert json.loads(capsys.readouterr().out)["status"] == "error"
+
+
+def test_native_cli_works_without_external_model(tmp_path):
+    ref = np.random.default_rng(6).integers(0, 256, (256, 512, 3), dtype=np.uint8)
+    a, b = tmp_path / "first.png", tmp_path / "next.png"
+    Image.fromarray(ref).save(a)
+    Image.fromarray(np.roll(ref, -128, axis=1)).save(b)
+    run = subprocess.run([sys.executable, "-m", "bridges.recon_ext.panorama", "rings", str(a), str(b)],
+                         cwd=ROOT, check=True, capture_output=True, timeout=30)
+    out = json.loads(run.stdout)
+    assert out["source"] == "rings" and out["estimate"]["status"] == "candidate"
+    np.testing.assert_allclose(out["estimate"]["rotation"],
+                               [[0, -1, 0], [1, 0, 0], [0, 0, 1]], atol=1e-6)

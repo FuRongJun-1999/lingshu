@@ -164,9 +164,9 @@ def score(reference, query, rotation):
 def _fit(source, dest, weights):
     # Weighted orthogonal Procrustes. Forbid reflection, even in a sample.
     u, _, vt = np.linalg.svd((dest * weights[..., None]).swapaxes(-2, -1) @ source)
-    sign = np.linalg.det(u @ vt)
-    u[..., :, -1] *= np.where(sign < 0, -1., 1.)[..., None]
-    return u @ vt
+    correction = np.broadcast_to(np.eye(3), u.shape).copy()
+    correction[..., 2, 2] = np.where(np.linalg.det(u @ vt) < 0, -1., 1.)
+    return u @ correction @ vt
 
 
 def estimate_turn(reference, query):
