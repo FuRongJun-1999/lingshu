@@ -78,6 +78,8 @@ def main(argv=None):
     rings = sub.add_parser("rings", help="compare two RGB panoramas without a model")
     native = sub.add_parser("hex", help="native hex features with an optional frozen projection")
     native.add_argument("--projection", type=Path)
+    native.add_argument("--refine", action="store_true",
+                        help="jointly refine a co-centered turn and global exposure on the background")
     native.add_argument("--cap", type=float, nargs=3, metavar=("LON", "LAT", "RADIUS"),
                         help="hold out and verify a spherical region in query coordinates")
     grids = sub.add_parser("grids", help="read trusted raw .f32 feature grids")
@@ -99,7 +101,8 @@ def main(argv=None):
             from . import native_view
             head = native_view.load(args.projection)[0] if args.projection else None
             ref, cur, estimate, local = native_view.compare(
-                _read_image(args.reference), _read_image(args.query), head=head, cap=args.cap)
+                _read_image(args.reference), _read_image(args.query), head=head, cap=args.cap,
+                refine=args.refine)
             source = "hex-projected" if head is not None else "hex"
         elif args.mode == "rings":
             ref, cur = [spherical.ring_features(_read_image(p)) for p in (args.reference, args.query)]
@@ -118,6 +121,8 @@ def main(argv=None):
                       grid_sha256=[hashlib.sha256(x.astype(x.dtype.newbyteorder("<"), copy=False)
                                                   .tobytes()).hexdigest() for x in (ref, cur)],
                       estimate=estimate)
+        if args.mode == "hex" and args.refine:
+            result["refinement"] = "photometric"
         if local is not None:
             result["region"] = local
         if args.rotation is not None:

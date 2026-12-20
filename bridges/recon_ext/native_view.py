@@ -104,6 +104,29 @@ def _cap_geometry(cap):
     return np.array([np.cos(a) * np.cos(b), np.sin(a) * np.cos(b), np.sin(b)]), radius
 
 
+def _local_structure(rays, axis, radius, a, b, w, scale):
+    """Worst contrast/structure agreement and color error in seven subcaps."""
+    tangent = np.cross(np.eye(3)[np.argmin(np.abs(axis))], axis)
+    tangent /= np.linalg.norm(tangent)
+    phi = np.arange(6)[:, None] * np.pi / 3
+    ring = np.cos(phi) * tangent + np.sin(phi) * np.cross(axis, tangent)
+    angle = np.deg2rad(radius)
+    centers = np.vstack([axis, np.cos(.55 * angle) * axis + np.sin(.55 * angle) * ring])
+    areas = (rays @ centers.T >= np.cos(.48 * angle)).T * w
+    if np.any(np.count_nonzero(areas, axis=1) < 3):
+        return None
+    areas /= areas.sum(axis=1, keepdims=True)
+    # Stabilized contrast-structure term, pooled across RGB. Mean color
+    # changes are checked separately, with no target-specific correction.
+    u = a[None] - (areas @ a)[:, None, :]
+    v = b[None] - (areas @ b)[:, None, :]
+    scatter = np.sum(areas * (u * u + v * v).mean(axis=2), axis=1)
+    residual = np.sum(areas * ((u - v) ** 2).mean(axis=2), axis=1)
+    structure = 1. - residual / (scatter + 2 * (4 * scale) ** 2)
+    color = areas @ np.abs(a - b).mean(axis=1)
+    return float(structure.min()), float(color.max())
+
+
 def _regional_check(ref_rgb, query_rgb, estimate, axis, radius):
     region = dict(status="deferred", reason="no_alignment", observed=False)
     if estimate["rotation"] is None:
@@ -111,6 +134,10 @@ def _regional_check(ref_rgb, query_rgb, estimate, axis, radius):
     # Predict held-out query pixels from the first RGB frame. Only complete
     # 4x4 blocks inside the spherical cap are compared, including at the seam.
     predicted = spherical.rotate_erp(ref_rgb, estimate["rotation"])
+    light = estimate.get("photometric")
+    if light is not None:
+        # Never fit an exposure model on the target itself.
+        predicted = np.clip(light["gain"] * predicted + light["bias"], 0., 255.)
     mask = spherical.directions(256) @ axis >= np.cos(np.deg2rad(radius))
     inside = mask.reshape(64, 4, 128, 4).all(axis=(1, 3))
     region["blocks"] = int(inside.sum())
@@ -130,32 +157,60 @@ def _regional_check(ref_rgb, query_rgb, estimate, axis, radius):
     if min(su, sv) < 4.:
         return dict(region, reason="low_texture")
     corr = float(np.clip(w @ (u * v) / (su * sv), -1., 1.))
-    error = float(w @ np.abs(a - b).mean(axis=1))
+    errors = np.abs(a - b).mean(axis=1)
+    error = float(w @ errors)
     region.update(correlation=corr, mean_abs_rgb=error)
-    if corr >= .75 and error <= 32:
+    if light is not None:
+        # Tighten support after compensating the background. Large changes in
+        # part of the cap must not be hidden by a matching surround.
+        scale = min(1., light["gain"])
+        tail = float(w @ (errors > 16. * scale))
+        region["outlier_area"] = tail
+        parts = _local_structure(spherical.directions(64)[inside], axis, radius, a, b, w, scale)
+        if parts is not None:
+            structure, worst = parts
+            region.update(min_structure=structure, max_local_mae=worst)
+            if (corr >= .95 and error <= 8. * scale and tail <= .05
+                    and structure >= .90 and worst <= 8. * scale):
+                return dict(region, status="supported", reason=None)
+    elif corr >= .75 and error <= 32:
         return dict(region, status="supported", reason=None)
     if corr < .4 and error > 12:
         return dict(region, status="conflict", reason="appearance_disagreement")
     return dict(region, reason="uncertain_appearance")
 
 
-def compare(reference, query, *, head=None, cap=None):
+def compare(reference, query, *, head=None, cap=None, refine=False):
     """Return feature grids, a tentative turn, and an optional local check.
 
     The cap is in query coordinates. It excludes every receptive field touching
     the target from matching. The checks concern these two frames only.
+    With refine=True, the brightness-adjusted features are used only for
+    registration. Returned grids remain independent single-frame features.
     """
+    if type(refine) is not bool:
+        raise ValueError("expected a boolean refinement flag")
     geometry = _cap_geometry(cap) if cap is not None else None
     ref, cur = describe(reference), describe(query)
+    if refine:
+        from . import _photometric
+        bg = _photometric.normalize(reference, query, cur, geometry)
+        if head is not None:
+            bg = head(bg)
     if head is not None:
         ref, cur = head(ref), head(cur)
-    if geometry is None:
-        return ref, cur, spherical.estimate_turn(ref, cur), None
-    axis, radius = geometry
-    # Four pooled rings plus the one-cell hex stencil span at most 5 * 8
-    # degrees. Add 2 degrees for bilinear sampling in the input 256x512 ERP.
-    bg = cur.copy()
-    bg[spherical.directions() @ axis >= np.cos(np.deg2rad(radius + 42))] = 0
+    if not refine:
+        bg = cur
+    if geometry is not None:
+        axis, radius = geometry
+        # Four pooled rings plus the one-cell hex stencil span at most 5 * 8
+        # degrees. Add 2 degrees for bilinear sampling in the input 256x512 ERP.
+        bg = bg.copy()
+        bg[spherical.directions() @ axis >= np.cos(np.deg2rad(radius + 42))] = 0
     estimate = spherical.estimate_turn(ref, bg)
+    if refine:
+        estimate = _photometric.refine(reference, query, estimate, geometry)
+    if geometry is None:
+        return ref, cur, estimate, None
     local = _regional_check(reference, query, estimate, axis, radius)
     return ref, cur, estimate, dict(local, cap=list(cap))
