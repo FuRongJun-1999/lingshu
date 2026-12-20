@@ -14,6 +14,8 @@ python -m bridges.recon_ext.panorama rings first.png second.png
 特征摘要和留出检查只供离线核验。相机平移、运动物体、重复景物和光照变化都可能破坏对应。
 单靠方向一致不能证实身份或原地转头。不得据此增加观测次数、生成三角化基线或写入三维实体。
 
+使用灵枢自己的蜂窝卷积和可训练投影，或需要逐目标核验时，见[跨视角学习与局部核验](hex_view.md)。
+
 ## 几何和评分
 
 `lingshu.world.recon.spherical` 独立实现球面几何。参考
