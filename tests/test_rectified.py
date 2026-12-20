@@ -179,3 +179,121 @@ def test_benchmark_respects_ground_truth_mask_and_byte_order():
         bench.score([[.5, 0, 0, 0]], d, mask)
     with pytest.raises(ValueError):
         bench._pfm(data.replace(b"Pf", b"PF"))
+
+
+def _scalar_order(a, b, pairs):
+    # Independent, one patch at a time in the original (unscaled) images.
+    patches = []
+    ratios = []
+    for x, y, u, _ in pairs:
+        left = np.asarray([[a[int(y)+i, int(x)+j] for j in range(-4, 5)] for i in range(-4, 5)], float)
+        right = np.asarray([np.interp(u + np.arange(-4, 5), np.arange(b.shape[1]), b[int(y)+i])
+                            for i in range(-4, 5)])
+        ratios.append(max(1., left.std()) / max(1., right.std()))
+        patches.append((left[2:-2, 2:-2], right[2:-2, 2:-2]))
+    gain = min(2.5, max(.4, np.median(ratios)))
+    scores = []
+    for left, right in patches:
+        right = gain * right
+        delta = left - right
+        error = np.abs(delta - delta.mean()).mean()
+        average = (left + right) / 2.
+        dx = average[:, 1:] - average[:, :-1]
+        scores.append((error + 1.) / (np.sqrt((dx * dx).mean()) + 3.))
+    return np.argsort(scores, kind="stable")
+
+
+def test_ranked_is_a_permutation_of_the_same_checked_subpixel_points():
+    a, b = _pair()
+    b = np.rint(.7 * b + 18).astype(np.uint8)
+    original = cross_view.match_rectified(a, b, max_disparity=48)
+    ranked = cross_view.match_rectified(a, b, max_disparity=48, ranked=True)
+    first, prioritized = original.pop("pairs"), ranked.pop("pairs")
+    assert original == ranked and original["status"] == "candidate"
+    assert first != prioritized and sorted(first) == sorted(prioritized)
+    order = _scalar_order(a, b, first)
+    np.testing.assert_array_equal(np.asarray(first)[order], prioritized)
+    assert ranked["observed"] is False
+
+
+def test_order_uses_working_pixels_and_preserves_native_centers():
+    a, b = _pair(shape=(123, 1024))
+
+    def ranked(x, y, bound):
+        result = cross_view.match_rectified(x, y, max_disparity=bound, ranked=True)
+        assert result["status"] == "candidate"
+        return np.asarray(result["pairs"])
+
+    big = [np.repeat(np.repeat(im, 2, axis=0), 2, axis=1) for im in (a, b)]
+    expected = 2 * ranked(a, b, 48) + .5
+    np.testing.assert_array_equal(ranked(*big, 96), expected)
+
+
+def test_local_stability_penalizes_noise_and_preserves_ties():
+    # Identical horizontal ramps with different constant offsets tie.
+    # Centre corruption alone must demote the first proposal.
+    left = np.broadcast_to(np.arange(48, dtype=float) * 3., (32, 48))
+    right = left + 17.
+    points = np.array([[12, 10], [25, 10], [38, 10], [12, 22], [25, 22], [38, 22]])
+    target = points - [6.5, 0.]
+    np.testing.assert_array_equal(_rectified.rank_order(left, right, points, target), np.arange(6))
+    right[10, 5] += 60.
+    np.testing.assert_array_equal(_rectified.rank_order(left, right, points, target), [1, 2, 3, 4, 5, 0])
+
+
+def test_rank_flag_never_recovers_a_rejected_pair(monkeypatch):
+    a, b = _pair()
+
+    def forbidden(*_):
+        pytest.fail("a deferred frame cannot be ranked")
+
+    monkeypatch.setattr(_rectified, "rank_order", forbidden)
+    for bad in (a, np.roll(b, -1, axis=0), np.zeros_like(b), _pair(991)[1]):
+        plain = cross_view.match_rectified(a, bad, max_disparity=48)
+        assert plain["status"] == "deferred"
+        assert cross_view.match_rectified(a, bad, max_disparity=48, ranked=True) == plain
+    for flag in (1, None, "True", np.bool_(False)):
+        with pytest.raises(ValueError, match="ranked"):
+            cross_view.match_rectified(a, b, max_disparity=48, ranked=flag)
+
+
+def test_cli_ranking_is_opt_in_for_rectified_pair_output(tmp_path, capsys):
+    a, b = _pair()
+    files = [str(tmp_path / name) for name in ("a.png", "b.png")]
+    for image, path in zip((a, b), files):
+        Image.fromarray(image).save(path)
+    for args in (["--ranked", "--pairs"], ["--ranked", "--rectified", "48"]):
+        with pytest.raises(SystemExit) as exc:
+            cross_view.main(files + args)
+        assert exc.value.code == 2
+        assert "--ranked requires" in capsys.readouterr().err
+    assert cross_view.main(files + ["--rectified", "48", "--pairs", "--ranked"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result.pop("pair_count") == len(result["pairs"])
+    assert result == cross_view.match_rectified(a, b, max_disparity=48, ranked=True)
+
+
+def test_ranking_benchmark_checks_sources_and_applies_budget_before_mask(tmp_path):
+    # Exercise the public benchmark in a source checkout, with no downloads.
+    script = """
+import numpy as np
+from bench.bench_rectified_order import _score
+p = np.array([[x, 0, 0, 0] for x in range(1, 5)], float)
+d = np.array([[0, np.nan, 1, 1, 1]], float)
+s = _score(p, d)
+assert s['50']['scored'] == 1 and s['50']['unscored'] == 1
+assert s['50']['over_1'] == 0
+assert s['75']['over_1'] == 1 and s['75']['over_2'] == 0
+assert s['100']['over_2'] == 1 and s['100']['over_half'] == 3
+assert np.isclose(s['curve'], (0. + .5 + 2./3) / 3)
+assert _score(p, d * np.nan)['curve'] is None
+"""
+    subprocess.run([sys.executable, "-c", script], cwd=ROOT, check=True, timeout=30)
+    for split, file in (("eth", "delivery_area_1l/im0.png"), ("mobile", "artroom1/im0.png"),
+                        ("lamps", "Aloe-2views-3illum-3exp.zip")):
+        path = tmp_path / file
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"invalid")
+        run = subprocess.run([sys.executable, "-m", "bench.bench_rectified_order", str(tmp_path),
+                              "--split", split], cwd=ROOT, capture_output=True, timeout=30)
+        assert run.returncode and b"unexpected benchmark file digest" in run.stderr

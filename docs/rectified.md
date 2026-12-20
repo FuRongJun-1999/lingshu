@@ -16,6 +16,8 @@ Python 接口为 `lingshu.world.recon.cross_view.match_rectified(left, right, ma
 
 - `candidate` 给出原始像素坐标 `[x左, y左, x右, y右]`，首像素中心为 (0,0)。
   命令行默认只报告对数，`--pairs` 展开明细。亚像素修正只沿水平方向进行。
+  当下游只能复核部分点对时，可在 `--pairs` 后加 [`--ranked`](rectified_order.md)，优先列出局部
+  光度较稳定的点对。默认顺序不变，截取子集后应重新检查覆盖。
 - `deferred` 时点对为空。检查 `reason`，例如行间证据不足、垂直错位、互检后点数太少或分布过窄。
   `metrics` 记录实际执行过的检查。一个点对通过，不意味其深度一定正确。
 - 始终保留 `observed=false`。不输出单应矩阵、身份、相机位姿或米制深度，不替调用方确认标定、同步

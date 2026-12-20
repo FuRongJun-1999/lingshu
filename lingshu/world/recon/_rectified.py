@@ -148,3 +148,35 @@ def match(left, right, limit):
     target[:, 0] -= offsets[keep]
     metrics["supported"] = len(source)
     return source, target, metrics
+
+
+def rank_order(left, right, source, target):
+    """Estimate sensitivity to horizontal shift for an existing proposal set."""
+    # The matcher admits only interior winners with a complete 9x9
+    # footprint one pixel to either side. Interpolate at the returned x.
+    x, y = source.astype(np.intp).T
+    u = target[:, 0]
+    start = u.astype(np.intp)
+    alpha = (u - start)[:, None, None]
+    dy, dx = np.mgrid[-4:5, -4:5]
+    rows = y[:, None, None] + dy
+    col = start[:, None, None] + dx
+    a = left[rows, x[:, None, None] + dx].astype(np.float64)
+    b = (1. - alpha) * right[rows, col] + alpha * right[rows, col + 1]
+
+    # Share one robust contrast ratio across the frame. Only the offset
+    # is local, so a weak patch cannot fit its own arbitrary gain.
+    def contrast(z):
+        return np.maximum(1., z.std(axis=(1, 2)))
+
+    gain = np.clip(np.median(contrast(a) / contrast(b)), .4, 2.5)
+    first = a[:, 2:7, 2:7]
+    second = gain * b[:, 2:7, 2:7]
+    error = first - second
+    residual = np.abs(error - error.mean(axis=(1, 2), keepdims=True)).mean(axis=(1, 2))
+    derivative = np.diff((first + second) * .5, axis=2)
+    strength = np.sqrt(np.mean(derivative ** 2, axis=(1, 2)))
+    # A first-order horizontal shift induces a residual proportional to
+    # the horizontal derivative. Noise floors are in grayscale units.
+    cost = (residual + 1.) / (strength + 3.)
+    return np.argsort(cost, kind="stable")

@@ -247,15 +247,19 @@ def match_views(reference, current, *, regions=()):
                 pairs=np.column_stack([source, target]).tolist(), regions=checks)
 
 
-def match_rectified(left, right, *, max_disparity):
+def match_rectified(left, right, *, max_disparity, ranked=False):
     """Propose sparse points for a known, horizontally rectified stereo rig.
 
     Specify an upper search limit for x_left - x_right in original pixels.
     This positive-disparity mode has no homography, range or pose output.
     Left/right order, synchronization and calibration are caller prerequisites.
+    With ranked=True, prioritize locally stable matches within this pair.
+    No subset is guaranteed to have the coverage of the full set.
     """
     from . import _rectified
 
+    if type(ranked) is not bool:
+        raise ValueError("ranked must be a boolean")
     original = _size(left)
     if original != _size(right):
         raise ValueError("image sizes differ")
@@ -268,7 +272,8 @@ def match_rectified(left, right, *, max_disparity):
     limit = max_disparity * size[0] // original[0]
     if not 8 <= limit <= 256:
         raise ValueError("expected 8 to 256 disparity steps at working resolution")
-    p, q, metrics = _rectified.match(_gray(left, size), _gray(right, size), limit)
+    first, second = _gray(left, size), _gray(right, size)
+    p, q, metrics = _rectified.match(first, second, limit)
     report = dict(schema="lingshu.rectified-pairs/1", status="deferred", observed=False,
                   image_size=list(original), working_size=list(size), metrics=metrics,
                   max_disparity=max_disparity, pairs=[])
@@ -279,6 +284,9 @@ def match_rectified(left, right, *, max_disparity):
         return dict(report, reason="too_few_consistent")
     if not _spans_frame(p, size) or not _spans_frame(q, size):
         return dict(report, reason="limited_coverage")
+    if ranked:
+        order = _rectified.rank_order(first, second, p, q)
+        p, q = p[order], q[order]
     source, target = [(points + .5) / scale - .5 for points in (p, q)]
     return dict(report, status="candidate", reason=None, pairs=np.column_stack([source, target]).tolist())
 
@@ -298,7 +306,11 @@ def main(argv=None):
     mode.add_argument("--rectified", type=int, metavar="MAX_DISPARITY",
                       help="horizontal rectified stereo only, with a positive pixel search bound")
     parser.add_argument("--pairs", action="store_true", help="include native [x1,y1,x2,y2] proposals")
+    parser.add_argument("--ranked", action="store_true",
+                        help="prioritize locally stable matches with --rectified and --pairs")
     args = parser.parse_args(argv)
+    if args.ranked and (args.rectified is None or not args.pairs):
+        parser.error("--ranked requires --rectified and --pairs")
 
     def read(path):
         with Image.open(path) as image:
@@ -313,7 +325,7 @@ def main(argv=None):
         if args.rectified is None:
             result = match_views(ref, cur, regions=args.roi)
         else:
-            result = match_rectified(ref, cur, max_disparity=args.rectified)
+            result = match_rectified(ref, cur, max_disparity=args.rectified, ranked=args.ranked)
     except (OSError, ValueError, Image.DecompressionBombError) as exc:
         print(json.dumps(dict(status="error", reason=str(exc)), ensure_ascii=False))
         return 2
