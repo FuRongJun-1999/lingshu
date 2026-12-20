@@ -78,6 +78,31 @@ def rotate_erp(source, rotation):
     return result.astype(source.dtype, copy=False)
 
 
+def nearest_cells(rotation):
+    """For supervised alignment only. Map each query ray to a reference cell."""
+    rays = directions().reshape(-1, 3)
+    return (rays @ _rotation(rotation).T @ rays.T).argmax(axis=1)
+
+
+def tangent_rays(offsets):
+    """Lift tangent-plane east/north offsets in radians onto each unit ray."""
+    xy = np.asarray(offsets)
+    if (xy.ndim != 3 or xy.shape[2] != 2 or not 1 <= xy.size <= 2048
+            or xy.dtype.kind not in "fiu" or not np.isfinite(xy).all()
+            or np.max(np.abs(xy.astype(np.float64))) > np.pi):
+        raise ValueError("expected finite 2D angular offsets")
+    xy = xy.astype(np.float64, copy=False)
+    rho = np.linalg.norm(xy, axis=-1, keepdims=True)
+    if rho.max() >= np.pi:
+        raise ValueError("offset too large")
+    rays = directions().reshape(512, 1, 1, 3)
+    east = np.cross([0., 0., 1.], rays)
+    east /= np.linalg.norm(east, axis=-1, keepdims=True)
+    north = np.cross(rays, east)
+    tangent = east * xy[..., :1] + north * xy[..., 1:]
+    return rays * np.cos(rho) + tangent * np.sinc(rho / np.pi)
+
+
 def ring_features(rgb):
     """Weight-free baseline. Pool RGB on concentric circles at fixed angular radii."""
     if (not isinstance(rgb, np.ndarray) or rgb.dtype != np.uint8 or rgb.ndim != 3

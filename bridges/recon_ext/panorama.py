@@ -1,6 +1,6 @@
 """Offline spherical comparison. No model runs unless explicitly requested.
 
-Use 'rings' for a native baseline, 'grids' for raw little-endian float32
+Use 'rings' or 'hex' for native features, 'grids' for raw little-endian float32
 or 'encode' for an external interpreter and local model. Never unpickle
 a tensor, import a model SDK or download weights in the Lingshu process.
 """
@@ -76,9 +76,13 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="mode", required=True)
     rings = sub.add_parser("rings", help="compare two RGB panoramas without a model")
+    native = sub.add_parser("hex", help="native hex features with an optional frozen projection")
+    native.add_argument("--projection", type=Path)
+    native.add_argument("--cap", type=float, nargs=3, metavar=("LON", "LAT", "RADIUS"),
+                        help="hold out and verify a spherical region in query coordinates")
     grids = sub.add_parser("grids", help="read trusted raw .f32 feature grids")
     model = sub.add_parser("encode", help="explicit external encoder on two RGB panoramas")
-    for command in (rings, grids, model):
+    for command in (rings, native, grids, model):
         command.add_argument("reference", type=Path)
         command.add_argument("query", type=Path)
         command.add_argument("--rotation", type=float, nargs=9, help="query to reference, scoring only")
@@ -90,7 +94,14 @@ def main(argv=None):
     model.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     args = parser.parse_args(argv)
     try:
-        if args.mode == "rings":
+        estimate, local = None, None
+        if args.mode == "hex":
+            from . import native_view
+            head = native_view.load(args.projection)[0] if args.projection else None
+            ref, cur, estimate, local = native_view.compare(
+                _read_image(args.reference), _read_image(args.query), head=head, cap=args.cap)
+            source = "hex-projected" if head is not None else "hex"
+        elif args.mode == "rings":
             ref, cur = [spherical.ring_features(_read_image(p)) for p in (args.reference, args.query)]
             source = "rings"
         elif args.mode == "encode":
@@ -101,9 +112,14 @@ def main(argv=None):
         else:
             ref, cur = _read_grid(args.reference), _read_grid(args.query)
             source = "provided"
+        if estimate is None:
+            estimate = spherical.estimate_turn(ref, cur)
         result = dict(schema="lingshu.spherical-comparison/1", source=source, observed=False,
-                      grid_sha256=[hashlib.sha256(x.astype("<f4", copy=False).tobytes()).hexdigest()
-                                   for x in (ref, cur)], estimate=spherical.estimate_turn(ref, cur))
+                      grid_sha256=[hashlib.sha256(x.astype(x.dtype.newbyteorder("<"), copy=False)
+                                                  .tobytes()).hexdigest() for x in (ref, cur)],
+                      estimate=estimate)
+        if local is not None:
+            result["region"] = local
         if args.rotation is not None:
             result["evaluation"] = spherical.score(ref, cur, np.reshape(args.rotation, (3, 3)))
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired, ImportError) as exc:

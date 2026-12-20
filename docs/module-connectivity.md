@@ -5,10 +5,10 @@
 
 ## 一、盘点口径与白箱定义
 
-- **扫描范围**：`lingshu/` 下全部 `.py` 文件（共 **182** 个文件：**171** 个非 `__init__` 模块 + **11** 个 `__init__.py`）。
+- **扫描范围**：`lingshu/` 下全部 `.py` 文件（共 **183** 个文件：**172** 个非 `__init__` 模块 + **11** 个 `__init__.py`）。
 - **导入边识别**：AST 扫描 `import ...`、`from ... import ...`（含相对/绝对/子包解析）及 `importlib.import_module("lingshu....")` / `__import__("lingshu....")`（含 `core.py` 方法体内的惰性导入）。
 - **主入口根节点**：`lingshu/core/core.py`（`SpacetimeMemoryEngine`）、`lingshu/world/world_model.py`（`UnifiedWorldModel`）、`lingshu/world/scene_model.py`（`WorldModel`）。
-- **三分类定义**（对全部 **171** 个非 `__init__` 模块互斥完备划分）：
+- **三分类定义**（对全部 **172** 个非 `__init__` 模块互斥完备划分）：
   1. `main_chain`（**核心主入口可达**）：从主入口根节点沿 `lingshu/` 内有向 import 边可达；
   2. `subgraph_only`（**包内子图互调**）：未从主入口直接可达，但在 `lingshu/` 内入度 > 0（含通过包 `__init__.py` 如 `lingshu/world/__init__.py::register_world_process` 等静态解析包内边 接入者）；
   3. `standalone_leaf`（**独立原型叶模块**）：`lingshu/` 包内入度 == 0（包内无任何模块导入它，仅被 `tests/`、`bench/`、`tools/` 或直接 CLI 消费）。
@@ -17,10 +17,10 @@
 
 | 分类 | 模块数 | 占比 | 说明 |
 |---|---:|---:|---|
-| `main_chain`（核心主入口可达） | 46 | 26.9% | 由 `core.py`（含惰性边界）或 `WorldModel` / `UnifiedWorldModel` 静态/惰性可达 |
-| `subgraph_only`（包内子图互调） | 73 | 42.7% | 仅在子包/扩展内部或经 `__init__.py`（含依赖倒置注册接口）互调 |
-| `standalone_leaf`（独立原型叶模块） | 52 | 30.4% | 包内入度为 0，仅被测试 / 基准 / CLI 独立调用 |
-| **非 `__init__` 合计** | **171** | **100.0%** | 与 `docs/architecture.md` 计数同口径 |
+| `main_chain`（核心主入口可达） | 46 | 26.7% | 由 `core.py`（含惰性边界）或 `WorldModel` / `UnifiedWorldModel` 静态/惰性可达 |
+| `subgraph_only`（包内子图互调） | 73 | 42.4% | 仅在子包/扩展内部或经 `__init__.py`（含依赖倒置注册接口）互调 |
+| `standalone_leaf`（独立原型叶模块） | 53 | 30.8% | 包内入度为 0，仅被测试 / 基准 / CLI 独立调用 |
+| **非 `__init__` 合计** | **172** | **100.0%** | 与 `docs/architecture.md` 计数同口径 |
 
 ### 按层分布
 
@@ -29,12 +29,12 @@
 | `root` | 2 | 2 | 0 | 0 |
 | `core` | 15 | 8 | 3 | 4 |
 | `world` | 114 | 34 | 47 | 33 |
-| `nn` | 15 | 0 | 6 | 9 |
+| `nn` | 16 | 0 | 6 | 10 |
 | `gen` | 7 | 0 | 5 | 2 |
 | `vision` | 5 | 2 | 1 | 2 |
 | `world_video` | 13 | 0 | 11 | 2 |
 
-## 三、全量模块逐件台账（171 个非 `__init__` 模块）
+## 三、全量模块逐件台账（172 个非 `__init__` 模块）
 
 | 模块路径 | 层 | 状态 | 主入口可达径 | 包内入度 / 导入方 | 包内出度 |
 |---|---|---|---|---:|---:|
@@ -62,7 +62,7 @@
 | `lingshu/gen/hexgen_pack_certify.py` | `gen` | `standalone_leaf`（独立原型叶模块） | — | 0 | 3 |
 | `lingshu/gen/hexgen_self_source.py` | `gen` | `subgraph_only`（包内子图互调） | — | 3（`lingshu/gen/hexgen_align_probe.py`, `lingshu/gen/hexgen_pack_certify.py`, `lingshu/gen/hexgen_subject_split.py`） | 3 |
 | `lingshu/gen/hexgen_subject_split.py` | `gen` | `standalone_leaf`（独立原型叶模块） | — | 0 | 2 |
-| `lingshu/nn/hex_cnn.py` | `nn` | `subgraph_only`（包内子图互调） | — | 5（`lingshu/nn/hex_hier.py`, `lingshu/nn/hex_ortho.py`, `lingshu/nn/hex_train.py`, `lingshu/nn/hex_unit.py` 等 5 处） | 0 |
+| `lingshu/nn/hex_cnn.py` | `nn` | `subgraph_only`（包内子图互调） | — | 6（`lingshu/nn/hex_hier.py`, `lingshu/nn/hex_ortho.py`, `lingshu/nn/hex_train.py`, `lingshu/nn/hex_unit.py` 等 6 处） | 0 |
 | `lingshu/nn/hex_composite.py` | `nn` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/nn/hex_gen.py`） | 0 |
 | `lingshu/nn/hex_gen.py` | `nn` | `standalone_leaf`（独立原型叶模块） | — | 0 | 2 |
 | `lingshu/nn/hex_hier.py` | `nn` | `subgraph_only`（包内子图互调） | — | 5（`lingshu/nn/hex_ortho.py`, `lingshu/nn/hex_query.py`, `lingshu/nn/hex_search.py`, `lingshu/nn/hex_text.py` 等 5 处） | 3 |
@@ -74,6 +74,7 @@
 | `lingshu/nn/hex_text.py` | `nn` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/nn/hex_gen.py`, `lingshu/nn/hex_search.py`） | 1 |
 | `lingshu/nn/hex_train.py` | `nn` | `subgraph_only`（包内子图互调） | — | 3（`lingshu/nn/hex_hier.py`, `lingshu/nn/hex_nn_preview.py`, `lingshu/nn/hex_ortho.py`） | 1 |
 | `lingshu/nn/hex_unit.py` | `nn` | `standalone_leaf`（独立原型叶模块） | — | 0 | 1 |
+| `lingshu/nn/hex_view.py` | `nn` | `standalone_leaf`（独立原型叶模块） | — | 0 | 1 |
 | `lingshu/nn/noisy_shapes.py` | `nn` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/nn/hex_hier.py`） | 0 |
 | `lingshu/nn/rust_bridge.py` | `nn` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |
 | `lingshu/nn/stcnn.py` | `nn` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |
