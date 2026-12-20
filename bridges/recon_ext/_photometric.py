@@ -172,6 +172,53 @@ def _agrees(check):
             and check["refined_mae"] <= check["seed_mae"] + .1)
 
 
+def _highlight_fit(reference, query, geometry, rotation, gain, bias):
+    """Try a common RGB response fitted only to usable background channels."""
+    rays, area, _, _, train, check, _ = _grid(256)
+    bg = _outside(rays, geometry, 2 * np.pi / 256)
+    use = train & bg
+    w = area[use] / area[use].sum()
+    y = query[use].astype(float)
+    clipped = float(w @ (y >= 254).mean(axis=1))
+    if clipped < .02:
+        return None
+    x = sp.sample_erp(reference, rays[use] @ rotation.T)
+    valid = (x > 2) & (x < 253) & (y > 2) & (y < 253)
+    if w @ valid.mean(axis=1) < .15:
+        return None
+    weights = (w[:, None] * valid)[valid]
+    x, y = x[valid], y[valid]
+    w = weights / weights.sum()
+    if _spread(x, w)[1] < 12.:
+        return None
+    for _ in range(5):
+        m, s = _spread(x, w)
+        if s < 8.:
+            return None
+        u = w @ y
+        slope = (w * (x - m)) @ (y - u) / (s * s)
+        offset = u - slope * m
+        w = weights / np.maximum(1., np.abs(slope * x + offset - y) / 8.)
+        w /= w.sum()
+    if not (1. < slope <= 2. and abs(offset) <= 80.):
+        return None
+
+    # Compare the two frozen responses on separate tiles, including all
+    # saturated channels. No target pixel can affect the choice.
+    use = check & bg
+    w = area[use] / area[use].sum()
+    x = sp.sample_erp(reference, rays[use] @ rotation.T)
+    y = query[use]
+
+    def error(g, b):
+        return float(w @ np.abs(np.clip(g * x + b, 0., 255.) - y).mean(axis=1))
+
+    improvement = error(gain, bias) - error(slope, offset)
+    if improvement < .25:
+        return None
+    return slope, offset, dict(clipped_fraction=clipped, rgb_mae_reduction=improvement)
+
+
 def refine(reference, query, estimate, geometry, *, fixed=False):
     """Require a valid feature seed, then verify on separate background tiles."""
     if estimate["rotation"] is None:
@@ -191,13 +238,25 @@ def refine(reference, query, estimate, geometry, *, fixed=False):
         return dict(result, reason="ill_conditioned_fit")
     rotation, gain, bias = fitted
     change = np.degrees(np.arccos(np.clip((np.trace(rotation.T @ seed) - 1.) / 2, -1., 1.)))
-    if not (.4 <= gain <= 2. and abs(bias) <= 80. and change <= 6.):
+    if not change <= 6.:
         return dict(result, reason="excessive_correction")
 
-    native = _check(ref, cur, geometry, seed, rotation, gain, bias, fixed=fixed)
+    native = None
+    details = {}
+    if geometry is not None and not fixed:
+        alternative = _highlight_fit(reference, query, geometry, rotation, gain, bias)
+        if alternative is not None:
+            g, b, info = alternative
+            candidate = _check(ref, cur, geometry, seed, rotation, g, b)
+            if candidate is not None and _agrees(candidate):
+                gain, bias, native, details = g, b, candidate, info
+    if not (.4 <= gain <= 2. and abs(bias) <= 80.):
+        return dict(result, reason="excessive_correction")
+    if native is None:
+        native = _check(ref, cur, geometry, seed, rotation, gain, bias, fixed=fixed)
     if native is None:
         return dict(result, reason="low_validation_texture")
-    light = dict(gain=float(gain), bias=float(bias), change_deg=float(change), **native)
+    light = dict(gain=float(gain), bias=float(bias), change_deg=float(change), **native, **details)
     result["photometric"] = light
     if fixed:
         # A two-lens rig can have sub-block discrepancies even on a turn.
