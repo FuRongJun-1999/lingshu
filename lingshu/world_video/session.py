@@ -18,12 +18,15 @@ from .geometry import MIN_TARGET_SIDE, MIN_VERIFIED_TARGET_SIDE, center
 
 SCHEMA = 1
 NATIVE_MODES = ("native", "native-longterm", "native-verified")
-REGION_MODES = ("target", *NATIVE_MODES)
+LITE_MODES = ("hex63-lite", "hex62-lite")
+REGION_MODES = ("target", *NATIVE_MODES, *LITE_MODES)
 MIN_INDEXED_RESUME = 96
 
 
 def minimum_roi_side(mode):
     """新会话的框选下限与实际跟踪后端一致。"""
+    if mode in LITE_MODES:
+        return MIN_VERIFIED_TARGET_SIDE
     if mode == "native-verified":
         from .native_tracker import verified_v12_available
 
@@ -88,11 +91,26 @@ def connect(db, readonly=False):
     return con
 
 
+def _lite_mode(checkpoint):
+    """Both standalone releases used hex62-lite. Their checkpoint versions differ."""
+    states = checkpoint.get("regions", [checkpoint.get("region")])
+    if isinstance(states, list) and states and all(
+        isinstance(item, dict) and item.get("version") == "hextrack-v63-kd63-b61cc6987c21"
+        for item in states
+    ):
+        return "hex63-lite"
+    return "hex62-lite"
+
+
 def _session_info(con):
     row = con.execute("SELECT info,last_frame,complete FROM session WHERE id=1").fetchone()
     if not row:
         raise ValueError("会话尚无元数据")
-    return dict(json.loads(row[0]), last_frame=row[1], complete=bool(row[2]))
+    info = json.loads(row[0])
+    if info.get("mode") == "hex62-lite" and row[1] >= 0:
+        state = con.execute("SELECT checkpoint FROM session WHERE id=1").fetchone()[0]
+        info["mode"] = _lite_mode(json.loads(state))
+    return dict(info, last_frame=row[1], complete=bool(row[2]))
 
 
 def session_info(db):
@@ -1012,6 +1030,16 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
         if not ok:
             raise ValueError("没有可解码的视频帧")
         h, w = first.shape[:2]
+        if mode in LITE_MODES:
+            for x, y, width, height in roi_boxes:
+                if (
+                    any(int(v) != v for v in (x, y, width, height))
+                    or min(x, y) < 0
+                    or min(width, height) < minimum_roi_side(mode)
+                    or x + width > w
+                    or y + height > h
+                ):
+                    raise ValueError("轻量跟踪需要画面内的整数框，宽高至少 5 像素")
         indexed_mjpeg = (
             source.suffix.lower() == ".avi"
             and cap.get(cv2.CAP_PROP_BACKEND) == cv2.CAP_FFMPEG
@@ -1038,6 +1066,8 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
             json.loads(row[2]),
             row[3],
         )
+        if stored.get("mode") == "hex62-lite" and last >= 0:
+            stored["mode"] = _lite_mode(data)
         if any(stored.get(k) != v for k, v in settings.items()):
             raise ValueError("视频内容或分析设置与此会话不符，请选择新会话")
         if done:
@@ -1059,6 +1089,23 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
                 ]
             else:
                 target = RegionTracker(roi_boxes[0], data.get("region"))
+        if mode in LITE_MODES:
+            from .hextrack import LiteTracker
+
+            prior = data.get("regions") if is_multi else [data.get("region")]
+            if last < 0:
+                prior = [None] * len(roi_boxes)
+            elif (
+                not isinstance(prior, list)
+                or len(prior) != len(roi_boxes)
+                or any(not isinstance(part, dict) or part.get("step") != last for part in prior)
+            ):
+                raise ValueError("轻量跟踪检查点与帧号或目标数量不符")
+            active = [LiteTracker(box, mode, state) for box, state in zip(roi_boxes, prior, strict=True)]
+            if is_multi:
+                targets = active
+            else:
+                target = active[0]
         if native:
             from .native_tracker import NativeTracker, scene_features, scene_features_fast
 

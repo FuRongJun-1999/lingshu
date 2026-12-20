@@ -1,0 +1,4 @@
+*.htu binary
+*.xz binary
+*.npz binary
+runtime.json text eol=lf
