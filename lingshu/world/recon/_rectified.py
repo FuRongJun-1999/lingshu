@@ -47,10 +47,26 @@ def _corners(gray):
     return points[keep].astype(np.intp)
 
 
-def _center(patch):
-    zero = patch - patch.mean(axis=-1, keepdims=True)
-    std = np.sqrt((zero * zero).mean(axis=-1))
-    return zero / np.maximum(std[..., None], 1e-5), std
+def _batches(count, width):
+    # Bound the number of 9x9 windows per gather, even at the widest search.
+    # 2048 float32 patches occupy at most 648 KiB before temporary arrays.
+    size = max(1, 2048 // width)
+    for start in range(0, count, size):
+        yield slice(start, start + size)
+
+
+def _normalize_inplace(patch):
+    """Normalize a private advanced-indexing copy, never the sliding view."""
+    patch -= patch.mean(axis=-1, keepdims=True)
+    std = np.sqrt((patch * patch).mean(axis=-1))
+    patch /= np.maximum(std[..., None], 1e-5)
+    return std
+
+
+def _correlate(normalized, candidates):
+    std = _normalize_inplace(candidates)
+    candidates *= normalized
+    return candidates.mean(axis=-1), std
 
 
 def _census(patch):
@@ -64,15 +80,17 @@ def _row_check(first, second, points, limit):
     if not n:
         return 0, 0
     x, y = points[np.linspace(0, len(points) - 1, n, dtype=int)].T - _RADIUS
-    a, sa = _center(first[y, x].reshape(n, 1, -1))
-    u = x[:, None] - np.arange(limit + 1)
-    rows = []
-    for offset in (-2, -1, 0, 1, 2):
-        raw = second[(y + offset)[:, None], np.maximum(0, u)].reshape(n, limit + 1, -1)
-        b, sb = _center(raw)
-        corr = (a * b).mean(axis=-1)
-        rows.append(np.max(np.where((u >= 0) & (sb >= 6.), corr, -1.), axis=1))
-    scores = np.column_stack(rows)
+    a = first[y, x].reshape(n, 1, -1)
+    sa = _normalize_inplace(a)
+    offsets = np.arange(limit + 1)
+    scores = np.empty((n, 5), dtype=a.dtype)
+    for block in _batches(n, len(offsets)):
+        u = x[block, None] - offsets
+        cols = np.maximum(0, u)
+        for i, offset in enumerate((-2, -1, 0, 1, 2)):
+            raw = second[y[block, None] + offset, cols].reshape(len(u), len(offsets), -1)
+            corr, sb = _correlate(a[block], raw)
+            scores[block, i] = np.max(np.where((u >= 0) & (sb >= 6.), corr, -1.), axis=1)
     rival, best = np.partition(scores, -2, axis=1)[:, -2:].T
     useful = (sa[:, 0] >= 6.) & (best >= .8) & (best - rival > .01)
     center = useful & (scores.argmax(axis=1) == 2)
@@ -86,17 +104,18 @@ def _match(first, second, points, step, limit):
     valid = np.zeros(len(points), bool)
     disparity = np.zeros(len(points), np.intp)
     delta = np.zeros(len(points))
-    for start in range(0, len(points), 32):
-        block = slice(start, start + 32)
+    for block in _batches(len(points), len(offsets)):
         x, y = points[block].T - _RADIUS
         u = x[:, None] + step * offsets
         inside = (u >= 0) & (u < second.shape[1])
         a = first[y, x].reshape(len(x), 1, -1)
         b = second[y[:, None], u.clip(0, second.shape[1] - 1)].reshape(len(x), len(offsets), -1)
-        av, sa = _center(a)
-        bv, sb = _center(b)
-        corr = np.clip((av * bv).mean(axis=-1), -1., 1.)
-        ordinal = (_census(a) != _census(b)).mean(axis=-1)
+        # Compare raw values before either buffer is overwritten. Dividing
+        # the exact disagreement count retains the original float64 mean.
+        ordinal = np.count_nonzero(_census(a) != _census(b), axis=-1) / a.shape[-1]
+        sa = _normalize_inplace(a)
+        corr, sb = _correlate(a, b)
+        np.clip(corr, -1., 1., out=corr)
         cost = 1. - corr + .6 * ordinal
         cost[~inside] = np.inf
         i = np.arange(len(x))
