@@ -185,3 +185,149 @@ def test_benchmark_rejects_overlap_before_reading_images(tmp_path):
            "--split", "confirm", "--all-donors"]
     run = subprocess.run(cmd, cwd=ROOT, capture_output=True, timeout=30)
     assert run.returncode and b"overlap between training and evaluation" in run.stderr
+
+
+@pytest.mark.parametrize("mount", [(180, 0, 30), (10, 90, 10), (-70, -81, 40)])
+def test_mount_is_excluded_from_both_views_without_changing_the_grids(mount):
+    rays = sp.directions(256)
+    zone = rays @ _axis(mount) >= np.cos(np.deg2rad(mount[2]))
+    rotation = np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]])
+    x = _texture(rays)
+    y = np.rint(.72 * np.roll(x, -128, axis=1) + 12.).astype(np.uint8)
+
+    def estimate(a, b):
+        first, second, result, local = native.compare(a, b, refine=True, mount_mask=mount)
+        assert local is None and result["mount_mask"] == list(mount)
+        np.testing.assert_array_equal(first, native.describe(a))
+        np.testing.assert_array_equal(second, native.describe(b))
+        _assert_turn(result, rotation, .05)
+        assert result["photometric"]["residual_flow_deg"] < .05
+        return result
+
+    clean = estimate(x, y)
+    a, b = x.copy(), y.copy()
+    a[zone] = 255
+    b[zone] = 0
+    assert estimate(a, y) == estimate(x, b) == estimate(a, b) == clean
+
+
+def test_mount_on_an_oblique_turn_checks_the_inverse_too(monkeypatch):
+    mount = (-170, 33, 22)
+    rays = sp.directions(256)
+    c, s = np.cos(.91), np.sin(.91)
+    v, u = np.cos(.37), np.sin(.37)
+    rotation = np.array([[c, -s*v, s*u], [s, c*v, -c*u], [0, u, v]])
+    x = _texture(rays)
+    y = _texture(rays @ rotation.T)
+
+    def estimate():
+        return native.compare(x, y, refine=True, mount_mask=mount)[2]
+
+    clean = estimate()
+    _assert_turn(clean, rotation, .06)
+    zone = rays @ _axis(mount) >= np.cos(np.deg2rad(mount[2]))
+    x[zone], y[zone] = 0, 255
+    assert estimate() == clean
+
+    def flow(ref, cur, geometry, turn, gain, bias):
+        return .26 if turn[0, 1] > 0. else 0.
+
+    monkeypatch.setattr(direct, "_residual_flow", flow)
+    rejected = estimate()
+    assert rejected["reason"] == "inconsistent_motion" and rejected["rotation"] is None
+    assert rejected["photometric"]["residual_flow_deg"] == .26
+
+
+def test_mount_rejects_coherent_nonrotational_motion_on_the_sphere():
+    rays = sp.directions(256)
+    # Identical angular texture on a sphere at unit range, viewed from a
+    # displaced optical center. Intersect each new ray with that sphere.
+    offset = np.array([.009, .006, -.007])
+    c = rays @ offset
+    distance = np.sqrt(1 - offset @ offset + c * c) - c
+    x = _texture(rays)
+    y = _texture(offset + distance[..., None] * rays)
+    plain = native.compare(x, y, refine=True)[2]
+    assert plain["status"] == "candidate"
+    result = native.compare(x, y, refine=True, mount_mask=(180, 0, 30))[2]
+    assert result["status"] == "deferred" and result["rotation"] is None
+    assert result["reason"] == "inconsistent_motion" and result["observed"] is False
+    assert result["photometric"]["residual_flow_deg"] > .25
+
+
+def test_mount_requires_explicit_fit_valid_geometry_and_independent_texture():
+    x = np.zeros((256, 512, 3), np.uint8)
+    mount = (180, 0, 30)
+    with pytest.raises(ValueError, match="requires refinement"):
+        native.compare(x, x, mount_mask=mount)
+    with pytest.raises(ValueError, match="combined with cap"):
+        native.compare(x, x, refine=True, cap=mount, mount_mask=mount)
+    for invalid in ((), (0, 0, True), (np.nan, 0, 20), (181, 0, 20), (1, 2, 41)):
+        with pytest.raises(ValueError):
+            native.compare(x, x, refine=True, mount_mask=invalid)
+    x[sp.directions(256) @ _axis(mount) > np.cos(np.deg2rad(30))] = 255
+    estimate, local = native.compare(x, x, refine=True, mount_mask=mount)[2:]
+    assert estimate["status"] == "deferred" and estimate["rotation"] is None
+    assert local is None and estimate["observed"] is False
+    blank = np.zeros((64, 128))
+    assert direct._residual_flow(blank, blank, native._cap_geometry(mount), np.eye(3), 1., 0.) is None
+
+
+def test_mount_cli_has_no_local_claim_and_never_uses_the_evaluation_pose(tmp_path):
+    x = _texture(sp.directions(256))
+    source = tmp_path / "ref.png"
+    other = tmp_path / "cur.png"
+    Image.fromarray(x).save(source)
+    Image.fromarray(np.roll(x, -128, axis=1)).save(other)
+    args = [sys.executable, "-m", "bridges.recon_ext.panorama", "hex", str(source), str(other),
+            "--mount-mask", "180", "0", "30"]
+
+    def run(extra, code):
+        proc = subprocess.run(args + extra, cwd=ROOT, capture_output=True, timeout=30)
+        assert proc.returncode == code
+        return json.loads(proc.stdout)
+
+    assert run([], 2)["status"] == "error"
+    result = run(["--refine"], 0)
+    assert "region" not in result and result["observed"] is False
+    estimate = result["estimate"]
+    assert estimate["mount_mask"] == [180, 0, 30]
+    _assert_turn(estimate, np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]]), .03)
+    scored = run(["--refine", "--rotation", *map(str, np.eye(3).ravel())], 0)
+    scored.pop("evaluation")
+    assert scored == result
+
+
+def test_offline_robot_plan_keeps_fresh_frames_apart_and_counts_all_translations(tmp_path):
+    pytest.importorskip("cv2", reason="optional robot benchmark")
+    with pytest.MonkeyPatch.context() as paths:
+        paths.syspath_prepend(str(ROOT))
+        from bench import bench_mount_mask as bench
+
+    groups = dict(bench._groups(3))
+    selected = [i for pair in groups["same"] for i in pair]
+    diagnostic = {i for g in ("diag3", "pilot", "pilot_shift") for pair in groups[g] for i in pair}
+    diagnostic.update(k + offset for k in range(0, 720, 144) for offset in (75, 77, 83, 113))
+    assert len(selected) == len(set(selected)) == 280
+    assert diagnostic.isdisjoint(selected)
+    assert all(a // 144 == b // 144 for a, b in groups["same"])
+    assert groups["reverse"] == [(b, a) for a, b in groups["same"]]
+    assert len(groups["translated"]) == 224 and len(groups["extra"]) == 896
+    shifted = groups["translated"] + groups["extra"]
+    assert len(set(shifted)) == len(shifted)
+    assert all(a // 144 != b // 144 and a in selected and b in selected for a, b in shifted)
+    (tmp_path / "Sequence3.zip").write_bytes(b"no data")
+    with pytest.raises(ValueError, match="wrong size"):
+        bench.evaluate(tmp_path, 3, None)
+
+    pose = np.zeros((3, 6))
+    pose[1:, 5] = np.pi / 2
+    pose[2, 1] = .04
+    r = [[0, -1, 0], [1, 0, 0], [0, 0, 1]]
+    rows = [dict(first=0, second=i, group="same" if i == 1 else "translated",
+                 estimate=dict(rotation=r), method="masked") for i in (1, 2)]
+    bench._score(rows, pose)
+    result = bench.summarize(rows)
+    assert result["same"]["masked"]["within_5"] == 1
+    assert result["shift_40mm"]["masked"]["candidates"] == 1
+    assert "within_5" not in result["shift_40mm"]["masked"]

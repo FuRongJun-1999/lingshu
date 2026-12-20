@@ -11,6 +11,8 @@ python -m bridges.recon_ext.panorama hex a.png b.png --projection head.json --re
 `--refine` 只改变这次配准和区域核验。未指定时沿用原算法。转角从第二帧指向第一帧。
 指定 `--cap` 后，只用第二帧的目标外背景估计转角和亮度，目标本身不能参与拟合。
 区域在 256×512 工作图上定义，原始图缩放时的边界混合仍可能影响紧邻像素。
+相机支架在两帧中遮挡同一位置时，可单独使用[固定遮挡模式](mount_mask.md)。
+它在两帧中排除同一个球冠，另做双向分块和运动检查，不提供局部目标结论。以下为未指定固定遮挡时的判据。
 
 - `estimate.status=candidate` 表示背景通过，不代表目标通过。只有 `region.status=supported`
   表示这两帧的局部外观相容。缺少证据时给出 `deferred`。保留 `observed=false`。

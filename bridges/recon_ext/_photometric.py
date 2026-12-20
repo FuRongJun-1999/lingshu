@@ -27,7 +27,7 @@ def _spread(x, w):
     return mean, np.sqrt(w @ ((x - mean) ** 2))
 
 
-def normalize(reference, query, grid, geometry):
+def normalize(reference, query, grid, geometry, *, fixed=False):
     """Estimate a coarse brightness change before knowing the rotation.
 
     Solid-angle weighted moments are invariant to a same-center rotation
@@ -38,7 +38,10 @@ def normalize(reference, query, grid, geometry):
     use = _outside(rays, geometry, 0.)
     ref = (reference @ _LUMA).ravel()
     cur = (query @ _LUMA)[use]
-    m, s = _spread(ref, weights.ravel() / weights.sum())
+    if fixed:
+        m, s = _spread(ref[use.ravel()], weights[use] / weights[use].sum())
+    else:
+        m, s = _spread(ref, weights.ravel() / weights.sum())
     u, t = _spread(cur, weights[use] / weights[use].sum())
     if min(s, t) < 4. or not .4 <= s / t <= 2.5:
         return grid
@@ -73,17 +76,26 @@ def _grid(h):
     interior = (i % side > 0) & (i % side < side - 1) & (j % side > 0) & (j % side < side - 1)
     samples = (i % step == step // 2) & (j % step == step // 2) & (weights > .15)
     train = (i // side + j // side) % 2 == 0
-    return rays, weights, east, north, samples & train & interior, samples & ~train
+    return rays, weights, east, north, samples & train & interior, samples & ~train, interior
 
 
-def _samples(gray, geometry, *, check=False):
+def _samples(gray, geometry, *, check=False, anchor=None, flow=False):
     h = len(gray)
-    rays, area, east, north, train, test = _grid(h)
+    rays, area, east, north, train, test, interior = _grid(h)
     # 2 pixels cover a downsampled block's half diagonal plus a neighbour.
     use = (test if check else train) & _outside(rays, geometry, 2 * np.pi / h)
+    if anchor is not None:
+        # The fixed mount also occludes the reference. Reserve the entire
+        # allowed refinement arc around the seed, including intermediate fits.
+        axis, radius = geometry
+        projected = (anchor.T @ axis, radius if flow else radius + 6.)
+        use &= _outside(rays, projected, 2 * np.pi / h)
+    if flow:
+        # Keep the finite-difference neighbours within held-out tiles.
+        use &= interior
     mass = area[use]
     jac = None
-    if not check:
+    if not check or flow:
         i, j = np.nonzero(use)
         dx = (gray[i, j + 1] - gray[i, j - 1]) * (.5 * h / np.pi) / mass
         dy = (gray[i - 1, j] - gray[i + 1, j]) * (.5 * h / np.pi)
@@ -96,8 +108,8 @@ def _warp(image, rays, rotation):
     return sp.sample_erp(image[..., None], rays @ rotation.T)[:, 0]
 
 
-def _level(ref, cur, rotation, geometry):
-    rays, y, w, jac = _samples(cur, geometry)
+def _level(ref, cur, rotation, geometry, *, anchor=None):
+    rays, y, w, jac = _samples(cur, geometry, anchor=anchor)
     m, s = _spread(_warp(ref, rays, rotation), w)
     u, t = _spread(y, w)
     if min(s, t) < 4.:
@@ -115,13 +127,52 @@ def _level(ref, cur, rotation, geometry):
         if rank < 5 or not np.isfinite(delta).all() or angle > .06:
             return None
         rotation = rotation @ _spin(delta[:3])
+        if anchor is not None and np.trace(rotation.T @ anchor) < 1 + 2 * np.cos(np.deg2rad(6.)):
+            return None
         gain, bias = gain + delta[3], bias + delta[4]
         if angle < 2e-5 and abs(delta[3]) < .001 and abs(delta[4]) < .2:
             break
     return rotation, gain, bias
 
 
-def refine(reference, query, estimate, geometry):
+def _residual_flow(ref, cur, geometry, rotation, gain, bias):
+    """Check for coherent tangent motion. Never adjust the estimated turn."""
+    rays, y, w, jac = _samples(cur, geometry, check=True, anchor=rotation, flow=True)
+    x = _warp(ref, rays, rotation)
+    error = gain * x + bias - y
+    # jac = ray x gradient. At unit inverse depth, projecting a common
+    # translation into each tangent plane contributes gradient . translation.
+    tangent = np.cross(jac, rays)
+    a = np.column_stack([jac, tangent, x, np.ones_like(x)])
+    weight = np.sqrt(w / np.maximum(1., np.abs(error) / 8.))
+    delta, _, rank, _ = np.linalg.lstsq(a * weight[:, None], error * weight, rcond=1e-6)
+    if rank < 8 or not np.isfinite(delta).all():
+        return None
+    return float(np.degrees(np.linalg.norm(delta[3:6])))
+
+
+def _check(ref, cur, geometry, seed, rotation, gain, bias, *, fixed=False):
+    rays, y, w, _ = _samples(cur, geometry, check=True, anchor=seed if fixed else None)
+    x = _warp(ref, rays, rotation)
+    m, s = _spread(x, w)
+    u, t = _spread(y, w)
+    if min(s, t) < 4.:
+        return None
+    corr = np.clip(w @ ((x - m) * (y - u)) / (s * t), -1., 1.)
+
+    def loss(values):
+        return float(w @ np.abs(np.clip(gain * values + bias, 0., 255.) - y))
+
+    return dict(check_pixels=len(y), correlation=float(corr),
+                seed_mae=loss(_warp(ref, rays, seed)), refined_mae=loss(x))
+
+
+def _agrees(check):
+    return (check["correlation"] >= .9 and check["refined_mae"] <= 10.
+            and check["refined_mae"] <= check["seed_mae"] + .1)
+
+
+def refine(reference, query, estimate, geometry, *, fixed=False):
     """Require a valid feature seed, then verify on separate background tiles."""
     if estimate["rotation"] is None:
         return estimate
@@ -132,8 +183,10 @@ def refine(reference, query, estimate, geometry):
     def small(image):
         return image.reshape(64, 4, 128, 4).mean(axis=(1, 3))
 
-    coarse = _level(small(ref), small(cur), seed, geometry)
-    fitted = _level(ref, cur, coarse[0], geometry) if coarse is not None else None
+    anchor = seed if fixed else None
+    low_ref, low_cur = small(ref), small(cur)
+    coarse = _level(low_ref, low_cur, seed, geometry, anchor=anchor)
+    fitted = _level(ref, cur, coarse[0], geometry, anchor=anchor) if coarse is not None else None
     if fitted is None:
         return dict(result, reason="ill_conditioned_fit")
     rotation, gain, bias = fitted
@@ -141,21 +194,28 @@ def refine(reference, query, estimate, geometry):
     if not (.4 <= gain <= 2. and abs(bias) <= 80. and change <= 6.):
         return dict(result, reason="excessive_correction")
 
-    rays, y, w, _ = _samples(cur, geometry, check=True)
-    x = _warp(ref, rays, rotation)
-    m, s = _spread(x, w)
-    u, t = _spread(y, w)
-    if min(s, t) < 4.:
+    native = _check(ref, cur, geometry, seed, rotation, gain, bias, fixed=fixed)
+    if native is None:
         return dict(result, reason="low_validation_texture")
-    corr = np.clip(w @ ((x - m) * (y - u)) / (s * t), -1., 1.)
-
-    def loss(values):
-        return float(w @ np.abs(np.clip(gain * values + bias, 0., 255.) - y))
-
-    before, after = loss(_warp(ref, rays, seed)), loss(x)
-    result["photometric"] = dict(gain=float(gain), bias=float(bias), change_deg=float(change),
-                                 check_pixels=len(y), correlation=float(corr),
-                                 seed_mae=before, refined_mae=after)
-    if not (corr >= .9 and after <= 10. and after <= before + .1):
+    light = dict(gain=float(gain), bias=float(bias), change_deg=float(change), **native)
+    result["photometric"] = light
+    if fixed:
+        # A two-lens rig can have sub-block discrepancies even on a turn.
+        # Check 4x4 means both ways. Never independently refit the inverse.
+        fwd = _check(low_ref, low_cur, geometry, seed, rotation, gain, bias, fixed=True)
+        rev = _check(low_cur, low_ref, geometry, seed.T, rotation.T, 1 / gain, -bias / gain, fixed=True)
+        if fwd is None or rev is None:
+            return dict(result, reason="low_validation_texture")
+        light.update(block_forward=fwd, block_reverse=rev)
+        if (native["refined_mae"] > native["seed_mae"] + .1
+                or not _agrees(fwd) or not _agrees(rev)):
+            return dict(result, reason="photometric_disagreement")
+        forward = _residual_flow(low_ref, low_cur, geometry, rotation, gain, bias)
+        reverse = _residual_flow(low_cur, low_ref, geometry, rotation.T, 1 / gain, -bias / gain)
+        flow = None if forward is None or reverse is None else max(forward, reverse)
+        light["residual_flow_deg"] = flow
+        if flow is None or flow > .25:
+            return dict(result, reason="inconsistent_motion")
+    elif not _agrees(native):
         return dict(result, reason="photometric_disagreement")
     return dict(result, status="candidate", rotation=rotation.tolist(), reason=None)

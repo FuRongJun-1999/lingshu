@@ -82,6 +82,8 @@ def main(argv=None):
                         help="jointly refine a co-centered turn and global exposure on the background")
     native.add_argument("--cap", type=float, nargs=3, metavar=("LON", "LAT", "RADIUS"),
                         help="hold out and verify a spherical region in query coordinates")
+    native.add_argument("--mount-mask", type=float, nargs=3, metavar=("LON", "LAT", "RADIUS"),
+                        help="exclude a known fixed camera mount from both frames with --refine")
     grids = sub.add_parser("grids", help="read trusted raw .f32 feature grids")
     model = sub.add_parser("encode", help="explicit external encoder on two RGB panoramas")
     for command in (rings, native, grids, model):
@@ -102,7 +104,7 @@ def main(argv=None):
             head = native_view.load(args.projection)[0] if args.projection else None
             ref, cur, estimate, local = native_view.compare(
                 _read_image(args.reference), _read_image(args.query), head=head, cap=args.cap,
-                refine=args.refine)
+                refine=args.refine, mount_mask=args.mount_mask)
             source = "hex-projected" if head is not None else "hex"
         elif args.mode == "rings":
             ref, cur = [spherical.ring_features(_read_image(p)) for p in (args.reference, args.query)]

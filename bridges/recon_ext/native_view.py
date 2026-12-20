@@ -182,36 +182,49 @@ def _regional_check(ref_rgb, query_rgb, estimate, axis, radius):
     return dict(region, reason="uncertain_appearance")
 
 
-def compare(reference, query, *, head=None, cap=None, refine=False):
+def compare(reference, query, *, head=None, cap=None, refine=False, mount_mask=None):
     """Return feature grids, a tentative turn, and an optional local check.
 
     The cap is in query coordinates. It excludes every receptive field touching
     the target from matching. The checks concern these two frames only.
     With refine=True, the brightness-adjusted features are used only for
-    registration. Returned grids remain independent single-frame features.
+    registration. A fixed mount mask instead excludes one known occluder
+    from both views and provides no local claim. Returned grids remain
+    independent single-frame features.
     """
     if type(refine) is not bool:
         raise ValueError("expected a boolean refinement flag")
-    geometry = _cap_geometry(cap) if cap is not None else None
+    fixed = mount_mask is not None
+    if fixed and (cap is not None or not refine):
+        raise ValueError("mount_mask requires refinement and cannot be combined with cap")
+    region = mount_mask if fixed else cap
+    geometry = _cap_geometry(region) if region is not None else None
     ref, cur = describe(reference), describe(query)
     if refine:
         from . import _photometric
-        bg = _photometric.normalize(reference, query, cur, geometry)
+        bg = _photometric.normalize(reference, query, cur, geometry, fixed=fixed)
         if head is not None:
             bg = head(bg)
     if head is not None:
         ref, cur = head(ref), head(cur)
     if not refine:
         bg = cur
+    base = ref
     if geometry is not None:
         axis, radius = geometry
         # Four pooled rings plus the one-cell hex stencil span at most 5 * 8
         # degrees. Add 2 degrees for bilinear sampling in the input 256x512 ERP.
         bg = bg.copy()
-        bg[spherical.directions() @ axis >= np.cos(np.deg2rad(radius + 42))] = 0
-    estimate = spherical.estimate_turn(ref, bg)
+        excluded = spherical.directions() @ axis >= np.cos(np.deg2rad(radius + 42))
+        bg[excluded] = 0
+        if fixed:
+            base = ref.copy()
+            base[excluded] = 0
+    estimate = spherical.estimate_turn(base, bg)
     if refine:
-        estimate = _photometric.refine(reference, query, estimate, geometry)
+        estimate = _photometric.refine(reference, query, estimate, geometry, fixed=fixed)
+    if fixed:
+        return ref, cur, dict(estimate, mount_mask=list(mount_mask)), None
     if geometry is None:
         return ref, cur, estimate, None
     local = _regional_check(reference, query, estimate, axis, radius)
