@@ -12,6 +12,7 @@ from lingshu.world.world3d import Camera3D
 
 from .engine import VideoWorld
 from .geometry import center
+from .intercept import plan_intercept, verify_intercept
 from .marker_sensor import BACKGROUND, BODY_SIZE, COLORS, HEIGHT, RING_WIDTH, TARGET_SIZE, WIDTH, read_markers
 
 
@@ -71,7 +72,10 @@ class MarkerCamera:
 class VisualApproach:
     """Select a camera track once, then step the seven-layer action loop."""
 
-    def __init__(self, side="right", *, target_motion="stationary", photometry="exact"):
+    def __init__(self, side="right", *, target_motion="stationary", photometry="exact", policy="predictive"):
+        if policy not in ("predictive", "intercept"):
+            raise ValueError("policy must be predictive or intercept")
+        self.policy = policy
         if side not in ("left", "right"):
             raise ValueError("target side must be left or right")
         if target_motion not in ("stationary", "patrol"):
@@ -97,7 +101,11 @@ class VisualApproach:
         if len(targets) != 2:
             raise ValueError("both target markers must be visible for initial selection")
         self.target_track = targets[0 if side == "left" else 1]["id"]
-        self.loop.configure_action(self.body, self.target_track, feedback_policy="qualified")
+        if policy == "intercept":
+            self.loop.configure_action(self.body, self.target_track, policy="fixed", fixed_action="stay",
+                                       feedback_policy="qualified")
+        else:
+            self.loop.configure_action(self.body, self.target_track, feedback_policy="qualified")
 
     def _observe(self, tick):
         # Simulator IDs and poses stop at the renderer. The observer receives only pixels.
@@ -129,6 +137,14 @@ class VisualApproach:
 
     def step(self, *, occlude=False):
         decision_frame = self.world.tick_count
+        plan = None
+        if self.policy == "intercept":
+            observer = self.loop.explorer
+            observer.observe(entities=[self.body, self.target_track])
+            plan = plan_intercept(observer.history, decision_frame, self.body, self.target_track,
+                                  self.camera.camera, observer.size)
+            # The normal freshness gate still withholds the command if either reading is missing.
+            self.loop.set_fixed_action(plan["action"] if plan else "stay")
         self.occluded_tick = decision_frame + 1 if occlude else None
         rec = self.loop.step()
         trace = rec["L7_action"]
@@ -144,13 +160,20 @@ class VisualApproach:
                 "predicted_target": forecast["predicted"], "model_ready": forecast["model_ready"],
                 "candidates": trace["candidates"], "greedy_current_choice": trace["greedy_current_choice"],
             }
-        return {"frame": self.world.tick_count, "target_track": self.target_track,
+        view = {"frame": self.world.tick_count, "target_track": self.target_track,
                 **self._goal_observation(), "prediction": prediction,
                 "marker_evidence": self.camera.evidence,
                 "action": trace["chosen_action"], "action_status": trace["status"],
                 "distance_before": before, "distance_after": after,
                 "closer": after < before if before is not None and after is not None else None,
                 "feedback": outcome.get("target_error_status"), "target_error": outcome.get("target_error_norm")}
+        if self.policy == "intercept":
+            if plan is not None:
+                plan["verification"] = verify_intercept(plan, view)
+            view["intercept"] = plan
+            trace["intercept"] = plan
+            trace["decision_rule"] = "intercept" if plan else "await_observation"
+        return view
 
 
 def _occlusion_schedule(steps, occluded_frames):
@@ -164,18 +187,22 @@ def _occlusion_schedule(steps, occluded_frames):
     return hidden
 
 
-def run_approach(side, steps, occluded_frames=(), *, target_motion="stationary", photometry="exact"):
+def run_approach(side, steps, occluded_frames=(), *, target_motion="stationary", photometry="exact",
+                 policy="predictive"):
     hidden = _occlusion_schedule(steps, occluded_frames)
-    demo = VisualApproach(side, target_motion=target_motion, photometry=photometry)
-    return {"scene": "simulated_marker_plane", "units": "scene_units", "side": side,
-            "target_track": demo.target_track, "target_motion": target_motion,
-            "steps": [demo.step(occlude=n in hidden) for n in range(1, steps + 1)]}
+    demo = VisualApproach(side, target_motion=target_motion, photometry=photometry, policy=policy)
+    result = {"scene": "simulated_marker_plane", "units": "scene_units", "side": side,
+              "target_track": demo.target_track, "target_motion": target_motion,
+              "steps": [demo.step(occlude=n in hidden) for n in range(1, steps + 1)]}
+    if policy == "intercept":
+        result["policy"] = policy
+    return result
 
 
-def run_approach_goal(side, max_steps=12, occluded_frames=(), *, target_motion="stationary"):
+def run_approach_goal(side, max_steps=12, occluded_frames=(), *, target_motion="stationary", policy="predictive"):
     """Run one simulated goal until the camera verifies arrival or the frame budget expires."""
     hidden = _occlusion_schedule(max_steps, occluded_frames)
-    demo = VisualApproach(side, target_motion=target_motion)
+    demo = VisualApproach(side, target_motion=target_motion, policy=policy)
     scores = ForecastComparison("scene_units")
     last_seen = {"frame": 0, "position": demo.observed_target_position()}
     last_measured = None
@@ -198,7 +225,18 @@ def run_approach_goal(side, max_steps=12, occluded_frames=(), *, target_motion="
         if row["action"] is not None and row["distance_after"] is None:
             unverified.append(frame)
         prediction = row["prediction"]
-        if prediction is not None:
+        if policy == "intercept":
+            plan = row["intercept"]
+            if plan is not None:
+                first = plan["forecasts"][0]
+                if row["target_position"] is None:
+                    scores.miss(first["basis"], "unobserved")
+                elif plan["verification"]["target_error"] is None:
+                    scores.miss(first["basis"], "unqualified")
+                else:
+                    scores.verify(first["basis"], first["position"], plan["observed_target"],
+                                  row["target_position"])
+        elif prediction is not None:
             group = "model_ready" if prediction["model_ready"] else "cold_start"
             if row["target_position"] is None:
                 scores.miss(group, "unobserved")
@@ -217,9 +255,10 @@ def run_approach_goal(side, max_steps=12, occluded_frames=(), *, target_motion="
                 status = "reached"
                 break
     quality = scores.report()
-    quality["group_by"] = "model_readiness"
+    quality["group_by"] = "forecast_basis" if policy == "intercept" else "model_readiness"
     quality["frames_without_action_forecast"] = frame - quality["overall"]["issued"]
     return {"scene": "simulated_marker_plane", "units": "scene_units", "target": side,
+            **({"policy": policy} if policy == "intercept" else {}),
             "target_track": demo.target_track, "target_motion": target_motion, "status": status, "frames": frame,
             "movement_steps": movements, "last_observation": last_seen,
             "last_measured_distance": last_measured, "unobserved_frames": unseen,
