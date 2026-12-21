@@ -57,9 +57,13 @@ def shape_observations(bgr):
     x, y, r, b = reading["bbox"]
     sx, sy = w / small.shape[1], h / small.shape[0]
     box = clip_box((x * sx, y * sy, (r - x + 1) * sx, (b - y + 1) * sy), w, h)
-    return [
-        dict(label=reading["category"], box=box, score=float(reading["confidence"]))
-    ]
+    result = dict(label=reading["category"], box=box, score=float(reading["confidence"]))
+    if (reading.get("shape") and bgr.dtype == np.uint8
+            and reading.get("features", {}).get("method") != "noise_matched_shape"):
+        from .shape_regions import refine_single
+
+        result = refine_single(bgr, result)
+    return [result]
 
 
 class ObjectDetector:

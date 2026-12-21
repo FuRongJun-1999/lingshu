@@ -15,9 +15,9 @@ def main(argv=None):
     run.add_argument("source", type=Path)
     run.add_argument("session", type=Path)
     run.add_argument(
-        "--mode", choices=("objects", "target", "native", "native-longterm", "native-verified", "shapes",
+        "--mode", choices=("objects", "target", "native", "native-longterm", "native-verified", "shapes", "shape-regions",
                            "hex63-lite", "hex62-lite"),
-        help="指定 --roi 时默认轻量 V6.3，hex62-lite 回退至 V6.2。未框选时默认物体检测。native 为自研框选，native-longterm 支持切镜重定位，native-verified 还核验目标与背景的外观",
+        help="指定 --roi 时默认轻量 V6.3，hex62-lite 回退至 V6.2。未框选时默认物体检测。shape-regions 识别相互分开的彩色几何图形。native 为自研框选，native-longterm 支持切镜重定位，native-verified 还核验目标与背景的外观",
     )
     run.add_argument(
         "--roi", nargs=4, type=int, action="append", metavar=("X", "Y", "WIDTH", "HEIGHT"),

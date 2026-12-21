@@ -32,7 +32,7 @@ from .session import (
 
 MODES = {"常见物体": "objects", "框选跟踪": "target", "几何图形": "shapes",
          "原生框选": "native", "长时框选": "native-longterm", "遮挡核验": "native-verified",
-         "轻量6.3": "hex63-lite", "回退6.2": "hex62-lite"}
+         "轻量6.3": "hex63-lite", "回退6.2": "hex62-lite", "多图形": "shape-regions"}
 POLICIES = {
     "hold": "保持位置",
     "velocity": "速度外推",
@@ -241,7 +241,7 @@ class Studio:
         self.selectors = []
         for column in range(3):
             segment.columnconfigure(column, weight=1, uniform="tracking-mode")
-        titles = ("物体", "ViT框选", "几何", "原生框选", "长时框选", "遮挡核验", "轻量6.3", "回退6.2")
+        titles = ("物体", "ViT框选", "几何", "原生框选", "长时框选", "遮挡核验", "轻量6.3", "回退6.2", "多图形")
         for index, (name, title) in enumerate(zip(MODES, titles, strict=True)):
             control = tk.Radiobutton(
                 segment,
@@ -689,6 +689,14 @@ class Studio:
                     outline=AMBER, width=2, tags=("forecast_radius",),
                 )
             policy_label = POLICIES.get(obj["mode"], obj["mode"])
+            shape = obj.get("shape_evidence") or {}
+            shape_line = ""
+            if "overlap" in shape:
+                shape_line = f"\n轮廓重合  {shape['overlap']:.1%}"
+            elif "bars" in shape:
+                shape_line = f"\n竖条  {shape['bars']} 根 · 周期 {shape['period']:.1f} 分析像素"
+            if "hex_label" in shape:
+                shape_line += " · 已修正"
             depth = obj.get("depth")
             depth_line = (
                 f"\n相对深度  {depth['relative_depth']:.2f} ({depth['depth_trend']})"
@@ -709,6 +717,7 @@ class Studio:
             self.details.set(
                 f"下一帧  ({x:.1f}, {y:.1f})\n预测方式  {policy_label}\n"
                 + _radius_lines(obj)
+                + shape_line
                 + depth_line
                 + cam_line
                 + occ_line
@@ -724,7 +733,19 @@ class Studio:
                     parts.append(f"{eid}（被 {occ} 遮挡）" if occ else eid)
                 self.details.set("遮挡外推  " + "，".join(parts))
             else:
-                self.details.set("本帧没有观察" if self.record else "等待分析")
+                report = (self.record or {}).get("shape_regions")
+                if report and report.get("ambiguous_regions"):
+                    self.details.set("同一区域有不同解释，暂不确认")
+                elif report and (report.get("reason") or report.get("skipped_stripe_channels")):
+                    self.details.set("候选区域过多，暂不确认")
+                elif report and report.get("rejected_disks"):
+                    disk = report["rejected_disks"][0]
+                    if disk["oval"] > 0.05:
+                        self.details.set("长短轴差异较大，暂不确认为圆")
+                    else:
+                        self.details.set(f"轮廓一圈呈现 {disk['harmonic']} 次起伏，暂不确认为圆")
+                else:
+                    self.details.set("本帧没有观察" if self.record else "等待分析")
 
     def paint(self):
         if self.frame is None:
