@@ -985,6 +985,25 @@ def sync_memory(db, memory, *, source="world_video"):
             engine.close()
 
 
+def _camera_motion(camera, frame, tracks, number, mode):
+    """Compare a fresh, dominant detection against the rest of the image."""
+    if mode != "objects":
+        boxes = [t["box"] for t in tracks.values() if "box" in t]
+        return camera.update(frame, exclude_boxes=boxes)
+    # A detection can be a static surface. Never mask the union of automatic
+    # detections or use a latent (currently unobserved) box as a measurement.
+    fresh = (
+        (eid, t["box"])
+        for eid, t in tracks.items()
+        if "box" in t and t["path"] and t["path"][-1][0] == number - 1
+    )
+    eid, box = max(fresh, key=lambda pair: pair[1][2] * pair[1][3], default=(None, None))
+    motion = camera.update(frame, foreground_box=box)
+    if "comparison" in motion["evidence"]:
+        motion["evidence"]["comparison"]["track"] = eid
+    return motion
+
+
 def analyze(source, db, mode="objects", roi=None, stop=None, progress=None, limit=None, *, priors=None, memory=None):
     with writer_lock(db):
         return _analyze(source, db, mode, roi, stop, progress, limit, priors=priors, memory=memory)
@@ -1245,10 +1264,7 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
             # Sample this frame's PTS first and join the reader before releasing it.
             if decoder is not None and (limit is None or count + 1 < limit):
                 upcoming = decoder.submit(read_native)
-            exclude_boxes = [
-                track["box"] for track in world.tracks.values() if "box" in track
-            ]
-            cam_motion = camera.update(frame, exclude_boxes=exclude_boxes)
+            cam_motion = _camera_motion(camera, frame, world.tracks, n, mode)
             if native:
                 if targets is not None:
                     shared_features = features if features is not None else extract_native_features(frame)

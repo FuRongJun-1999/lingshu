@@ -324,9 +324,37 @@ class RegionTracker:
         ]
 
 
-def _identity_camera_motion(*, valid=False, inliers=0, confidence=0.0):
+def _balanced_similarity(matrix, start, end, width, height):
+    """Refine a RANSAC similarity on its inliers, balancing regions and residuals."""
+    src, dst = start.astype(np.float64), end.astype(np.float64)
+    # One vote per occupied cell before residual weighting. A textured
+    # foreground patch should not get extra votes just for having many corners.
+    cells = (src[:, 0] * (4 / width)).astype(int) + 4 * (src[:, 1] * (3 / height)).astype(int)
+    counts = np.bincount(cells)
+    spatial = 1.0 / counts[cells]
+    for _ in range(3):
+        error = np.linalg.norm(dst - src @ matrix[:, :2].T - matrix[:, 2], axis=1)
+        # Cauchy weights with a floor in reduced-image pixels for near-exact flow.
+        scale = 2 * max(0.15, float(np.median(error)))
+        weights = spatial / (1 + (error / scale) ** 2)
+        weights /= weights.sum()
+        left, right = weights @ src, weights @ dst
+        x, y = src - left, dst - right
+        cross = (weights[:, None] * x).T @ y
+        spread = weights @ (x * x).sum(axis=1)
+        if spread < 1e-6:
+            return None
+        a = (cross[0, 0] + cross[1, 1]) / spread
+        b = (cross[0, 1] - cross[1, 0]) / spread
+        rotation_scale = np.array([[a, -b], [b, a]])
+        matrix = np.column_stack((rotation_scale, right - rotation_scale @ left))
+    return matrix
+
+
+def _identity_camera_motion(reason, evidence, *, valid=False, inliers=0, confidence=0.0):
     return {
         "valid": bool(valid),
+        "evidence": {**evidence, "reason": reason},
         "model": "similarity",
         "dx": 0.0,
         "dy": 0.0,
@@ -344,6 +372,10 @@ class CameraMotionEstimator:
     MAX_SIDE = 160
     MIN_INLIERS = 8
     MIN_INLIER_RATIO = 0.40
+    MIN_CORNER_SUPPORT = 0.25
+    MAX_REPROJECTION_ERROR = 1.8
+    MIN_HULL_FRACTION = 0.04
+    MIN_SPAN_FRACTION = 0.40
 
     def __init__(self, state=None):
         self.prev_gray = None
@@ -402,16 +434,51 @@ class CameraMotionEstimator:
         gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if small.ndim == 3 else small.copy()
         return gray, (w, h)
 
-    def update(self, frame, *, exclude_boxes=None):
-        """Estimate prev->cur 2D similarity ego-motion in full-frame pixels (fail-closed)."""
+    def update(self, frame, *, exclude_boxes=None, foreground_box=None):
+        """Require explicit exclusions, but test automatic foreground against image motion."""
+        gray, size = self._downsample_gray(frame)
+        prev = self.prev_gray
+        resized = self.frame_size != size
+        self.prev_gray, self.frame_size = gray, size
+        if prev is None or prev.shape != gray.shape or resized:
+            return _identity_camera_motion("first_or_resized", {})
+
+        boxes = [] if exclude_boxes is None else list(exclude_boxes)
+        full = self._estimate(prev, gray, size, boxes)
+        if foreground_box is None:
+            return full
+        fraction = foreground_box[2] * foreground_box[3] / (size[0] * size[1])
+        if fraction < 0.25:
+            return full
+        # A large object can dominate the global fit from the very first pair.
+        # Fit the exterior independently, then compare both models on those
+        # same exterior correspondences, without consulting future frames.
+        outside = self._estimate(prev, gray, size, boxes + [foreground_box], reference=full)
+        comp = {
+            "box_fraction": round(float(fraction), 5),
+            "global_inliers": full["inliers"],
+            "exterior_inliers": outside["inliers"],
+            "global_reason": full["evidence"]["reason"],
+            "exterior_reason": outside["evidence"]["reason"],
+        }
+        result, choice = full, "global" if full["valid"] else "abstain"
+        if outside["valid"]:
+            errors = outside["evidence"].pop("comparison_errors")
+            comp.update(errors)
+            base, alt = errors["global_error_small_px"], errors["exterior_error_small_px"]
+            if not full["valid"] or (base > alt + 0.5 and base > 2 * alt):
+                result, choice = outside, "exterior"
+        elif fraction >= 0.75:
+            # If almost the whole frame is one object, its motion alone
+            # cannot certify the motion of the camera.
+            result, choice = outside, "abstain"
+        result["evidence"]["comparison"] = dict(comp, choice=choice)
+        return result
+
+    def _estimate(self, prev, gray, size, exclude_boxes, *, reference=None):
         import cv2
 
-        gray, size = self._downsample_gray(frame)
-        if self.prev_gray is None or self.prev_gray.shape != gray.shape or self.frame_size != size:
-            self.prev_gray = gray
-            self.frame_size = size
-            return _identity_camera_motion(valid=False, inliers=0)
-
+        evidence = {}
         w, h = size
         sh, sw = gray.shape
         sx, sy = w / float(sw), h / float(sh)
@@ -426,60 +493,102 @@ class CameraMotionEstimator:
                 y1 = min(sh, int(math.ceil((by + bh + 4.0) / sy)))
                 if x1 > x0 and y1 > y0:
                     mask[y0:y1, x0:x1] = 0
-            if int(np.count_nonzero(mask)) < int(0.25 * sw * sh):
-                mask = None
+            if np.count_nonzero(mask) < 0.25 * sw * sh:
+                # Do not re-enable foreground features when little background
+                # remains. Keep corner patches away from the excluded boundary.
+                mask = cv2.erode(mask, None, iterations=3)
+        fraction = 1.0 if mask is None else np.count_nonzero(mask) / (sw * sh)
+        evidence["background_fraction"] = round(float(fraction), 5)
+        if fraction == 0:
+            return _identity_camera_motion("no_background", evidence)
 
         pts0 = cv2.goodFeaturesToTrack(
-            self.prev_gray,
+            prev,
             maxCorners=100,
             qualityLevel=0.02,
             minDistance=8,
             blockSize=5,
             mask=mask,
         )
+        if pts0 is None or len(pts0) < 3 * self.MIN_INLIERS:
+            # A sparse scene can have useful lower-contrast corners. Never relax the mask.
+            pts0 = cv2.goodFeaturesToTrack(
+                prev, maxCorners=100, qualityLevel=0.005, minDistance=6, blockSize=5, mask=mask
+            )
+            evidence["retried"] = True
+        evidence["corners"] = 0 if pts0 is None else len(pts0)
         if pts0 is None or len(pts0) < self.MIN_INLIERS:
-            self.prev_gray = gray
-            return _identity_camera_motion(valid=False, inliers=0)
+            return _identity_camera_motion("few_corners", evidence)
 
         lk_params = dict(
             winSize=(15, 15),
             maxLevel=2,
             criteria=(cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 20, 0.03),
         )
-        pts1, st1, _ = cv2.calcOpticalFlowPyrLK(self.prev_gray, gray, pts0, None, **lk_params)
+        pts1, st1, _ = cv2.calcOpticalFlowPyrLK(prev, gray, pts0, None, **lk_params)
         if pts1 is None or st1 is None:
-            self.prev_gray = gray
-            return _identity_camera_motion(valid=False, inliers=0)
+            return _identity_camera_motion("forward_flow_failed", evidence)
 
-        pts_back, st2, _ = cv2.calcOpticalFlowPyrLK(gray, self.prev_gray, pts1, None, **lk_params)
+        pts_back, st2, _ = cv2.calcOpticalFlowPyrLK(gray, prev, pts1, None, **lk_params)
         if pts_back is None or st2 is None:
-            self.prev_gray = gray
-            return _identity_camera_motion(valid=False, inliers=0)
+            return _identity_camera_motion("backward_flow_failed", evidence)
 
         fb_err = np.linalg.norm(pts0.reshape(-1, 2) - pts_back.reshape(-1, 2), axis=1)
         good = (st1.ravel() == 1) & (st2.ravel() == 1) & (fb_err <= 1.2)
         p0 = pts0.reshape(-1, 2)[good]
         p1 = pts1.reshape(-1, 2)[good]
-        self.prev_gray = gray
 
+        evidence["tracks"] = len(p0)
         if len(p0) < self.MIN_INLIERS:
-            return _identity_camera_motion(valid=False, inliers=0)
+            return _identity_camera_motion("few_tracks", evidence)
 
         mat, inlier_mask = cv2.estimateAffinePartial2D(
             p0,
             p1,
             method=cv2.RANSAC,
-            ransacReprojThreshold=1.8,
+            ransacReprojThreshold=self.MAX_REPROJECTION_ERROR,
             maxIters=500,
             confidence=0.99,
         )
         if mat is None or inlier_mask is None or not np.isfinite(mat).all():
-            return _identity_camera_motion(valid=False, inliers=0)
+            return _identity_camera_motion("no_model", evidence)
 
-        inliers = int(inlier_mask.ravel().sum())
-        ratio = inliers / float(len(p0))
+        selected = inlier_mask.ravel().astype(bool)
+        initial = int(selected.sum())
+        evidence["ransac_inliers"] = initial
+        if initial < self.MIN_INLIERS or initial < self.MIN_INLIER_RATIO * len(p0):
+            return _identity_camera_motion(
+                "weak_consensus", evidence, inliers=initial, confidence=initial / len(p0)
+            )
+
+        mat = _balanced_similarity(mat, p0[selected], p1[selected], sw, sh)
+        if mat is None or not np.isfinite(mat).all():
+            return _identity_camera_motion("degenerate_fit", evidence)
+        residual = np.linalg.norm(p1 - p0 @ mat[:, :2].T - mat[:, 2], axis=1)
+        selected &= residual <= self.MAX_REPROJECTION_ERROR
+        inliers = int(selected.sum())
+        ratio = inliers / len(p0)
         if inliers < self.MIN_INLIERS or ratio < self.MIN_INLIER_RATIO:
-            return _identity_camera_motion(valid=False, inliers=inliers, confidence=ratio)
+            return _identity_camera_motion("weak_refit", evidence, inliers=inliers, confidence=ratio)
+
+        # A handful of surviving tracks can be internally consistent across a
+        # cut even when most of the original corners have disappeared.
+        source_fraction = inliers / len(pts0)
+        evidence["corner_support"] = round(source_fraction, 5)
+        if source_fraction < self.MIN_CORNER_SUPPORT:
+            return _identity_camera_motion("few_survivors", evidence, inliers=inliers, confidence=ratio)
+
+        # A coherent moving patch alone cannot establish global camera motion.
+        support = p0[selected]
+        area = cv2.contourArea(cv2.convexHull(support)) / (sw * sh)
+        span = float(np.max(np.ptp(support, axis=0) / (sw, sh)))
+        evidence.update(
+            hull_fraction=round(area, 5),
+            span_fraction=round(span, 5),
+            median_error_small_px=round(float(np.median(residual[selected])), 5),
+        )
+        if area < self.MIN_HULL_FRACTION or span < self.MIN_SPAN_FRACTION:
+            return _identity_camera_motion("local_support", evidence, inliers=inliers, confidence=ratio)
 
         a = float(mat[0, 0])
         b = float(mat[1, 0])
@@ -503,13 +612,28 @@ class CameraMotionEstimator:
             or abs(rot) > 0.35
             or math.hypot(dx, dy) > 0.35 * max(w, h)
         ):
-            return _identity_camera_motion(valid=False, inliers=inliers, confidence=ratio)
+            return _identity_camera_motion("motion_limit", evidence, inliers=inliers, confidence=ratio)
 
-        if math.hypot(dx, dy) < 0.05 and abs(scale - 1.0) < 0.001 and abs(rot) < 0.001:
-            return _identity_camera_motion(valid=True, inliers=inliers, confidence=ratio)
+        stationary = math.hypot(dx, dy) < 0.05 and abs(scale - 1.0) < 0.001 and abs(rot) < 0.001
+        if reference is not None:
+            # Compare all surviving exterior tracks, including RANSAC outliers.
+            pixel = np.array([sx, sy])
+            prior = np.asarray(reference["matrix"]).reshape(2, 3)
+            mapped = (p0 * pixel) @ prior[:, :2].T + prior[:, 2]
+            baseline = np.linalg.norm(p1 - mapped / pixel, axis=1)
+            if stationary:
+                residual = np.linalg.norm(p1 - p0, axis=1)
+            evidence["comparison_errors"] = {
+                "global_error_small_px": round(float(np.median(baseline)), 5),
+                "exterior_error_small_px": round(float(np.median(residual)), 5),
+            }
+
+        if stationary:
+            return _identity_camera_motion("stationary", evidence, valid=True, inliers=inliers, confidence=ratio)
 
         return {
             "valid": True,
+            "evidence": {**evidence, "reason": "estimated"},
             "model": "similarity",
             "dx": round(dx, 4),
             "dy": round(dy, 4),
