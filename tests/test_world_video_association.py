@@ -169,3 +169,60 @@ def test_replay_scoring_is_independent_of_track_names_and_counts_whole_trajector
     counts = Counter({("T1", 9): 5, ("T1", 7): 1, ("T2", 7): 4, ("T3", 7): 2})
     assert score_trajectory(counts) == 9
     assert score_trajectory(Counter()) == 0
+
+
+def _fast_track(xs=(20, 28, 36, 44)):
+    world = VideoWorld(160, 96)
+    for i, x in enumerate(xs):
+        world.step(i, i / 30, [_person(x, w=10, h=10)])
+    return world
+
+
+def test_isolated_immediate_reversal_preserves_identity_and_records_both_hypotheses():
+    world = _fast_track()
+    restored = VideoWorld(160, 96, json.loads(json.dumps(world.state())))
+    for video in (world, restored):
+        obj = video.step(4, 4 / 30, [_person(36, w=10, h=10)])["objects"][0]
+        assert obj["id"] == "T00001"
+        evidence = obj["association"]
+        assert evidence["source"] == "retrace"
+        assert evidence["iou"] == 1 and evidence["distance"] == 0
+        assert evidence["cost"] == evidence["retrace_penalty"] < NEW_TRACK_COST
+        assert evidence["forward_cost"] > NEW_TRACK_COST
+
+
+def test_reversal_cannot_displace_an_ordinary_match_or_break_a_tie():
+    back = _person(36, w=10, h=10)
+    onward = _person(52, w=10, h=10)
+    for inputs in ([back, onward], [onward, back]):
+        objects = _fast_track().step(4, 4 / 30, inputs)["objects"]
+        linked = [o for o in objects if o["id"] == "T00001"]
+        assert len(linked) == 1 and linked[0]["box"] == onward["box"]
+        assert linked[0]["association"]["source"] == "motion"
+    duplicates = _fast_track().step(4, 4 / 30, [back, back])["objects"]
+    assert all(o["association"]["source"] == "new" for o in duplicates)
+
+
+def test_reversal_requires_steady_motion_a_precise_return_and_fixed_coordinates():
+    back = _person(36, w=10, h=10)
+    for video, box, motion in (
+        (_fast_track((20, 24, 36, 44)), back, None),
+        (_fast_track(), _person(35, w=10, h=10), None),
+        (_fast_track(), back, {"valid": False}),
+    ):
+        obs = video.step(4, 4 / 30, [box], camera_motion=motion)["objects"][0]
+        assert obs["association"]["source"] == "new"
+    world = _fast_track()
+    world.step(4, 4 / 30, [])
+    result = world.step(5, 5 / 30, [back])["objects"][0]
+    assert result["association"]["source"] != "retrace"
+
+
+def test_even_another_rejected_track_makes_the_reversal_ambiguous():
+    world = VideoWorld(160, 96)
+    for frame, x in enumerate((20, 28, 36, 44)):
+        world.step(frame, frame / 30, [_person(k, w=10, h=10) for k in (x, 52)])
+    obs = world.step(4, 4 / 30, [_person(36, w=10, h=10)])["objects"][0]
+    assert obs["association"]["source"] == "new"
+    assert obs["association"]["reason"] == "cost_limit"
+    assert obs["association"]["best_cost"] > NEW_TRACK_COST

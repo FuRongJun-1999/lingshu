@@ -342,3 +342,21 @@ def test_invalid_post_action_frame_records_unverified_feedback_without_repeating
     assert loop.audit == [first, second] and loop.tick == world.tick_count == 2
     assert second["L7_action"]["outcome"]["target_error_status"] == "verified"
     assert calls == [0, 1, 1, 2]
+
+
+@pytest.mark.parametrize("side", ["left", "right"])
+def test_unit_speed_patrol_keeps_original_marker_id_across_reversals(side):
+    from lingshu.world_video.approach import VisualApproach
+
+    demo = VisualApproach(side, target_motion="patrol")
+    demo.world.entities[demo.targets[side]].speed = 1.0
+    original = demo.target_track
+    retraces = []
+    for frame in range(1, 25):
+        row = demo.step()
+        assert row["target_position"] is not None
+        observed = next(o for o in demo.camera.objects if o["id"] == original)
+        assert observed["label"] == "target"
+        if observed["association"]["source"] == "retrace":
+            retraces.append(frame)
+    assert 4 in retraces
