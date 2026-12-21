@@ -65,6 +65,8 @@ def main(argv=None):
     approach.add_argument("--target", choices=("left", "right"), default="right")
     approach.add_argument("--target-motion", choices=("stationary", "patrol"), default="stationary",
                           help="所选标记静止或在模拟平面往返")
+    approach.add_argument("--photometry", choices=("exact", "bounded"), default="exact",
+                          help="精确配色，或用背景和标记对比度范围校验像素")
     approach.add_argument("--steps", type=int, default=1)
     approach.add_argument("--occlude", type=int, nargs="+", default=[], metavar="FRAME",
                           help="遮挡所选目标的动作后帧号，从 1 开始")
@@ -80,7 +82,8 @@ def main(argv=None):
         if args.command == "approach":
             from .approach import run_approach
 
-            result = run_approach(args.target, args.steps, args.occlude, target_motion=args.target_motion)
+            result = run_approach(args.target, args.steps, args.occlude,
+                                  target_motion=args.target_motion, photometry=args.photometry)
         elif args.command == "analyze":
             if args.limit is not None and args.limit < 1:
                 p.error("--limit 至少为 1")
