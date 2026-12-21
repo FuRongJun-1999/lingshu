@@ -61,6 +61,25 @@ AMBER = "#ffbf64"
 CORAL = "#ff8566"
 
 
+def _radius_lines(obj):
+    evidence = obj.get("radius_evidence") or {}
+    source = ""
+    if evidence.get("method") == "rolling_quantile":
+        source = f" · 同类 {evidence['samples']} 次"
+    elif evidence.get("method") == "track":
+        source = " · 本轨迹" if obj.get("evidence") else " · 初始值"
+    current = f"下步半径  {obj['radius_px']:.1f} px{source}"
+    receipt = obj.get("verified") or {}
+    error = receipt.get("error_px")
+    if error is None:
+        previous = "上步误差  暂无核验"
+    elif "radius_px" not in receipt:
+        previous = f"上步误差  {error:.1f} px"
+    else:
+        previous = f"上步误差/半径  {error:.1f}/{receipt['radius_px']:.1f} px"
+    return current + "\n" + previous
+
+
 def _iter_roi_boxes(roi):
     if not roi:
         return []
@@ -161,6 +180,28 @@ class Studio:
             activeforeground=INK,
         )
 
+    def _observation_pane(self):
+        """Keep the tools below a long observation reachable even in a small window."""
+        view = tk.Canvas(self.sidebar, highlightthickness=0, bg=PAPER)
+        view.pack(fill="both", expand=True)
+        bar = ttk.Scrollbar(self.sidebar, orient="vertical", command=view.yview)
+        view.configure(yscrollcommand=bar.set)
+        content = tk.Frame(view, bg=PAPER, padx=10, pady=8)
+        window = view.create_window(0, 0, anchor="nw", window=content)
+
+        def layout(event):
+            view.itemconfigure(window, width=view.winfo_width())
+            view.configure(scrollregion=view.bbox(window))
+            if content.winfo_reqheight() > view.winfo_height():
+                bar.pack(before=view, side="right", fill="y")
+            else:
+                bar.pack_forget()
+                view.yview_moveto(0)
+
+        view.bind("<Configure>", layout)
+        content.bind("<Configure>", layout)
+        return content
+
     def _build(self):
         top = tk.Frame(self.root, bg="#ffffff", padx=20, pady=12)
         top.pack(fill="x")
@@ -190,13 +231,13 @@ class Studio:
         ).pack(fill="x")
         body = tk.Frame(self.root, bg=PAPER)
         body.pack(expand=True, fill="both")
-        side = tk.Frame(body, width=262, bg=PAPER, padx=14, pady=15)
-        self.sidebar = side
-        side.pack(side="right", fill="y")
-        side.pack_propagate(False)
+        self.sidebar = tk.Frame(body, width=262, bg=PAPER)
+        self.sidebar.pack(side="right", fill="y")
+        self.sidebar.pack_propagate(False)
+        side = self._observation_pane()
         self.heading(side, "分析模式")
         segment = tk.Frame(side, bg=PAPER)
-        segment.pack(fill="x", pady=(3, 8))
+        segment.pack(fill="x", pady=(3, 5))
         self.selectors = []
         for column in range(3):
             segment.columnconfigure(column, weight=1, uniform="tracking-mode")
@@ -210,17 +251,20 @@ class Studio:
                 indicatoron=False,
                 relief="flat",
                 bd=0,
-                pady=6,
+                pady=2,
                 bg="#e3e6e0",
                 selectcolor="#b7dece",
                 command=self.mode_changed,
             )
             control.grid(row=index // 3, column=index % 3, sticky="ew", padx=1, pady=1)
             self.selectors.append(control)
-        self.roi_button = self.button(side, "重新框选", self.pick_roi)
-        self.roi_button.pack(fill="x", pady=(0, 8))
-        self.runbutton = self.button(side, "开始分析", self.run_or_pause, True)
-        self.runbutton.pack(fill="x", pady=(0, 18))
+        actions = tk.Frame(side, bg=PAPER)
+        actions.pack(fill="x", pady=(0, 6))
+        self.roi_button = self.button(actions, "重新框选", self.pick_roi)
+        self.runbutton = self.button(actions, "开始分析", self.run_or_pause, True)
+        for button in (self.roi_button, self.runbutton):
+            button.configure(padx=5)
+            button.pack(side="left", fill="x", expand=True, padx=1)
         self.heading(side, "当前帧观察")
         self.objects = ttk.Treeview(
             side, columns=("id", "class", "score"), show="headings", height=6
@@ -232,7 +276,7 @@ class Studio:
         ):
             self.objects.heading(col, text=name)
             self.objects.column(col, width=width, minwidth=42, anchor="w")
-        self.objects.pack(fill="x", pady=6)
+        self.objects.pack(fill="x", pady=4)
         self.objects.bind("<<TreeviewSelect>>", self.inspect)
         tk.Label(
             side,
@@ -245,12 +289,12 @@ class Studio:
             font=("Microsoft YaHei UI", 10),
         ).pack(fill="x")
         self.button(side, "导出记录", self.save_export).pack(
-            side="bottom", fill="x", pady=4
+            side="bottom", fill="x", pady=3
         )
         self.sim_button = self.button(side, "比较关系推演", self.simulate_frame)
-        self.sim_button.pack(side="bottom", fill="x", pady=4)
+        self.sim_button.pack(side="bottom", fill="x", pady=3)
         reports = tk.Frame(side, bg=PAPER)
-        reports.pack(side="bottom", fill="x", pady=4)
+        reports.pack(side="bottom", fill="x", pady=3)
         self.stats_button = self.button(reports, "会话统计", self.statistics)
         self.stats_button.pack(side="left", expand=True, fill="x", padx=(0, 2))
         self.review_button = self.button(reports, "轨迹复盘", self.open_review)
@@ -617,7 +661,6 @@ class Studio:
         ids = self.objects.get_children()
         if ids:
             self.objects.selection_set(old[0] if old and old[0] in ids else ids[0])
-        self.inspect()
         self.sim_button.configure(
             state="normal"
             if self.db and not self.busy and len(ids) >= 2
@@ -635,9 +678,16 @@ class Studio:
             ),
             None,
         )
+        self.canvas.delete("forecast_radius")
         if obj:
             x, y = obj["next_xy"]
-            err = (obj["verified"] or {}).get("error_px")
+            if self.mapping:
+                ox, oy, s = self.mapping
+                px, py, radius = ox + x * s, oy + y * s, obj["radius_px"] * s
+                self.canvas.create_oval(
+                    px - radius, py - radius, px + radius, py + radius,
+                    outline=AMBER, width=2, tags=("forecast_radius",),
+                )
             policy_label = POLICIES.get(obj["mode"], obj["mode"])
             depth = obj.get("depth")
             depth_line = (
@@ -657,8 +707,8 @@ class Studio:
                     occ_lines.append(f"{inter['front_id']} 在 {inter['back_id']} 前")
             occ_line = ("\n遮挡序  " + "；".join(occ_lines[:2])) if occ_lines else ""
             self.details.set(
-                f"下一帧  ({x:.1f}, {y:.1f})\n预测方式  {policy_label}\n经验误差半径  {obj['radius_px']:.1f} px\n上帧误差  "
-                + ("待验证" if err is None else f"{err:.1f} px")
+                f"下一帧  ({x:.1f}, {y:.1f})\n预测方式  {policy_label}\n"
+                + _radius_lines(obj)
                 + depth_line
                 + cam_line
                 + occ_line
@@ -752,6 +802,7 @@ class Studio:
                         fill=MINT,
                         anchor="nw",
                     )
+        self.inspect()
 
     def playback_record(self, n):
         try:

@@ -24,6 +24,9 @@ from lingshu.world_video.engine import VideoWorld
 
 def load(archive, name, threshold):
     root = ("MOT20Labels/train/" + name) if name.startswith("MOT20-") else ("train/MOT17-" + name)
+    mot15 = name.startswith("MOT15-")
+    if mot15:
+        root = "MOT15Labels/train/" + name.removeprefix("MOT15-")
     meta = configparser.ConfigParser()
     meta.read_string(archive.read(root + "/seqinfo.ini").decode("utf8"))
     config = meta["Sequence"]
@@ -35,7 +38,8 @@ def load(archive, name, threshold):
             detections[int(frame)].append({"label": "person", "box": [x - 1, y - 1, w, h], "score": score})
     for row in archive.read(root + "/gt/gt.txt").splitlines():
         frame, eid, x, y, w, h, active, category, *_ = map(float, row.split(b","))
-        if active == 1 and category == 1:
+        # MOT15 uses the columns following the active flag for world coordinates.
+        if active == 1 and (mot15 or category == 1):
             truth[int(frame)].append((int(eid), [x - 1, y - 1, w, h]))
     return config, detections, truth
 
