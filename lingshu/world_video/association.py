@@ -24,9 +24,10 @@ class Match(NamedTuple):
 
     @property
     def cost(self):
+        iou_distance = 1.0 - self.overlap
         return (
             self.distance
-            + OVERLAP_WEIGHT * (1.0 - self.overlap)
+            + OVERLAP_WEIGHT * iou_distance
             + (STOP_PENALTY if self.stopped else 0.0)
             + self.size_penalty
             + self.age_penalty
