@@ -749,6 +749,27 @@ def test_gui_multi_roi_latent_occlusion_and_physics_review(tmp_path):
         detail_text = studio.details.get()
         assert "镜头静止补偿" in detail_text and "镜头补偿" in detail_text and "T00001 在 T00002 前" in detail_text
 
+        assert "上步误差  0.8 px" in detail_text  # No radius in legacy receipts.
+        first = synthetic_rec["objects"][0]
+        second = dict(first, id="T00003", next_xy=[52., 24.], radius_px=12.,
+                      radius_evidence={"method": "rolling_quantile", "samples": 28},
+                      verified={"error_px": 8., "radius_px": 3., "inside": False})
+        studio.show(studio.frame, dict(synthetic_rec, objects=[first, second]), 4)
+        studio.objects.selection_set("T00003")
+        root.update()
+        assert "下步半径  12.0 px · 同类 28 次" in studio.details.get()
+        assert "上步误差/半径  8.0/3.0 px" in studio.details.get()
+        for _ in range(2):
+            ox, oy, scale = studio.mapping
+            assert len(studio.canvas.find_withtag("forecast_radius")) == 1
+            assert studio.canvas.coords("forecast_radius") == pytest.approx([
+                ox + 40 * scale, oy + 12 * scale, ox + 64 * scale, oy + 36 * scale,
+            ])
+            studio.paint()
+        studio.objects.selection_remove("T00003")
+        root.update()
+        assert not studio.canvas.find_withtag("forecast_radius")
+
         # Open Track Review panel on real analyzed DB and confirm physics law line renders
         studio.db = db
         studio.complete = True

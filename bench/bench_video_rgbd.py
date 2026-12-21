@@ -91,7 +91,7 @@ def _projections(data):
             yield i, valid, uv[valid].astype(np.float32)
 
 
-def _observe(stream, frame_count, policy):
+def _observe(stream, frame_count, policy, *, on_objects=None):
     """Feed every decoded RGB frame in order, including unscorable pairs."""
     camera = CameraMotionEstimator()
     detector = ObjectDetector()
@@ -108,7 +108,9 @@ def _observe(stream, frame_count, policy):
             else:
                 boxes = [t["box"] for t in world.tracks.values() if "box" in t] if policy == "all" else []
                 motion = camera.update(frame, exclude_boxes=boxes)
-            world.step(i, i / 30.0, detector(frame), camera_motion=motion)
+            row = world.step(i, i / 30.0, detector(frame), camera_motion=motion)
+            if on_objects is not None:
+                on_objects(row["objects"])
             motions.append(motion)
         if cap.read()[0]:
             raise ValueError("RGB has extra frames")

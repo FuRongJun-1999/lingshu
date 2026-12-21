@@ -8,6 +8,7 @@ from lingshu.world.time_core import cred_blend, cred_factor
 from lingshu.world.world_model import UnifiedWorldModel
 from .association import NEW_TRACK_COST, assign, consider_retraces, measure
 from .geometry import center, iou
+from .uncertainty import calibrate_radii
 
 FORECAST_MODES = (
     "hold",
@@ -157,11 +158,14 @@ class VideoWorld:
         self.graph = None
         self.tracks = {} if state is None else state["tracks"]
         self.next_id = 1 if state is None else state["next_id"]
+        self.radius_history = state.get("radius_history", {}) if state else {}
         saved_priors = state.get("priors") if isinstance(state, dict) else None
         self.priors = _validate_priors(saved_priors if saved_priors is not None else priors)
 
     def state(self):
         out = {"tracks": self.tracks, "next_id": self.next_id}
+        if self.radius_history:
+            out["radius_history"] = self.radius_history
         if self.priors is not None:
             out["priors"] = self.priors
         return out
@@ -634,6 +638,7 @@ class VideoWorld:
             if cam_valid:
                 obs["ego_velocity_px"] = [round(ego_vel[0], 4), round(ego_vel[1], 4)]
 
+        calibrate_radii(number, readings, self.tracks, self.radius_history, self.MAX_GAP)
         observed = {r["id"] for r in readings}
         missing = []
         latent = {}
