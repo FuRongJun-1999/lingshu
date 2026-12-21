@@ -22,6 +22,14 @@ python -m lingshu.world_video approach --target right --target-motion patrol --s
 
 每行 `prediction.from_frame` 是作出预测时的画面，`prediction.for_frame` 是要核验的画面。首次观测时 `model_ready` 为 `false`。`target_position` 和 `body_position` 来自核验帧，两者同时可见才给出 `observed_distance`。`distance_after` 记录该帧已执行动作的距离反馈，等待观测的帧也可以产生新的 `observed_distance`。
 
+如果任务要求两个标记中心精确相遇，可以选择四步规划。下面的命令在第 7 帧隐藏目标，恢复后先等一次新观测，第 10 帧确认相遇。
+
+```sh
+python -m lingshu.world_video approach --target right --target-motion patrol --policy intercept --steps 10 --occlude 7
+```
+
+`intercept` 记录历史窗口、逐步预测依据、五种动作各自能看见的身体像素数，以及实际动作的逐项核验。`prediction` 和 `feedback` 仍对应原单步预测。精确相遇和尽快靠近的效果不同，工作台和命令行默认策略保持不变。[复测方法和逐项结果](testing/world-video-native/visual-intercept.md)
+
 这个模拟使用已标定的固定俯视相机和同一高度的标记。遮挡通过在指定帧隐藏所选标记实现。`VideoWorld` 从像素检测框分配轨迹编号，`Camera3D.unproject` 把中心反投影到标记平面，`SevenLayerLoop` 以该轨迹为目标向模拟器发出动作。感知、行动反馈和预测核验共用该时刻的相机观测。这里的距离适用于此模拟平面。
 
 每一步的 `marker_evidence` 会列出身体可见像素数和判定。绿色标记被金色边框遮住时，`possible_body_boxes` 只列出能解释可见像素的候选位置。即使只剩一个候选，身体仍记为未观测，控制器不会据此执行下一步。目标误差可以独立核验，身体距离必须等两者都可见。

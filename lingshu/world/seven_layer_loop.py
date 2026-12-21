@@ -603,6 +603,14 @@ class SevenLayerLoop:
         # status/action_config，避免门面下面出现第二层同名包装。
         return decision.config()
 
+    def set_fixed_action(self, action: str) -> None:
+        """更新已启用的固定指令，保留同一对象的反馈、统计和历史记录。"""
+        decision = self._action
+        if decision is None or decision.policy != "fixed":
+            raise ValueError("set_fixed_action requires the fixed policy")
+        self.world.validate_action(action, decision.step_size)
+        decision.fixed_action = action
+
     def clear_action(self) -> Dict:
         """关闭预测行动（幂等）。返回撤销摘要。
 
