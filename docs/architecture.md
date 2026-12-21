@@ -37,9 +37,9 @@ lingshu
 └── world  世界模型：推演循环与物理沙盒（重载可选）
 ```
 
-- **当前计数**（本仓实读，随聚合动作更新）：`lingshu` 包 **185** 个 `.py`
-  （递归共 **174** 个非 `__init__` 模块）——core 15 / nn 16 / gen 7 / world 115 / vision 5 / world_video 14 / 包根 2，其中包含 world/recon 与 world/reconstruct。
-  import 冒烟 **185/185**（逐模块 `import` 实跑读数；守卫只核该行的分子
+- **当前计数**（本仓实读，随聚合动作更新）：`lingshu` 包 **186** 个 `.py`
+  （递归共 **175** 个非 `__init__` 模块）——core 15 / nn 16 / gen 7 / world 115 / vision 5 / world_video 15 / 包根 2，其中包含 world/recon 与 world/reconstruct。
+  import 冒烟 **186/186**（逐模块 `import` 实跑读数；守卫只核该行的分子
   分母相等且等于实读 `.py` 总数，见 `tests/test_doc_module_counts_guard.py`）。
   下表 §七 各行是**逐次聚合动作的快照**（计数为该次引入时的读数），当前计数以本行为准。
 - **轻核承诺**：`core` 不因本仓的「完整」而增重——可单独安装、单独运行；

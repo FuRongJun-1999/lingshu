@@ -5,7 +5,6 @@ import math
 import numpy as np
 from PIL import Image, ImageDraw
 
-from lingshu.vision.mask_geometry import analyze_binary_components
 from lingshu.world.forecast_evaluation import ForecastComparison
 from lingshu.world.scene_simulator import ACTION_NAMES, SceneSimulator
 from lingshu.world.seven_layer_loop import ActionDecision, SevenLayerLoop
@@ -13,51 +12,31 @@ from lingshu.world.world3d import Camera3D
 
 from .engine import VideoWorld
 from .geometry import center
+from .marker_sensor import BACKGROUND, BODY_SIZE, COLORS, HEIGHT, RING_WIDTH, TARGET_SIZE, WIDTH, read_markers
 
 
-WIDTH, HEIGHT = 192, 144
 PLANE_Y = 1.5
-COLORS = {"body": (63, 190, 148), "target": (248, 173, 69)}
-BODY_SIZE = 4
-TARGET_SIZE = 10
-RING_WIDTH = 2
 
 
 def _marker_detections(image):
-    detections = []
-    for label, (red, green, blue) in COLORS.items():
-        mask = (image[:, :, 0] == red) & (image[:, :, 1] == green) & (image[:, :, 2] == blue)
-        rows = np.flatnonzero(mask.any(axis=1))
-        if not rows.size:
-            continue
-        cols = np.flatnonzero(mask.any(axis=0))
-        left, top = int(cols[0]), int(rows[0])
-        crop = mask[top:rows[-1] + 1, left:cols[-1] + 1]
-        regions = analyze_binary_components(crop.tolist())["components"]
-        size = BODY_SIZE if label == "body" else TARGET_SIZE
-        area = size ** 2 if label == "body" else size ** 2 - (size - 2 * RING_WIDTH) ** 2
-        for region in regions:
-            x, y, right, bottom = region["bbox"]
-            if region["area"] != area or right - x != size or bottom - y != size:
-                continue
-            x, y = x + left, y + top
-            # Only the original image boundary can truncate a marker.
-            if 0 < x and x + size < WIDTH and 0 < y and y + size < HEIGHT:
-                detections.append({"label": label, "box": [x, y, size, size]})
-    return detections
+    return read_markers(image)[0]
 
 
 class MarkerCamera:
     """Fixed overhead pinhole camera. All marker centers lie on the known plane."""
 
-    def __init__(self):
+    def __init__(self, *, photometry="exact"):
+        if photometry not in ("exact", "bounded"):
+            raise ValueError("photometry must be exact or bounded")
+        self.photometry = photometry
+        self.evidence = {}
         self.camera = Camera3D.from_look_at((12, 13.5, 12), (12, PLANE_Y, 12), fov_deg=90)
         self.plane_depth = self.camera.depth_of((12, PLANE_Y, 12))
         self.video = VideoWorld(WIDTH, HEIGHT)
         self.objects = []
 
     def render(self, markers):
-        image = Image.new("RGB", (WIDTH, HEIGHT), (28, 38, 45))
+        image = Image.new("RGB", (WIDTH, HEIGHT), BACKGROUND)
         draw = ImageDraw.Draw(image)
         for label, pos in markers:
             point = self.camera.project(pos, WIDTH, HEIGHT)
@@ -69,16 +48,16 @@ class MarkerCamera:
         return np.asarray(image)
 
     def measure(self, tick, image, actor_id):
-        if image.shape != (HEIGHT, WIDTH, 3) or image.dtype != np.uint8:
-            raise ValueError("expected a calibrated 192x144 RGB uint8 frame")
-        detections = _marker_detections(image)
+        self.evidence = {"frame": tick}
+        self.objects = []
+        detections, evidence = read_markers(image, photometry=self.photometry)
+        self.evidence.update(evidence)
         self.objects = self.video.step(tick, float(tick), detections)["objects"]
-        body_count = sum(obj["label"] == "body" for obj in self.objects)
         measurements = {}
         for obj in self.objects:
             key = obj["id"]
             if obj["label"] == "body":
-                if body_count != 1:
+                if self.evidence["body_status"] != "observed":
                     continue
                 key = actor_id  # Only the unique body marker is paired with a known actuator.
             if key in measurements:
@@ -92,7 +71,7 @@ class MarkerCamera:
 class VisualApproach:
     """Select a camera track once, then step the seven-layer action loop."""
 
-    def __init__(self, side="right", *, target_motion="stationary"):
+    def __init__(self, side="right", *, target_motion="stationary", photometry="exact"):
         if side not in ("left", "right"):
             raise ValueError("target side must be left or right")
         if target_motion not in ("stationary", "patrol"):
@@ -109,7 +88,7 @@ class VisualApproach:
                     "target", pos=pos, behavior="follow", goal="marker_patrol", speed=0.5)
             else:
                 self.targets[name] = self.world.add_entity("target", pos=pos, speed=0)
-        self.camera = MarkerCamera()
+        self.camera = MarkerCamera(photometry=photometry)
         self.occluded_tick = None
         self.loop = SevenLayerLoop(world=self.world, observation_source=self._observe)
         self.loop.explorer.observe()
@@ -167,6 +146,7 @@ class VisualApproach:
             }
         return {"frame": self.world.tick_count, "target_track": self.target_track,
                 **self._goal_observation(), "prediction": prediction,
+                "marker_evidence": self.camera.evidence,
                 "action": trace["chosen_action"], "action_status": trace["status"],
                 "distance_before": before, "distance_after": after,
                 "closer": after < before if before is not None and after is not None else None,
@@ -184,9 +164,9 @@ def _occlusion_schedule(steps, occluded_frames):
     return hidden
 
 
-def run_approach(side, steps, occluded_frames=(), *, target_motion="stationary"):
+def run_approach(side, steps, occluded_frames=(), *, target_motion="stationary", photometry="exact"):
     hidden = _occlusion_schedule(steps, occluded_frames)
-    demo = VisualApproach(side, target_motion=target_motion)
+    demo = VisualApproach(side, target_motion=target_motion, photometry=photometry)
     return {"scene": "simulated_marker_plane", "units": "scene_units", "side": side,
             "target_track": demo.target_track, "target_motion": target_motion,
             "steps": [demo.step(occlude=n in hidden) for n in range(1, steps + 1)]}

@@ -24,6 +24,10 @@ python -m lingshu.world_video approach --target right --target-motion patrol --s
 
 这个模拟使用已标定的固定俯视相机和同一高度的标记。遮挡通过在指定帧隐藏所选标记实现。`VideoWorld` 从像素检测框分配轨迹编号，`Camera3D.unproject` 把中心反投影到标记平面，`SevenLayerLoop` 以该轨迹为目标向模拟器发出动作。感知、行动反馈和预测核验共用该时刻的相机观测。这里的距离适用于此模拟平面。
 
+每一步的 `marker_evidence` 会列出身体可见像素数和判定。绿色标记被金色边框遮住时，`possible_body_boxes` 只列出能解释可见像素的候选位置。即使只剩一个候选，身体仍记为未观测，控制器不会据此执行下一步。目标误差可以独立核验，身体距离必须等两者都可见。
+
+默认 `--photometry exact` 使用精确配色。对带有轻微偏色或 JPEG 压缩的同一标定画面，可显式使用 `MarkerCamera(photometry="bounded")`。用 `python -m lingshu.world_video approach --photometry bounded --target-motion patrol --steps 10` 可查看模拟帧的证据。该选项只改变读图方式，不会给模拟帧添加噪声。详见[标记轮廓、色度与遮挡验证](testing/world-video-native/marker-sensor.md)。
+
 ## 轻量框选
 
 **新视频首选「轻量6.3」**。打开本地视频后，在第一帧拖框，按住 Shift 可继续增加目标。点击“开始分析”，选择新会话文件。程序在本机 CPU 上运行，不会上传视频或在线下载模型。已有 V6.2 任务可选择「回退6.2」。演示按钮仍保留各自的原有模式。
