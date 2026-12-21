@@ -6,6 +6,7 @@ from statistics import median
 from lingshu.world.forecast_evaluation import ForecastComparison as ForecastComparison
 from lingshu.world.time_core import cred_blend, cred_factor
 from lingshu.world.world_model import UnifiedWorldModel
+from .association import NEW_TRACK_COST, assign, measure
 from .geometry import center, iou
 
 FORECAST_MODES = (
@@ -60,15 +61,6 @@ def _error_radius(residuals, box, radius_scale=1.0):
     lower = int(rank)
     span = ordered[math.ceil(rank)] - ordered[lower]
     return max(2.0, ordered[lower] + (rank - lower) * span)
-
-
-def _association_cost(box, loc, prior_box, expected, limit):
-    overlap = iou(box, prior_box)
-    distance = math.dist(loc, expected)
-    if overlap > 0.04 or distance < limit:
-        iou_distance = 1.0 - overlap
-        return distance / limit + 0.65 * iou_distance
-    return math.inf
 
 
 def _damped_rollout_steps(steps, decay_rate=0.08):
@@ -246,7 +238,7 @@ class VideoWorld:
         return expected, dx, dy, latent_radius
 
     def associate(self, number, detections, *, camera_motion=None):
-        edges = []
+        matches = {}
         fixed = {d["template_id"] for d in detections if d.get("template_id")}
         candidates = {}
         for j, d in enumerate(detections):
@@ -263,37 +255,50 @@ class VideoWorld:
             expected, dx, dy, _ = self._latent_prediction(t, gap, camera_motion=camera_motion)
             x, y, w, h = t["box"]
             projected = [x + dx, y + dy, w, h]
-            limit = max(18.0, max(w, h) * (1.25 + 0.12 * gap))
+            if gap > 1:
+                # Compensate the stopped hypothesis once per track, before comparing boxes.
+                stopped_ref = _apply_camera(t.get("stopped_xy") or last[1:3], camera_motion)
+                stopped_box = [x + (stopped_ref[0] - last[1]), y + (stopped_ref[1] - last[2]), w, h]
             for j, box, loc in candidates[t["label"]]:
-                cost = _association_cost(box, loc, projected, expected, limit)
+                match = measure(box, loc, projected, expected, gap)
                 if gap > 1:
-                    # Allow a target that stopped in scene coordinates while out of sight.
-                    base_stopped = t.get("stopped_xy") or last[1:3]
-                    stopped_ref = _apply_camera(base_stopped, camera_motion)
-                    sdx, sdy = stopped_ref[0] - last[1], stopped_ref[1] - last[2]
-                    stopped = _association_cost(box, loc, [x + sdx, y + sdy, w, h], stopped_ref, limit)
-                    cost = min(cost, stopped + 0.65)
-                if math.isfinite(cost):
-                    edges.append((cost, ti, j))
-        used, assigned = set(), {}
-        for _, ti, j in sorted(edges):
-            if ti not in used and j not in assigned:
-                assigned[j] = ti
-                used.add(ti)
+                    stopped = measure(box, loc, stopped_box, stopped_ref, gap, stopped=True)
+                    if stopped is not None and (match is None or stopped.cost < match.cost):
+                        match = stopped
+                if match is not None and math.isfinite(match.cost):
+                    matches[ti, j] = match
+
+        costs_by_label = {}
+        best = {}
+        for (ti, j), match in matches.items():
+            costs_by_label.setdefault(detections[j]["label"], {})[ti, j] = match.cost
+            best[j] = min(best.get(j, math.inf), match.cost)
+        assigned = {}
+        for costs in costs_by_label.values():
+            assigned.update(assign(costs))
         obs = []
         for j, d in enumerate(detections):
             eid = d.get("template_id") or assigned.get(j)
             if eid is None:
+                reason = "no_candidate" if j not in best else (
+                    "cost_limit" if best[j] >= NEW_TRACK_COST else "competition")
+                evidence = {"source": "new", "reason": reason}
                 eid = f"T{self.next_id:05d}"
                 while eid in fixed or eid in self.tracks:
                     self.next_id += 1
                     eid = f"T{self.next_id:05d}"
                 self.next_id += 1
+            elif j in assigned:
+                evidence = matches[eid, j].evidence()
+            else:
+                evidence = {"source": "template"}
+            if j in best:
+                evidence["best_cost"] = round(best[j], 5)
             if eid not in self.tracks:
                 self.tracks[eid] = dict(
                     label=d["label"], path=[], errors={}, residuals=[]
                 )
-            obs.append(dict(d, id=eid))
+            obs.append(dict(d, id=eid, association=evidence))
         return obs
 
     def _prior_preferred_mode(self):
