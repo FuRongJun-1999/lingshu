@@ -11,6 +11,14 @@ def clip_box(box, width, height):
     return [left, top, max(0, right - left), max(0, bottom - top)]
 
 
+def sample_axis(start, length):
+    """Select distinct source pixels for the 25 by 25 color and depth grid."""
+    import numpy as np
+
+    count = min(length, 25)
+    return start + (2 * np.arange(count) + 1) * length // (2 * count)
+
+
 def center(box):
     x, y, w, h = box
     return [x + w / 2, y + h / 2]

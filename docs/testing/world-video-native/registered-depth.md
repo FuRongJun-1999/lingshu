@@ -42,6 +42,27 @@ python -m lingshu.world_video depth run.sqlite frame12.png --frame 12 --units-pe
 4. 通过时 `surfaces[id]` 给出 `z_m`，并报告支持点相对该值的绝对偏差中位数 `mad_m` 和比较余量 `max(0.010 m, 1.2% × Z, 1.5 × mad_m)`。这是经验余量，没有概率保证。未通过时没有 `z_m`。理由可能为独占样本不足、缺深度、多层混合、支持范围不足、中心缺测或冲突。
 5. 原记录中被判为 `overlapping` 的两框，只有深度均获支持且差值大于双方余量之和，才给出 `nearer_id`。原图也有 `front_id` 时提供一致性。表面较近不能证明该物体在交叠像素处遮挡了另一件东西，冲突不触发轨迹改写或动作。
 
+### 当目标框里有缝隙
+
+绿色栅条离相机 2.1 米，缝隙里是 3.4 米的墙，框里的大多数点可能来自墙。21 帧合成回放中，分离的栅条有 14 帧可见，单靠整框采样全部读成了 3.4 米。使用下列颜色依据后，14 帧都读到 2.1 米。另有 3 帧出现交错颜色，图形检测没有给出条纹，深度也不替它创建对象。
+
+- 新的多图形观测和由局部形状纠正的单图形观测保留 `shape_evidence.color_grid`。按原图框 `box` 的每一轴分别取 `n = min(25, 边长)` 个点。第 `i` 个点从 0 开始，局部下标为 `floor((2i+1) × 边长 / (2n))`。每行存为一个整数，最低位对应最左侧采样点。只保留目标通道比另外两通道的最大值高至少 80 的位置。
+- 竖条还要求列色差中位数至少 95，且比各列中位数的第 10 百分位至少高 48。压缩可能使相邻列的颜色混合，仅靠亮暗认出条纹时也可能没有足够的彩色点用于测深。只在通过的点上计算独占支持和中心冲突。报告中的 `color_samples` 是去除其他框前的颜色支持点数。
+- 网格绑定到记录的原框，不能平移到另一个框。旧条纹记录只有条数或间距，无法确定哪些列是前景，返回 `missing_color_grid`。点数少于 24 或不足网格的 8% 时返回 `insufficient_color`。旧会话仍可读取，无须覆盖。普通检测框没有这种颜色依据，仍用前述整框规则。
+
+合成核对使用四种图像尺寸。实心圆、三角形和条纹由四倍分辨率绘图，覆盖率至少一半的像素设为 2 米，背景设为 3.5 米。另将前景深度全部置零，或让深度图向右错开一像素。两种算法使用完全相同的检测框。开发集为种子 3709 的 360 张布局，下面是种子 24077 的另外 1,400 张布局，共 4,852 个图形。加噪使用同一批布局，JPEG 质量 79、噪声标准差 12。
+
+|画面|检出|正确深度，整框 → 颜色|背景误报，整框 → 颜色|颜色法留空|前景全缺时误报，整框 → 颜色|向右错一像素时误报，整框 → 颜色|
+|---|---:|---:|---:|---:|---:|---:|
+|原图|4,815|3,582 → 4,815|807 → 0|0|3,015 → 0|752 → 161|
+|压缩加噪|4,677|3,506 → 4,478|742 → 0|199|2,892 → 0|693 → 36|
+
+此处的错误、留空都只统计已经检出的图形。错位误报均发生在条纹上，轻微错位便可能使窄条读到墙面。这个实验给出的是已知构图下的结果，不能外推到任意实物、材质或传感器。
+
+```sh
+python bench/bench_shape_regions.py --reader shape-regions --group depth --count 1400 --seed 24077
+```
+
 ## 公开实拍核对
 
 使用 [BOP 的场景格式](https://github.com/thodan/bop_toolkit/blob/master/docs/bop_datasets_format.md) 和公开的 [LM-O](https://huggingface.co/datasets/bop-benchmark/lmo)、[YCB-V](https://huggingface.co/datasets/bop-benchmark/ycbv)、[T-LESS](https://huggingface.co/datasets/bop-benchmark/tless)、[IC-BIN](https://huggingface.co/datasets/bop-benchmark/icbin)、[TUD-L](https://huggingface.co/datasets/bop-benchmark/tudl) 的 BOP19 子集。只使用本地数据。见[输入版本及指纹](registered-depth-inputs.csv)和[逐场景计数与误差和](registered-depth.csv)。本实验核对框内表面读数，不参加 BOP 官方姿态排名。

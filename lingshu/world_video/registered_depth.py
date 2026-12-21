@@ -8,22 +8,47 @@ from numbers import Integral
 
 import numpy as np
 
-_GRID = 25
+from .geometry import sample_axis
+
 _MAX_BOXES = 128
 
 
 def _axis(start, length):
-    count = min(length, _GRID)
-    # Sample distinct source pixels, including in boxes smaller than the grid.
-    indices = (2 * np.arange(count) + 1) * length // (2 * count)
-    return start + indices, (2 * indices + 1) / length - 1
+    axis = sample_axis(start, length)
+    return axis, (2 * (axis - start) + 1) / length - 1
 
 
-def _measure(depth_m, boxes, i):
+def _measure(depth_m, boxes, i, obj):
     x, y, w, h = boxes[i]
     xs, u = _axis(x, w)
     ys, v = _axis(y, h)
-    free = np.ones((len(ys), len(xs)), dtype=bool)
+    stats = {"box": [x, y, w, h], "sampled": len(xs) * len(ys)}
+    foreground = np.ones((len(ys), len(xs)), dtype=bool)
+    evidence = obj.get("shape_evidence", {})
+    if not isinstance(evidence, dict) or (
+        "color_grid" in evidence and evidence["color_grid"] is None
+    ):
+        raise ValueError("需要可核对的图形证据")
+    grid = evidence.get("color_grid")
+    if grid is not None:
+        rows = grid.get("rows") if isinstance(grid, dict) else None
+        if (
+            not isinstance(rows, list)
+            or len(rows) != len(ys)
+            or grid.get("box") != stats["box"]
+            or any(
+                type(bits) is not int or not 0 <= bits < 1 << len(xs) for bits in rows
+            )
+        ):
+            raise ValueError("颜色采样与原图目标框不符")
+        foreground = (np.asarray(rows)[:, None] & (1 << np.arange(len(xs)))) != 0
+        stats["color_samples"] = int(foreground.sum())
+        if stats["color_samples"] < max(24, 0.08 * foreground.size):
+            return dict(stats, reason="insufficient_color")
+    elif "bars" in evidence or str(obj.get("label", "")).startswith("stripe|"):
+        # With only pitch and bar count the gaps cannot be reconstructed.
+        return dict(stats, reason="missing_color_grid")
+    free = foreground.copy()
     for j, (left, top, width, height) in enumerate(boxes):
         if (
             i == j
@@ -39,12 +64,7 @@ def _measure(depth_m, boxes, i):
     pixels = depth_m[np.ix_(ys, xs)].astype(np.float64)
     valid = free & np.isfinite(pixels) & (pixels > 0)
     n, available = int(valid.sum()), int(free.sum())
-    stats = {
-        "box": [x, y, w, h],
-        "sampled": free.size,
-        "exclusive": available,
-        "valid": n,
-    }
+    stats.update(exclusive=available, valid=n)
 
     if available < max(24, 0.08 * free.size):
         return dict(stats, reason="insufficient_exclusive_pixels")
@@ -80,7 +100,7 @@ def _measure(depth_m, boxes, i):
     # A loose box can leave only the background in the exclusive part. Use
     # the central 60% of each side (including shared pixels) only as a veto.
     core = (np.abs(v[:, None]) <= 0.6) & (np.abs(u) <= 0.6)
-    local = pixels[core & np.isfinite(pixels) & (pixels > 0)]
+    local = pixels[core & foreground & np.isfinite(pixels) & (pixels > 0)]
     stats["center_valid"] = int(local.size)
     if local.size < 8:
         return dict(stats, reason="missing_center")
@@ -98,6 +118,13 @@ def _measure(depth_m, boxes, i):
 
 def measure_surfaces(depth_m, boxes, width, height):
     """Measure visible surface Z for each in-frame, integer, half-open xywh box."""
+    if len(boxes) > _MAX_BOXES:
+        raise ValueError(f"深度核对每帧最多支持 {_MAX_BOXES} 个框")
+    return measure_observations(depth_m, [{"box": box} for box in boxes], width, height)
+
+
+def measure_observations(depth_m, objects, width, height):
+    """Use foreground samples where an observation supplies a registered color grid."""
     if (
         any(
             isinstance(v, bool) or not isinstance(v, Integral) or v < 1
@@ -110,11 +137,12 @@ def measure_surfaces(depth_m, boxes, width, height):
         or depth_m.dtype.itemsize not in (4, 8)
     ):
         raise ValueError("深度图须为同帧同尺寸的单通道 float32/64 前向深度，单位为米")
-    if len(boxes) > _MAX_BOXES:
+    if len(objects) > _MAX_BOXES:
         raise ValueError(f"深度核对每帧最多支持 {_MAX_BOXES} 个框")
     depth_m = np.asarray(depth_m)
     checked = []
-    for box in boxes:
+    for obj in objects:
+        box = obj["box"]
         if (
             not isinstance(box, (list, tuple))
             or len(box) != 4
@@ -125,7 +153,7 @@ def measure_surfaces(depth_m, boxes, width, height):
         if min(x, y) < 0 or min(w, h) < 1 or x + w > width or y + h > height:
             raise ValueError("深度核对的目标框必须位于画面内")
         checked.append((x, y, w, h))
-    return [_measure(depth_m, checked, i) for i in range(len(checked))]
+    return [_measure(depth_m, checked, i, obj) for i, obj in enumerate(objects)]
 
 
 def _order(a, b, left, right):

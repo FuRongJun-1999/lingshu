@@ -250,3 +250,89 @@ def test_cli_reads_only_the_requested_committed_frame(tmp_path, capsys):
             session.review_depth(db, invalid, picture, 1000)
     assert main([*cmd, "0"]) == 0
     assert db.read_bytes() == original
+
+
+@pytest.mark.parametrize("scale", [1, 2, 3])
+def test_stripes_sample_painted_columns_not_the_gaps(scale):
+    pytest.importorskip("cv2")
+    from lingshu.world_video.shape_regions import detect_shape_regions
+
+    frame = np.full((204, 384, 3), 29, np.uint8)
+    d = np.full(frame.shape[:2], 3.5)
+    for x in range(51, 120, 12):
+        frame[121:173, x : x + 4] = (45, 221, 32)
+        d[121:173, x : x + 4] = 2.0
+    image = frame.repeat(scale, axis=0).repeat(scale, axis=1)
+    depth = d.repeat(scale, axis=0).repeat(scale, axis=1)
+    h, w = depth.shape
+    objects, _ = detect_shape_regions(image)
+    (obs,) = json.loads(json.dumps(objects))
+    assert obs["label"] == "stripe|green"
+    grid = obs["shape_evidence"]["color_grid"]
+    assert grid["box"] == obs["box"] and len(grid["rows"]) == 25
+    # Inspect each set bit against the independent source raster.
+    x, y, width, height = grid["box"]
+    for i, row in enumerate(grid["rows"]):
+        for j in range(25):
+            v, u = y + (2 * i + 1) * height // 50, x + (2 * j + 1) * width // 50
+            assert (depth[v, u] == 2.0) == bool(row & (1 << j))
+
+    def read(z):
+        result = VideoWorld(w, h).step(0, 0.0, [obs], depth_m=z)
+        return result["registered_depth"]["surfaces"]["T00001"]
+
+    assert read(depth)["z_m"] == 2.0
+    assert read(depth)["color_samples"] == sum(row.bit_count() for row in grid["rows"])
+    assert read(np.where(depth == 2.0, 0, depth))["reason"] == "missing_depth"
+    del obs["shape_evidence"]["color_grid"]
+    assert read(depth)["reason"] == "missing_color_grid"
+    del obs["shape_evidence"]
+    assert read(depth)["reason"] == "missing_color_grid"
+
+
+def test_color_grid_cannot_be_applied_to_another_box_or_malformed_rows():
+    world = VideoWorld(100, 90)
+    before = json.dumps(world.state(), sort_keys=True)
+    item = pair()[0]
+    box = item["box"][:]
+    for rows in ([0] * 24, [-1] * 25, [1 << 25] * 25, [True] * 25, None):
+        item["shape_evidence"] = {"color_grid": {"box": box, "rows": rows}}
+        with pytest.raises(ValueError, match="颜色采样"):
+            world.step(0, 0.0, [item], depth_m=layers())
+    item["shape_evidence"]["color_grid"]["rows"] = [1] * 25
+    item["box"][0] += 1
+    with pytest.raises(ValueError, match="颜色采样"):
+        world.step(0, 0.0, [item], depth_m=layers())
+    assert json.dumps(world.state(), sort_keys=True) == before
+    item["box"] = box
+    report = world.step(0, 0.0, [item], depth_m=layers())["registered_depth"]
+    assert report["surfaces"]["upper"]["reason"] == "insufficient_color"
+
+
+def test_stripe_grid_survives_a_saved_session_and_keeps_the_center_veto(tmp_path):
+    cv2 = pytest.importorskip("cv2")
+    frame = np.full((204, 384, 3), 31, np.uint8)
+    depth = np.full(frame.shape[:2], 3400, np.uint16)
+    for x in range(51, 120, 12):
+        frame[121:173, x : x + 4] = (92, 203, 39)
+        depth[121:173, x : x + 4] = 2100
+    video = tmp_path / "bars.avi"
+    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"MJPG"), 5, (384, 204))
+    assert writer.isOpened()
+    try:
+        writer.write(frame)
+        writer.write(frame)
+    finally:
+        writer.release()
+    db = tmp_path / "bars.sqlite"
+    session.analyze(video, db, mode="shape-regions")
+    image = tmp_path / "bars.png"
+    Image.fromarray(depth).save(image)
+    reading = session.review_depth(db, 1, image, 1000)["surfaces"]["T00001"]
+    assert reading["reason"] == "supported" and reading["z_m"] == 2.1
+    # The center check must not promote holes to background measurements.
+    depth[130:164, 62:106] = 0
+    Image.fromarray(depth).save(image)
+    masked = session.review_depth(db, 1, image, 1000)["surfaces"]["T00001"]
+    assert "z_m" not in masked
+    assert masked["reason"] in {"missing_center", "missing_depth"}

@@ -126,7 +126,7 @@ def get_frame(db, number):
 
 def review_depth(db, number, image, units_per_meter):
     """Audit one committed frame with caller-aligned depth without modifying the session."""
-    from .registered_depth import depth_report, measure_surfaces, read_depth_png
+    from .registered_depth import depth_report, measure_observations, read_depth_png
 
     if isinstance(number, bool) or not isinstance(number, int) or not 0 <= number < 2**63:
         raise ValueError("帧号须为非负整数")
@@ -141,8 +141,7 @@ def review_depth(db, number, image, units_per_meter):
         raise ValueError("帧号与记录不符")
     width, height = info["width"], info["height"]
     depth, digest = read_depth_png(image, width, height, units_per_meter)
-    boxes = [obj["box"] for obj in record["objects"]]
-    measured = measure_surfaces(depth, boxes, width, height)
+    measured = measure_observations(depth, record["objects"], width, height)
     result = depth_report(record, measured)
     result.update(video_sha256=info["sha256"], depth_sha256=digest, units_per_meter=units_per_meter)
     return result

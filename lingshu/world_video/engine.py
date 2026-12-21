@@ -444,7 +444,7 @@ class VideoWorld:
     def step(self, number, pts, detections, *, camera_motion=None, depth_m=None):
         """Optionally audit same-frame optical-axis depth registered to the RGB grid."""
         if depth_m is not None:
-            from .registered_depth import depth_report, measure_surfaces
+            from .registered_depth import depth_report, measure_observations
 
             # Validate and measure before association mutates the tracks. The
             # observations keep detection order. Depth cannot create an identity.
@@ -452,9 +452,7 @@ class VideoWorld:
             fixed = [d["template_id"] for d in detections if d.get("template_id")]
             if len(fixed) != len(set(fixed)):
                 raise ValueError("深度核对遇到重复目标编号")
-            measures = measure_surfaces(
-                depth_m, [obj["box"] for obj in detections], self.width, self.height
-            )
+            measures = measure_observations(depth_m, detections, self.width, self.height)
         cam_valid = isinstance(camera_motion, dict) and bool(camera_motion.get("valid"))
         cam_moving = _camera_is_moving(camera_motion)
         readings = self.associate(number, detections, camera_motion=camera_motion)
