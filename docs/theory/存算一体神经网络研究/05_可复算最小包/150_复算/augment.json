@@ -1,0 +1,404 @@
+{
+  "full2_menu3_orbits": [
+    [
+      0,
+      0,
+      1,
+      2
+    ],
+    [
+      0,
+      0,
+      1,
+      4
+    ],
+    [
+      0,
+      0,
+      1,
+      8
+    ],
+    [
+      0,
+      0,
+      4,
+      8
+    ],
+    [
+      0,
+      0,
+      8,
+      4
+    ]
+  ],
+  "pattern_orbits_14": [
+    {
+      "in_menu": true,
+      "rep": [
+        2,
+        2,
+        2,
+        2
+      ],
+      "size": 1
+    },
+    {
+      "in_menu": true,
+      "rep": [
+        2,
+        2,
+        2,
+        1
+      ],
+      "size": 4
+    },
+    {
+      "in_menu": false,
+      "rep": [
+        2,
+        2,
+        1,
+        1
+      ],
+      "size": 6
+    },
+    {
+      "in_menu": false,
+      "rep": [
+        2,
+        2,
+        2,
+        0
+      ],
+      "size": 4
+    },
+    {
+      "in_menu": true,
+      "rep": [
+        2,
+        1,
+        1,
+        1
+      ],
+      "size": 4
+    },
+    {
+      "in_menu": false,
+      "rep": [
+        2,
+        2,
+        1,
+        0
+      ],
+      "size": 12
+    },
+    {
+      "in_menu": true,
+      "rep": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "size": 1
+    },
+    {
+      "in_menu": false,
+      "rep": [
+        2,
+        1,
+        1,
+        0
+      ],
+      "size": 12
+    },
+    {
+      "in_menu": false,
+      "rep": [
+        2,
+        2,
+        0,
+        0
+      ],
+      "size": 6
+    },
+    {
+      "in_menu": false,
+      "rep": [
+        1,
+        1,
+        1,
+        0
+      ],
+      "size": 4
+    },
+    {
+      "in_menu": false,
+      "rep": [
+        2,
+        1,
+        0,
+        0
+      ],
+      "size": 12
+    },
+    {
+      "in_menu": false,
+      "rep": [
+        1,
+        1,
+        0,
+        0
+      ],
+      "size": 6
+    },
+    {
+      "in_menu": true,
+      "rep": [
+        2,
+        0,
+        0,
+        0
+      ],
+      "size": 4
+    },
+    {
+      "in_menu": true,
+      "rep": [
+        1,
+        0,
+        0,
+        0
+      ],
+      "size": 4
+    }
+  ],
+  "single_orbit_augmentation": [
+    {
+      "added_patterns": 6,
+      "full3_depth3_orbits": 358,
+      "full3_depth3_states": 7409,
+      "on_5_full2_menu3": [
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      "orbit_rep": [
+        2,
+        2,
+        1,
+        1
+      ],
+      "rescued_2to3_states": 72,
+      "rescued_3to4_states": 0,
+      "total_frames": 216
+    },
+    {
+      "added_patterns": 4,
+      "full3_depth3_orbits": 358,
+      "full3_depth3_states": 7409,
+      "on_5_full2_menu3": [
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "orbit_rep": [
+        2,
+        2,
+        2,
+        0
+      ],
+      "rescued_2to3_states": 0,
+      "rescued_3to4_states": 0,
+      "total_frames": 198
+    },
+    {
+      "added_patterns": 12,
+      "full3_depth3_orbits": 681,
+      "full3_depth3_states": 14597,
+      "on_5_full2_menu3": [
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "orbit_rep": [
+        2,
+        2,
+        1,
+        0
+      ],
+      "rescued_2to3_states": 0,
+      "rescued_3to4_states": 7188,
+      "total_frames": 270
+    },
+    {
+      "added_patterns": 12,
+      "full3_depth3_orbits": 747,
+      "full3_depth3_states": 15749,
+      "on_5_full2_menu3": [
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "orbit_rep": [
+        2,
+        1,
+        1,
+        0
+      ],
+      "rescued_2to3_states": 0,
+      "rescued_3to4_states": 8340,
+      "total_frames": 270
+    },
+    {
+      "added_patterns": 6,
+      "full3_depth3_orbits": 358,
+      "full3_depth3_states": 7409,
+      "on_5_full2_menu3": [
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "orbit_rep": [
+        2,
+        2,
+        0,
+        0
+      ],
+      "rescued_2to3_states": 0,
+      "rescued_3to4_states": 0,
+      "total_frames": 216
+    },
+    {
+      "added_patterns": 4,
+      "full3_depth3_orbits": 640,
+      "full3_depth3_states": 13457,
+      "on_5_full2_menu3": [
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "orbit_rep": [
+        1,
+        1,
+        1,
+        0
+      ],
+      "rescued_2to3_states": 0,
+      "rescued_3to4_states": 6048,
+      "total_frames": 198
+    },
+    {
+      "added_patterns": 12,
+      "full3_depth3_orbits": 587,
+      "full3_depth3_states": 12593,
+      "on_5_full2_menu3": [
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "orbit_rep": [
+        2,
+        1,
+        0,
+        0
+      ],
+      "rescued_2to3_states": 0,
+      "rescued_3to4_states": 5184,
+      "total_frames": 270
+    },
+    {
+      "added_patterns": 6,
+      "full3_depth3_orbits": 533,
+      "full3_depth3_states": 11253,
+      "on_5_full2_menu3": [
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "orbit_rep": [
+        1,
+        1,
+        0,
+        0
+      ],
+      "rescued_2to3_states": 0,
+      "rescued_3to4_states": 3844,
+      "total_frames": 216
+    }
+  ],
+  "two_orbit_combos": [
+    {
+      "added_orbits": [
+        [
+          2,
+          2,
+          1,
+          1
+        ],
+        [
+          2,
+          1,
+          1,
+          0
+        ]
+      ],
+      "name": "menu_p2211_2110",
+      "orbits_hist": {
+        "2": 24,
+        "3": 747,
+        "4": 2273
+      },
+      "states_hist": {
+        "2": 336,
+        "3": 15749,
+        "4": 49451
+      },
+      "total_frames": 324
+    },
+    {
+      "added_orbits": [
+        [
+          2,
+          2,
+          1,
+          1
+        ],
+        [
+          1,
+          1,
+          1,
+          0
+        ]
+      ],
+      "name": "menu_p2211_1110",
+      "orbits_hist": {
+        "2": 24,
+        "3": 640,
+        "4": 2380
+      },
+      "states_hist": {
+        "2": 336,
+        "3": 13457,
+        "4": 51743
+      },
+      "total_frames": 252
+    }
+  ]
+}

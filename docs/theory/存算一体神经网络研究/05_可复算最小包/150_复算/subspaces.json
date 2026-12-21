@@ -1,0 +1,181 @@
+{
+  "k": 4,
+  "mm_fp_3to4_by_multi_rows": {
+    "1": 404,
+    "2": 3348,
+    "3": 4008,
+    "4": 558
+  },
+  "none_fp_identifiable_by_multi_rows": {
+    "0": 264,
+    "1": 288
+  },
+  "one_fp_by_max_row_popcount": {
+    "0|id": 1,
+    "1|id": 624,
+    "2|id": 12966,
+    "2|no": 1050,
+    "3|id": 17576,
+    "3|no": 18408,
+    "4|id": 1572,
+    "4|no": 13339
+  },
+  "spaces": [
+    {
+      "exact4_by_menu_superset": true,
+      "frames": 1280,
+      "name": "full",
+      "orbits_hist": {
+        "2": 24,
+        "3": 1182,
+        "4": 1838
+      },
+      "states_hist": {
+        "2": 336,
+        "3": 25235,
+        "4": 39965
+      }
+    },
+    {
+      "exact4_by_menu_superset": true,
+      "frames": 720,
+      "name": "mm_fp",
+      "orbits_hist": {
+        "2": 24,
+        "3": 800,
+        "4": 2220
+      },
+      "states_hist": {
+        "2": 336,
+        "3": 16917,
+        "4": 48283
+      }
+    },
+    {
+      "exact4_by_menu_superset": true,
+      "frames": 288,
+      "name": "fm_mp",
+      "orbits_hist": {
+        "2": 19,
+        "3": 986,
+        "4": 2039
+      },
+      "states_hist": {
+        "2": 264,
+        "3": 21227,
+        "4": 44045
+      }
+    },
+    {
+      "exact4_by_menu_superset": true,
+      "frames": 324,
+      "name": "menu_p2211_2110",
+      "orbits_hist": {
+        "2": 24,
+        "3": 747,
+        "4": 2273
+      },
+      "states_hist": {
+        "2": 336,
+        "3": 15749,
+        "4": 49451
+      }
+    },
+    {
+      "exact4_by_menu_superset": true,
+      "frames": 252,
+      "name": "menu_p2211_1110",
+      "orbits_hist": {
+        "2": 24,
+        "3": 640,
+        "4": 2380
+      },
+      "states_hist": {
+        "2": 336,
+        "3": 13457,
+        "4": 51743
+      }
+    },
+    {
+      "exact4_by_menu_superset": true,
+      "frames": 216,
+      "name": "menu_p2211",
+      "orbits_hist": {
+        "2": 24,
+        "3": 358,
+        "4": 2662
+      },
+      "states_hist": {
+        "2": 336,
+        "3": 7409,
+        "4": 57791
+      }
+    },
+    {
+      "exact4_by_menu_superset": true,
+      "frames": 162,
+      "name": "menu",
+      "orbits_hist": {
+        "2": 19,
+        "3": 363,
+        "4": 2662
+      },
+      "states_hist": {
+        "2": 264,
+        "3": 7481,
+        "4": 57791
+      }
+    },
+    {
+      "exact4_by_menu_superset": false,
+      "frames": 400,
+      "name": "one_fp",
+      "orbits_hist": {
+        "2": 24,
+        "3": 592,
+        "ge4": 881,
+        "no": 1547
+      },
+      "states_hist": {
+        "2": 336,
+        "3": 12797,
+        "ge4": 19606,
+        "no": 32797
+      }
+    },
+    {
+      "exact4_by_menu_superset": false,
+      "frames": 120,
+      "name": "one_mp2211",
+      "orbits_hist": {
+        "2": 24,
+        "3": 272,
+        "ge4": 189,
+        "no": 2559
+      },
+      "states_hist": {
+        "2": 336,
+        "3": 5641,
+        "ge4": 4068,
+        "no": 55491
+      }
+    },
+    {
+      "exact4_by_menu_superset": false,
+      "frames": 80,
+      "name": "none_fp",
+      "orbits_hist": {
+        "2": 12,
+        "3": 21,
+        "no": 3011
+      },
+      "states_hist": {
+        "2": 120,
+        "3": 432,
+        "no": 64984
+      }
+    }
+  ],
+  "total_orbits": 3044,
+  "total_priors": 65536
+}
