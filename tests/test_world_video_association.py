@@ -226,3 +226,12 @@ def test_even_another_rejected_track_makes_the_reversal_ambiguous():
     assert obs["association"]["source"] == "new"
     assert obs["association"]["reason"] == "cost_limit"
     assert obs["association"]["best_cost"] > NEW_TRACK_COST
+
+
+@pytest.mark.parametrize("offset, expected", [(0, "retrace"), (0.25, "new")])
+def test_pixel_rounding_allows_alternating_seven_and_eight_pixel_steps(offset, expected):
+    xs = (20, 28, 35, 43, 50, 58)
+    video = _fast_track([x + offset for x in xs])
+    detection = _person(50 + offset, w=10, h=10)
+    obj = video.step(6, 6 / 30, [detection])["objects"][0]
+    assert obj["association"]["source"] == expected

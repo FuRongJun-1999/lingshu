@@ -96,7 +96,14 @@ def consider_retraces(matches, tracks, detections):
         a, b, c = (point[1:3] for point in path[-3:])
         velocity = [c[k] - b[k] for k in (0, 1)]
         speed = math.hypot(*velocity)
-        if speed < 1 or math.dist(velocity, [b[k] - a[k] for k in (0, 1)]) > 0.1 * speed:
+        previous = [b[k] - a[k] for k in (0, 1)]
+        # Uniform axial motion on integer pixels can alternate between two
+        # adjacent displacements. Do not extend this allowance to a turn.
+        quantized = (all(x == round(x) for point in (a, b, c) for x in point)
+                     and any(velocity[k] == previous[k] == 0 for k in (0, 1))
+                     and sum(u * v for u, v in zip(velocity, previous)) > 0)
+        tolerance = max(1.0 if quantized else 0.0, 0.1 * speed)
+        if speed < 1 or math.dist(velocity, previous) > tolerance:
             continue
         box = detections[j]["box"]
         last = tracks[t]["box"]
