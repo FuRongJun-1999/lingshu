@@ -461,6 +461,9 @@ class VideoWorld:
                     )
                 error = math.dist(t["forecast"], loc)
                 obs["verified"] = {
+                    "from_frame": t["path"][-1][0],
+                    "for_frame": number,
+                    "radius_px": t["radius"],
                     "error_px": error,
                     "hold_error_px": math.dist(t["path"][-1][1:3], loc),
                     "inside": error <= t["radius"],

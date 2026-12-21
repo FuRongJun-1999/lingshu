@@ -104,6 +104,10 @@ python -m lingshu.world_video physics verified.sqlite --horizon 5
 .\world-video.exe simulate "scene.sqlite" 60 T00001 T00002 seek --horizon 5
 ```
 
+第 n 帧对象的 `radius_px` 用于预测下一帧。`verified.radius_px` 是前一帧发出、本帧核验的半径。`verified.from_frame` 和 `verified.for_frame` 给出这两帧的编号。JSONL 保留完整记录。CSV 的误差列对应上一帧的预测，应与同一编号上一行连续帧的半径比较。
+
+`sync-memory` 在同一份已提交快照里查找上一帧的同一编号，并用当时的预测与本帧实测复算误差。有核验记录却找不到原预测、类别不一致或数值矛盾时，计入 `unqualified_radius_checks`，不计入半径覆盖率、信息差或越界事件。旧会话缺少新增字段时沿用上一帧已存的半径。已经同步的快照仍按原键去重，已有记忆保持原样。
+
 CSV 和 JSONL 保留帧、观测、丢失和预测。以 `.events.jsonl` 结尾的导出仅记录可见类别的启用、撤回和变更，附来源帧及视频时间，可接 `dsh-memory` 的 `cg(op=state_event)`。原视频和数据库留在本机。模型得分是各自模型内部读数，跨模型不可直接比较。
 
 `forecasts` 给出整段及各预测模式的平均像素误差，同时比较在同一批样本上沿用原位置的误差。`--start` 和 `--end` 指发出预测的帧号，含两端。评估第 60 帧发出的预测时，会读取已提交的第 61 帧。省略范围和轨迹参数可评估整段录像。[统计口径与复跑方法](visual_forecast_evaluation.md)

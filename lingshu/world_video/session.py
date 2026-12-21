@@ -773,12 +773,36 @@ def load_memory_priors(memory, *, mode=None):
             engine.close()
 
 
+def _checked_radius(previous, obj, frame):
+    """Bind a verification to the radius issued before this observation, including old sessions."""
+    evidence = obj["verified"]
+    if not isinstance(evidence, dict) or previous is None or previous["label"] != obj["label"]:
+        return None
+    radius = previous.get("radius_px")
+    recorded = evidence.get("error_px")
+    for value in (radius, recorded):
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            return None
+    # Older frames lack the three explicit receipt fields. Their same-track
+    # predecessor still holds the original forecast and radius.
+    for key, expected in (("from_frame", frame - 1), ("for_frame", frame),
+                          ("previous_mode", previous["mode"]), ("radius_px", radius)):
+        if key in evidence and (isinstance(evidence[key], bool) or evidence[key] != expected):
+            return None
+    error = math.dist(previous["next_xy"], center(obj["box"]))
+    if not math.isclose(error, recorded, rel_tol=1e-12, abs_tol=1e-12):
+        return None
+    if evidence.get("inside") is not (error <= radius):
+        return None
+    return error, radius
+
+
 def sync_memory(db, memory, *, source="world_video"):
     """Commit verified video forecast residuals, causal occlusions, and surprise gap into SpacetimeMemoryEngine."""
     from lingshu.core.core import ConditionSpace
 
     db_path = Path(db).resolve()
-    verified = covered = 0
+    verified = covered = unqualified = 0
     surprises = []
     occlusions = []
     overlaps = []
@@ -791,15 +815,25 @@ def sync_memory(db, memory, *, source="world_video"):
         fc = _review_forecasts(con, info)
         trk = _review_tracks(con)
         phys = _review_physics(con, info) if info["last_frame"] >= 0 else {"tracks": {}}
+        previous, last_frame = {}, None
         for n, line in con.execute("SELECT n, record FROM frames ORDER BY n"):
             row = json.loads(line)
-            for obj in row.get("objects", []):
-                v = obj.get("verified")
-                if v:
-                    verified += 1
-                    covered += int(bool(v.get("inside")))
-                    if not v.get("inside"):
-                        surprises.append((float(v["error_px"]), n, obj["id"], obj["label"], obj.get("radius_px")))
+            objects = row.get("objects", [])
+            for obj in objects:
+                if obj.get("verified") is None:
+                    continue
+                issued = previous.get(obj["id"]) if last_frame == n - 1 else None
+                pair = _checked_radius(issued, obj, n)
+                if pair is None:
+                    unqualified += 1
+                    continue
+                error, radius = pair
+                verified += 1
+                if error <= radius:
+                    covered += 1
+                else:
+                    surprises.append((error, n, obj["id"], obj["label"], radius))
+            previous, last_frame = {obj["id"]: obj for obj in objects}, n
             for eid, lat in (row.get("latent") or {}).items():
                 occ_by = lat.get("occluded_by")
                 if occ_by and (occ_by, eid) not in seen_occ_pairs:
@@ -850,6 +884,7 @@ def sync_memory(db, memory, *, source="world_video"):
                 "episode_nodes": [],
                 "info_gap_recorded": None,
                 "empirical_coverage": coverage,
+                "unqualified_radius_checks": unqualified,
                 "recommended_mode": recommended,
                 "radius_scale": radius_scale,
             }
@@ -870,6 +905,7 @@ def sync_memory(db, memory, *, source="world_video"):
             "mean_hold_error_px": overall["mean_hold_error"],
             "skill_vs_hold": overall["skill_vs_hold"],
             "empirical_coverage": coverage,
+            "unqualified_radius_checks": unqualified,
             "mode_errors": mode_errors,
             "recommended_mode": recommended,
             "radius_scale": radius_scale,
@@ -920,9 +956,10 @@ def sync_memory(db, memory, *, source="world_video"):
         surprises.sort(reverse=True)
         for err_px, n, eid, label, rad_px in surprises[:2]:
             ep = engine.add_perception(
-                content=f"视频预测越界异常: 帧{n} 目标{eid}({label}) 误差={err_px:.2f}px > 半径={rad_px}px",
+                content=f"视频预测越界异常，帧{n} 目标{eid}({label}) 误差={err_px}px > 帧{n - 1}发出的半径={rad_px}px",
                 modality="text",
-                spatial_coordinates={"frame": n, "track_id": eid, "error_px": round(err_px, 4), "radius_px": rad_px},
+                spatial_coordinates={"frame": n, "from_frame": n - 1, "track_id": eid,
+                                     "error_px": err_px, "radius_px": rad_px},
                 condition_space=cs,
                 importance=0.7,
                 tags=["world_video", "video_episode", "forecast_surprise", f"mode:{info['mode']}", session_key],
@@ -976,6 +1013,7 @@ def sync_memory(db, memory, *, source="world_video"):
             "episode_nodes": episode_ids,
             "info_gap_recorded": gap_recorded,
             "empirical_coverage": coverage,
+            "unqualified_radius_checks": unqualified,
             "recommended_mode": recommended,
             "radius_scale": radius_scale,
             "physics_laws": physics_laws,
