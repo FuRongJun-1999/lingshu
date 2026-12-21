@@ -32,6 +32,11 @@ def main(argv=None):
     see.add_argument("session", type=Path)
     see.add_argument("--frame", type=int)
     see.add_argument("--summary", action="store_true")
+    depth = sub.add_parser("depth", help="用已对齐的 16 位深度图复核单帧表面远近，只读会话")
+    depth.add_argument("session", type=Path)
+    depth.add_argument("image", type=Path, help="与本帧同尺寸、已配准的单通道 16 位 PNG")
+    depth.add_argument("--frame", type=int, required=True, help="对应视频帧，从 0 开始")
+    depth.add_argument("--units-per-meter", type=float, required=True, help="一米对应的像素值，如毫米图填 1000")
     review = sub.add_parser("review", help="按目标复盘未观测区间和最大预测误差")
     review.add_argument("session", type=Path)
     review.add_argument("--track", help="仅查看指定目标编号")
@@ -115,6 +120,10 @@ def main(argv=None):
                 result=session_info(args.session) if args.frame is None else get_frame(args.session,args.frame)
             if result is None:
                 raise ValueError("该帧尚无记录")
+        elif args.command == "depth":
+            from .session import review_depth
+
+            result = review_depth(args.session, args.frame, args.image, args.units_per_meter)
         elif args.command == "review":
             from .session import review_tracks
 

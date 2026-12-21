@@ -78,6 +78,8 @@ python -m lingshu.world_video resume lite63.sqlite --source lingshu/world_video/
 
 逐帧记录的 `camera.evidence` 给出支持范围和判定原因。遇到大面积自动检测框时，`comparison` 还列出候选轨迹、两种模型的支持数和选择结果。使用前先检查 `camera.valid`，内点比例高也可能只代表某个局部物体的运动。详见[相机估计规则与逐段实测](testing/world-video-native/camera-motion.md)。
 
+有与 RGB 同步、同尺寸且已配准的单通道 16 位深度 PNG 时，可以只读复盘，例如 `python -m lingshu.world_video depth run.sqlite frame12.png --frame 12 --units-per-meter 1000`。示例使用毫米图，帧号从零开始。程序无法仅凭尺寸验证配准、单位或时刻。Python 逐帧接口支持传入以米为单位的 `depth_m`。报告 `registered_depth` 单列可见表面前向深度、重叠框的远近与冲突。它不会改写原有轨迹或遮挡判断。详见[深度条件、留空原因和实拍核验](testing/world-video-native/registered-depth.md)。
+
 在“轨迹复盘”里选择目标编号，可以跳到首次、末次观测和已验证预测误差最大的帧，并查看由 `lingshu.world.physics` 对该轨迹连续观测段做相机补偿后的物理运动定律拟合（静止、匀速直线、匀加速、阻尼减速、平面圆周；提供 `--pixels-per-meter` 标定时支持真实重力抛体）。误差相同取最早一帧。列表显示这个编号首次出现以后缺少观测的连续区间，首尾帧均计入。可以跳到缺失起点，已有后续观测时也可以跳到重现帧。打开复盘时只读取当时已提交的记录，暂停会话追加新帧后可重新打开刷新。
 
 在已分析且至少有两个目标的帧点击“比较关系推演”，选择接近或远离假设及预测帧数。两种预测都只使用起始帧及以前的数据。若主体从起点到目标帧持续被观测，面板也会显示目标帧的观测中心和原模型的像素误差。遇到观测中断、目标帧尚未提交或超出视频结尾时，面板显示相应状态。加入假设的推演始终标为未经验证。
