@@ -1052,7 +1052,7 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
     from .perception import CameraMotionEstimator, ObjectDetector, RegionTracker, shape_observations
 
     source, db = Path(source).resolve(), Path(db).resolve()
-    if mode not in ("objects", "shapes", *REGION_MODES) or source == db:
+    if mode not in ("objects", "shapes", "shape-regions", *REGION_MODES) or source == db:
         raise ValueError("无效的分析模式或会话路径")
     if mode in REGION_MODES:
         roi_boxes, stored_roi, is_multi = _normalize_rois(roi)
@@ -1207,6 +1207,8 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
                 return ok, frame, extract_native_features(frame) if ok else None
 
         detector = ObjectDetector() if mode == "objects" else None
+        if mode == "shape-regions":
+            from .shape_regions import detect_shape_regions
         parallel_targets = (
             targets is not None
             and len(targets) >= 2
@@ -1344,9 +1346,13 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
                 readings = target.observe(frame)
             elif detector:
                 readings = detector(frame)
+            elif mode == "shape-regions":
+                readings, shape_audit = detect_shape_regions(frame)
             else:
                 readings = shape_observations(frame)
             rec = world.step(n, previous, readings, camera_motion=cam_motion)
+            if mode == "shape-regions":
+                rec["shape_regions"] = shape_audit
             con.execute("INSERT INTO frames VALUES(?,?)", (n, encode(rec)))
             n += 1
             count += 1
