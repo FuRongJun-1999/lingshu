@@ -6,7 +6,7 @@ from statistics import median
 from lingshu.world.forecast_evaluation import ForecastComparison as ForecastComparison
 from lingshu.world.time_core import cred_blend, cred_factor
 from lingshu.world.world_model import UnifiedWorldModel
-from .association import NEW_TRACK_COST, assign, measure
+from .association import NEW_TRACK_COST, assign, consider_retraces, measure
 from .geometry import center, iou
 
 FORECAST_MODES = (
@@ -268,6 +268,9 @@ class VideoWorld:
                 if match is not None and math.isfinite(match.cost):
                     matches[ti, j] = match
 
+        if camera_motion is None:
+            # Retracing source pixels assumes a fixed camera coordinate system.
+            consider_retraces(matches, self.tracks, detections)
         costs_by_label = {}
         best = {}
         for (ti, j), match in matches.items():
