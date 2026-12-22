@@ -213,15 +213,12 @@ lingshu
 | 2026-10-06 | **世界模型 × 脑 适配器**：`lingshu/world/brain_store.py`（MCP stdio 客户端 + `BrainStore`/`BrainEngine`/`connect`；M1 读向＋M2 写向最小闭环）＋ `tests/test_brain_store.py`（隔离库端到端 10 断言）——intake 见 `docs/intake/brain-store-v0.1/` | **本仓新件**（依 0.8.0「身体×脑」对接设计四裁定之一＝适配器归身体侧；对端 `dsh-memory` 承接 spatial 直存与组合冒烟腿） | CLEAN（机械扫描 2 文件 0 命中；连接参数零本机路径字面量；端到端实证：`ingest_scene`→世界重建逐项断言，零改动对接） | `fb4b98b` |
 | 2026-10-08 | 身体侧导出 v0.2：固化物 `kernels_img0.json`（白箱固化产物，source 字段级脱敏；核数值与源逐位一致）＋ 构造性测试件 8 件（`tests/test_hex_{cnn,composite,gen,hier,ortho,search,text,train}.py`——理论稿点名证据所在面；`test_hex_text` 含 2 项已知红＝上游同跑同红）——intake 见 `docs/intake/body-export-v0.2/` | 身体侧真源续批；模块刷新判定＝**无过时**（52 件与上游现源管线产物逐件比对，2 处本仓既有脱敏差异保留不刷新） | CLEAN（新增面 0 命中：tests 9 / assets 1 / intake 3；扩展审计覆盖 .json；全仓复扫 8 处既有面复核记录见 intake `AUDIT.md`） | `dc1cc3b` |
 | 2026-10-09 | 结构历史与受保护写服务：`core/structure_writer.py`、`structure_service.py`、`structure_permissions.py`；旧库事务接入与合成业务回归 | 本仓新增（#329）；不复制脑核 | 仅标准库；无真实密钥、记忆资产或本机路径；证书在测试临时目录生成，部署私钥不入仓 | 见对应 PR 提交 |
-
 | 2026-10-09 | 场景消费整合 v0.1：共享场景 API + demo/local/brain CLI + 五任务/只读库/真实 MCP 验收；intake 见 `docs/intake/scenario-v0.1/` | **本仓新件**，身体侧消费入口，复用现有 core/WorldModel/MCP | 内容/隐私双清单 CLEAN；隔离合成数据，资格不升格；接口与可见性取舍交理论核 | [PR #375（提交见 PR）](https://github.com/FuRongJun-1999/lingshu/pull/375) |
 | 2026-11-20 | 本地图像像素统计：`vision/image_stats.py` 与公开惰性导出；固定 RGB/亮度直方图和透明像素统计，无语义识别、路径读取或记忆写入；intake 见 `docs/intake/body-image-pixel-stats-v0.1/` | **本仓新件** | Pillow 延迟导入；4,194,304 像素硬上限；合成模式/透明度回归 | [PR #1462](https://github.com/FuRongJun-1999/lingshu/pull/1462) |
-
 | 2026-11-20 | 实例内视觉引用只读查询：`SpacetimeMemoryEngine.list_local_visual_frames()`，只返回entity_id/frame_ref/ts，不执行SQL、不打开引用、不改共享载荷；intake见 `docs/intake/body-local-visual-query-v0.1/` | 本仓新件 | 0..200限量、精确实体过滤、关闭后拒绝；摄入/同步/关闭/零I/O回归通过 | 见对应PR |
-
 | 2026-11-19 | **身体音频感知 v0.5（事件画像、内存输入、压缩音频与周期估计）**：`lingshu/vision/audio.py` + `SpacetimeMemoryEngine.perceive_audio` + 合成 WAV 守卫；登记见 `docs/intake/body-audio-v0.1/README.md` | **本仓新件**，身体侧视觉/音频感知；复用 `add_perception` 的 audio 模态 | CLEAN：WAV 纯标准库，FFmpeg 可选且 pipe-only；事件精度/截断/内存流/压缩输入/周期证据边界显式，无原始音频持久化；PR #1460 / intake #2760 | PR #1460（事件画像、压缩解码与周期估计增量） |
-
 | 2026-11-20 | 有界二值掩码几何：`vision/mask_geometry.py`；4/8 邻接面积、半开 bbox、像素中心质心及边界摘要；intake 见 `docs/intake/body-vision-mask-geometry-v0.1/` | 本仓新件 | 262,144 像素预算、最多 128 区域；标准库计算，不写文件或记忆；合成回归通过 | PR #1463 |
 | 2026-11-20 | 批量深度样本反投影：`world/depth_samples.py`，委托现有 Camera3D.unproject，显式像素/前向深度批量转世界坐标；intake 见 `docs/intake/body-depth-samples-v0.1/` | 本仓新件 | 最多4096条，预验证有限性/边界/深度，纯委托、不写文件或记忆；回代回归通过 | [PR #1466](https://github.com/FuRongJun-1999/lingshu/pull/1466) |
+| 2026-12-21 | [存算一体神经网络研究（01–150）](theory/存算一体神经网络研究/README.md)，含定义、结论、反例、篇名索引与第 150 篇复算入口 | 本研究仓，算法层有限模型研究 | 仅收录相对路径文档、复算脚本与冻结 JSON，无凭据或记忆数据。第 150 篇 6 份摘要一致，另附独立边界核对 | [PR #1643](https://github.com/FuRongJun-1999/lingshu/pull/1643) · [7f5090d6](https://github.com/FuRongJun-1999/lingshu/commit/7f5090d610e1e94aca25467c492fbdedcbe322b2) |
 
 *登记纪律：每次聚合动作在本表追加一行（件名 / 来源 / 日期 / 双清单结论 / 提交号）。*

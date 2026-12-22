@@ -1,0 +1,45 @@
+{
+  "basis": "full==3 (25235 states, 1182 orbits)",
+  "cells": [
+    {
+      "key": "3|3|3|3",
+      "orbits": 358,
+      "states": 7409
+    },
+    {
+      "key": "3|3|4|4",
+      "orbits": 256,
+      "states": 5716
+    },
+    {
+      "key": "3|4|4|4",
+      "orbits": 186,
+      "states": 3792
+    },
+    {
+      "key": "4|3|4|4",
+      "orbits": 367,
+      "states": 8030
+    },
+    {
+      "key": "4|4|4|4",
+      "orbits": 15,
+      "states": 288
+    }
+  ],
+  "totals": {
+    "fm_mp_3to4_lost_states": 4080,
+    "menu_3to4_lost_states": 17826,
+    "mm_fp_3to4_lost_states": 8318,
+    "orbits": 1182,
+    "pattern_recoverable_within_menu_masks": 9508,
+    "pure_interaction_states": 5716,
+    "states": 25235
+  },
+  "tuple_order": [
+    "mm_fp",
+    "fm_mp",
+    "menu",
+    "menu_p2211"
+  ]
+}
