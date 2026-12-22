@@ -309,13 +309,16 @@ def test_color_grid_cannot_be_applied_to_another_box_or_malformed_rows():
     assert report["surfaces"]["upper"]["reason"] == "insufficient_color"
 
 
-def test_stripe_grid_survives_a_saved_session_and_keeps_the_center_veto(tmp_path):
+@pytest.mark.parametrize("bar_width", [4, 6])
+def test_stripe_grid_survives_a_saved_session_and_keeps_the_center_veto(
+    tmp_path, bar_width
+):
     cv2 = pytest.importorskip("cv2")
     frame = np.full((204, 384, 3), 31, np.uint8)
     depth = np.full(frame.shape[:2], 3400, np.uint16)
     for x in range(51, 120, 12):
-        frame[121:173, x : x + 4] = (92, 203, 39)
-        depth[121:173, x : x + 4] = 2100
+        frame[121:173, x : x + bar_width] = (92, 203, 39)
+        depth[121:173, x : x + bar_width] = 2100
     video = tmp_path / "bars.avi"
     writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"MJPG"), 5, (384, 204))
     assert writer.isOpened()
@@ -335,4 +338,17 @@ def test_stripe_grid_survives_a_saved_session_and_keeps_the_center_veto(tmp_path
     Image.fromarray(depth).save(image)
     masked = session.review_depth(db, 1, image, 1000)["surfaces"]["T00001"]
     assert "z_m" not in masked
-    assert masked["reason"] in {"missing_center", "missing_depth"}
+    assert masked["color_samples"] == reading["color_samples"]
+    # MJPEG can move the detected edges of a narrow bar. With a 62-pixel
+    # box the remaining samples may already fail the spatial support check.
+    # Wider bars keep enough support to reach the center check on both codecs.
+    if bar_width == 4 and masked["reason"] == "limited_extent":
+        assert "center_valid" not in masked
+        assert masked["support"] >= 16
+    elif bar_width == 4 and masked["reason"] == "missing_depth":
+        assert masked["valid"] < max(
+            24, 0.08 * masked["sampled"], 0.4 * masked["exclusive"]
+        )
+    else:
+        assert masked["reason"] == "missing_center"
+        assert masked["center_valid"] == 0
