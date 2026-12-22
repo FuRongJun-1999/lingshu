@@ -44,7 +44,7 @@ def score(detected, truth):
     return result
 
 
-def stamp(frame, n, rng):
+def stamp(frame, n, rng, *, foreground=None):
     """Draw local antialiased masks with Pillow at 4x, in unrestricted orientations."""
     height, width = frame.shape[:2]
     truth, occupied = [], []
@@ -91,6 +91,8 @@ def stamp(frame, n, rng):
             for i in range(0, side - line + 1, pitch):
                 draw.rectangle((4 * i, 0, 4 * (i + line) - 1, 4 * side - 1), fill=255)
         alpha = np.asarray(mask.resize((side, side), Image.Resampling.BOX))
+        if foreground is not None:
+            foreground[y - r : y + r + 1, x - r : x + r + 1] |= alpha >= 128
         u, v, w, h = cv2.boundingRect(np.uint8(alpha >= 128))
         label = shape + "|" + ("blue", "green", "red")[index]
         truth.append((label, [x - r + u, y - r + v, w, h]))
@@ -363,12 +365,61 @@ def real_background(read, folder, rng):
     return totals
 
 
+def depth_grid(read, rng, count):
+    """Count background errors and unmeasured shapes separately, with and without color."""
+    from lingshu.world_video.registered_depth import (
+        measure_observations,
+        measure_surfaces,
+    )
+
+    totals = {}
+    for i in range(count):
+        w, h = [(173, 137), (352, 230), (537, 309), (704, 396)][i % 4]
+        frame = np.full((h, w, 3), int(rng.integers(12, 210)), np.uint8)
+        foreground = np.zeros((h, w), dtype=bool)
+        truth = stamp(frame, int(rng.integers(2, 6)), rng, foreground=foreground)
+        ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 79])
+        if not ok:
+            raise ValueError("JPEG encoding failed")
+        noisy = cv2.imdecode(buf, 1) + rng.normal(0, 12, frame.shape)
+        mixed = np.clip(np.rint(noisy), 0, 255).astype(np.uint8)
+        for name, image in (("plain", frame), ("jpeg_noise", mixed)):
+            objects = read(image)
+            counts = totals.setdefault(name, Counter())
+            counts.update(score(objects, truth))
+            boxes = [obj["box"] for obj in objects]
+            for case, z in (("valid", 2.0), ("holes", 0.0), ("shifted", 2.0)):
+                depth = np.where(foreground, z, 3.5)
+                if case == "shifted":
+                    depth[:, 1:] = depth[:, :-1].copy()
+                    depth[:, 0] = 3.5
+                without = measure_surfaces(depth, boxes, w, h)
+                masked = measure_observations(depth, objects, w, h)
+                for obj, box, color in zip(objects, without, masked, strict=True):
+                    shape = obj["label"].split("|")[0]
+                    for method, reading in (("box", box), ("color", color)):
+                        outcome = {None: "unknown", 2.0: "hit", 3.5: "background"}[
+                            reading.get("z_m")
+                        ]
+                        counts[f"{case}_{method}_{outcome}"] += 1
+                        counts[f"{case}_{shape}_{method}_{outcome}"] += 1
+    return totals
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--reader", choices=("shapes", "shape-regions"), required=True)
     parser.add_argument(
         "--group",
-        choices=("lattice", "single", "multiple", "distractors", "contours", "rgbd"),
+        choices=(
+            "lattice",
+            "single",
+            "multiple",
+            "distractors",
+            "contours",
+            "rgbd",
+            "depth",
+        ),
         required=True,
     )
     parser.add_argument("--seed", type=int, default=1641)
@@ -386,7 +437,11 @@ def main():
             return detect_shape_regions(frame)[0]
 
     rng = np.random.default_rng(args.seed)
-    if args.group == "lattice":
+    if args.group == "depth":
+        if args.reader != "shape-regions":
+            parser.error("--group depth requires --reader shape-regions")
+        results = depth_grid(read, rng, args.count)
+    elif args.group == "lattice":
         results = lattice(read, rng, args.count)
     elif args.group == "distractors":
         results = distractions(read, rng, args.count)

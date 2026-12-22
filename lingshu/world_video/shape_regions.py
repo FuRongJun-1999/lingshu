@@ -5,7 +5,7 @@ from collections import Counter
 
 import numpy as np
 
-from .geometry import clip_box, iou
+from .geometry import clip_box, iou, sample_axis
 
 
 def _triangle(x, y, u, v, moments):
@@ -368,6 +368,25 @@ def refine_single(bgr, original):
     return region
 
 
+def _color_grid(bgr, obj):
+    """Preserve measured color support in source pixels, including gaps between bars."""
+    x, y, w, h = obj["box"]
+    samples = bgr[np.ix_(sample_axis(y, h), sample_axis(x, w))].astype(np.int16)
+    k = ("blue", "green", "red").index(obj["label"].split("|")[1])
+    margin = samples[:, :, k] - np.maximum(
+        samples[:, :, (k + 1) % 3], samples[:, :, (k + 2) % 3]
+    )
+    keep = margin >= 80
+    if "bars" in obj["shape_evidence"]:
+        # Color subsampling can blur a whole thin line into its neighbor.
+        # Only use columns with clear contrast to the gaps in the same box.
+        profile = np.median(margin, axis=0)
+        keep &= profile >= max(95, np.percentile(profile, 10) + 48)
+    # The least significant bit is the leftmost sample. At most 25 bits per row.
+    bits = keep @ (1 << np.arange(margin.shape[1]))
+    return {"box": obj["box"][:], "rows": bits.tolist()}
+
+
 def detect_shape_regions(bgr):
     """Return observations plus a bounded frame audit. Input is an OpenCV BGR byte image."""
     import cv2
@@ -486,4 +505,6 @@ def detect_shape_regions(bgr):
         if i not in ambiguous and i not in nested
     ]
     accepted.sort(key=lambda o: (o["box"][1], o["box"][0], o["label"]))
+    for obj in accepted:
+        obj["shape_evidence"]["color_grid"] = _color_grid(bgr, obj)
     return accepted, audit

@@ -124,6 +124,29 @@ def get_frame(db, number):
         return json.loads(row[0]) if row else None
 
 
+def review_depth(db, number, image, units_per_meter):
+    """Audit one committed frame with caller-aligned depth without modifying the session."""
+    from .registered_depth import depth_report, measure_observations, read_depth_png
+
+    if isinstance(number, bool) or not isinstance(number, int) or not 0 <= number < 2**63:
+        raise ValueError("帧号须为非负整数")
+    with closing(connect(db, True)) as con:
+        con.execute("BEGIN")
+        info = _session_info(con)
+        row = con.execute("SELECT record FROM frames WHERE n=?", (number,)).fetchone()
+        if not row:
+            raise ValueError("该帧尚无记录")
+        record = json.loads(row[0])
+    if record["n"] != number:
+        raise ValueError("帧号与记录不符")
+    width, height = info["width"], info["height"]
+    depth, digest = read_depth_png(image, width, height, units_per_meter)
+    measured = measure_observations(depth, record["objects"], width, height)
+    result = depth_report(record, measured)
+    result.update(video_sha256=info["sha256"], depth_sha256=digest, units_per_meter=units_per_meter)
+    return result
+
+
 def get_frames(db, start, count):
     with closing(connect(db, True)) as con:
         rows = con.execute(
