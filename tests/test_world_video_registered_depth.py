@@ -352,3 +352,68 @@ def test_stripe_grid_survives_a_saved_session_and_keeps_the_center_veto(
     else:
         assert masked["reason"] == "missing_center"
         assert masked["center_valid"] == 0
+
+
+def test_exclusive_grid_matches_brute_force_for_intersections_and_gaps():
+    # Include a box between adjacent samples, touching edges, a thin strip,
+    # and repeated boxes which jointly remove all evidence for one target.
+    boxes = [[0, 0, 101, 79], [4, 0, 1, 79], [101, 0, 6, 79], [6, 4, 1, 60]]
+    boxes += [[25, 10, 15, 30]] * 12
+    depth = np.ones((79, 107), dtype=np.float64)[:, ::-1]
+    depth[::3, ::2] = np.nan
+    depth.setflags(write=False)
+    results = measure_surfaces(depth, boxes, 107, 79)
+    for i, (x, y, w, h) in enumerate(boxes):
+        nx, ny = min(w, 25), min(h, 25)
+        exclusive = []
+        for row in range(ny):
+            for col in range(nx):
+                u = x + (2 * col + 1) * w // (2 * nx)
+                v = y + (2 * row + 1) * h // (2 * ny)
+                if not any(j != i and a <= u < a + c and b <= v < b + d
+                           for j, (a, b, c, d) in enumerate(boxes)):
+                    exclusive.append(depth[v, u])
+        assert results[i]["exclusive"] == len(exclusive)
+        assert results[i]["valid"] == int(np.isfinite(exclusive).sum())
+    json.dumps(results, allow_nan=False)
+
+
+def test_png_band_boundaries_preserve_exact_scale_and_digest(tmp_path):
+    height, width = 707, 801
+    raw = np.arange(height * width, dtype=np.uint16).reshape(height, width)
+    path = tmp_path / "bands.png"
+    Image.fromarray(raw).save(path)
+    depth, digest = read_depth_png(path, width, height, 1234.5)
+    assert depth.dtype == np.float64
+    assert np.array_equal(depth, raw.astype(np.float64) / 1234.5)
+    assert digest == sha256(path.read_bytes()).hexdigest()
+
+
+def test_png_rejects_partial_or_corrupted_end_and_multiple_images(tmp_path):
+    path = tmp_path / "end.png"
+    Image.fromarray(np.ones((7, 8), np.uint16)).save(path)
+    data = path.read_bytes()
+    for bad in (data[:-1], data[:-4], data[:-1] + b"!", data + data):
+        path.write_bytes(bad)
+        with pytest.raises(ValueError):
+            read_depth_png(path, 8, 7, 1000)
+
+
+def test_png_rejects_invalid_dimensions_and_oversize_before_decoding(tmp_path):
+    path = tmp_path / "size.png"
+    for width, height in ((True, 1), (3.0, 5), (1, 0), (np.int16(8192), np.int16(4096))):
+        with pytest.raises(ValueError):
+            read_depth_png(path, width, height, 1000)
+    with path.open("wb") as stream:
+        stream.truncate(64 * 1024 * 1024 + 1)
+    with pytest.raises(ValueError, match="64 MiB"):
+        read_depth_png(path, 1, 1, 1000)
+
+
+def test_ordered_samples_on_a_large_zero_stride_view():
+    import sys
+
+    width = sys.maxsize // 32 + 1
+    depth = np.broadcast_to(np.float32(1), (3, width))
+    boxes = [[0, 0, width, 3], [0, 0, 5 * width // 8, 3]]
+    assert measure_surfaces(depth, boxes, width, 3)[0]["exclusive"] == 27

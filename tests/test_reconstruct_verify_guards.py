@@ -263,3 +263,77 @@ def test_write_report_rejects_nonfinite_json(tmp_path: Path, bad_value: float):
     with pytest.raises(ValueError):
         write_report(out, {"rmse_px": bad_value})
     assert not out.exists()
+
+
+@pytest.mark.parametrize("stride", [1, 2, 3, 8, 100])
+def test_dense_projection_batches_preserve_pixel_centers_and_global_statistics(tmp_path, monkeypatch, stride):
+    from lingshu.world.reconstruct import verify
+
+    poses = _valid_poses()
+    poses["000001.jpg"]["cam_from_world"] = poses["000000.jpg"]["cam_from_world"]
+    poses["000002.jpg"] = dict(poses["000000.jpg"], source_index=2)
+    y, x = np.indices((13, 17))
+    depths = [np.ones(x.shape), 1 + (x + 2 * y) / 100.0, np.full(x.shape, 1.5)]
+    confidence = np.ones(x.shape, dtype=np.float32)
+    mask = (y + x) % 7 != 0
+    for index, depth in enumerate(depths):
+        conf = confidence.copy()
+        if index == 1:
+            # Exclude the same pixels as target of the first pair and source of the next.
+            conf[~mask] = np.nan
+        np.savez(tmp_path / f"{index:06}.npz", depth=depth, confidence=conf)
+
+    sizes = []
+    project = verify._project_batch
+
+    def checked(indices, *args):
+        sizes.append(indices.size)
+        return project(indices, *args)
+
+    monkeypatch.setattr(verify, "_PROJECTION_BATCH", 5)
+    monkeypatch.setattr(verify, "_project_batch", checked)
+    result = dense_cross_view_report(poses, tmp_path, stride=stride)
+    selected = mask & (y % stride == stride // 2) & (x % stride == stride // 2)
+    if not selected.any():
+        assert not sizes and result == {"status": "no_valid_overlap", "pairs": [], "tested_correspondences": 0}
+        return
+
+    assert max(sizes) <= 5
+    if stride == 1:
+        assert min(sizes) > 1  # 221 points must not split into 44 × 5 + 1.
+    errors = [(b[selected] - a[selected]) / b[selected] for a, b in zip(depths, depths[1:])]
+    for pair, expected in zip(result["pairs"], errors, strict=True):
+        assert pair["tested_correspondences"] == expected.size
+        assert pair["median_abs_rel"] == float(np.median(expected))
+        assert pair["p95_abs_rel"] == float(np.quantile(expected, 0.95))
+    combined = np.concatenate(errors).astype(np.float32).astype(np.float64)
+    assert result["tested_correspondences"] == combined.size
+    assert result["median_abs_rel"] == float(np.median(combined))
+    assert result["p95_abs_rel"] == float(np.quantile(combined, 0.95))
+    assert result["within_10_percent_ratio"] == float(np.mean(combined <= 0.10))
+
+
+def test_dense_projection_at_pixel_boundary_matches_unsplit_product(tmp_path, monkeypatch):
+    from lingshu.world.reconstruct import verify
+
+    # The 32,769th projection lands exactly on the edge between columns 0 and 1.
+    rotation = np.array([
+        [-0.2074168461836987, 0.30032039192201204, 0.9310133802019268],
+        [-0.23671952646735056, -0.9388349450830117, 0.25010560105693785],
+        [0.9491797078047347, -0.16851293151205918, 0.2658218843604317],
+    ])
+    poses = {
+        f"{i}.jpg": dict(source_index=i, width=256, height=129,
+                         intrinsics=[[100, 0, 128], [0, 100, 64], [0, 0, 1]],
+                         cam_from_world=np.column_stack((rotation, [0.005 * i, 0, 0])))
+        for i in range(2)
+    }
+    source = np.ones((129, 256))
+    source[-1, 1:] = np.nan
+    target = np.full_like(source, np.nan)
+    target[-1, 1] = 2
+    for i, depth in enumerate((source, target)):
+        np.savez(tmp_path / f"{i}.npz", depth=depth, confidence=np.ones_like(source))
+    split = dense_cross_view_report(poses, tmp_path, stride=1)
+    monkeypatch.setattr(verify, "_PROJECTION_BATCH", source.size)
+    assert split == dense_cross_view_report(poses, tmp_path, stride=1)
