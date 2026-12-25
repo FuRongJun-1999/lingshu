@@ -132,11 +132,49 @@ def image_to_grid(img_arr: np.ndarray, cells_across: int = 48) -> Tuple[np.ndarr
     grid = HexGrid(cells_across, rows, cell, mode="odd_r_offset",
                    origin=(s3 * 0.5, cell))
     out = np.zeros((rows, cells_across, img_arr.shape[2]), dtype=np.float32)
+    # 方形采样窗半径为内切圆半径 √3·s/2。将同尺寸窗合并求均值，浮点
+    # 图像保留原来的像素顺序与累加类型，避免前缀和相减损失精度。
+    rad = max(1, int(s3 * 0.5))
+    channels = img_arr.shape[2]
+    window_bytes = (2 * rad + 1) ** 2 * channels * img_arr.itemsize
+    # sliding_window_view 只建视图，花式索引才复制像素。按批限制复制量，
+    # 极大窗口、小晶格和非常规数组继续使用逐窗实现。
+    batch = min(16384, (1024 * 1024) // max(1, window_bytes))
+    # 取已解析的 Python int，避免 NumPy 窄整型列数参与乘法时溢出。
+    cols = out.shape[1]
+    count = rows * cols
+    if (type(img_arr) is np.ndarray and img_arr.ndim == 3 and channels > 0
+            and img_arr.dtype.kind in "uif" and img_arr.flags.c_contiguous
+            and count >= 64 and batch >= 4):
+        for start in range(0, count, batch):
+            r, q = np.divmod(np.arange(start, min(start + batch, count)), cols)
+            cx, cy = grid.center_px(q, r)
+            x0 = np.maximum(0, (cx - rad).astype(np.intp))
+            y0 = np.maximum(0, (cy - rad).astype(np.intp))
+            widths = np.minimum(W, (cx + rad + 1).astype(np.intp)) - x0
+            heights = np.minimum(H, (cy + rad + 1).astype(np.intp)) - y0
+            # 贴边窗口按裁剪后的真实尺寸分组，不补零，不改变均值分母。
+            for h in np.unique(heights):
+                for w in np.unique(widths):
+                    use = (heights == h) & (widths == w)
+                    if h <= 0 or w <= 0 or not use.any():
+                        continue
+                    windows = np.lib.stride_tricks.sliding_window_view(
+                        img_arr, (h, w), axis=(0, 1)).transpose(0, 1, 3, 4, 2)
+                    patches = windows[y0[use], x0[use]]
+                    # 大 uint8 窗先逐行相加，连续处理整行 RGB，再沿宽度归约。
+                    # 255·h·w 不溢出时两次整数和均精确，最后仍用 float64 除法。
+                    if (img_arr.dtype == np.uint8 and min(h, w) >= 5
+                            and h * w <= (2**32 - 1) // 255):
+                        totals = patches.sum(axis=1, dtype=np.uint32).sum(axis=1, dtype=np.uint32)
+                        out[r[use], q[use]] = totals / (h * w)
+                    else:
+                        out[r[use], q[use]] = patches.reshape(-1, h * w, channels).mean(axis=1)
+                    del patches  # 下一批花式索引分配前释放上一批像素
+        return out, grid
     for r in range(rows):
         for q in range(cells_across):
             cx, cy = grid.center_px(q, r)
-            # cell 采样窗（六边形内切圆近似：方形窗均值；内切圆半径 √3·s/2 = s3/2）
-            rad = max(1, int(s3 * 0.5))
             x0, x1 = int(cx - rad), int(cx + rad + 1)
             y0, y1 = int(cy - rad), int(cy + rad + 1)
             x0c, y0c = max(0, x0), max(0, y0)

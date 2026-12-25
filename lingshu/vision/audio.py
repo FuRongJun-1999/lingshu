@@ -13,6 +13,7 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import wave
 from typing import Any, Dict, Iterator, List, Union
 
@@ -20,6 +21,7 @@ __all__ = ["AudioPerceptionError", "AudioCodecUnavailable", "analyze_wav", "anal
 
 _MAX_DURATION_SECONDS = 3600.0
 _MAX_PCM_BYTES = 64 * 1024 * 1024
+_PCM_BLOCK_BYTES = 64 * 1024
 _MAX_ENVELOPE_POINTS = 1200
 _MAX_SILENCE_INTERVALS = 64
 
@@ -44,22 +46,22 @@ def _finite_number(name: str, value: Any, *, low: float, high: float) -> float:
 
 
 def _pcm_samples(raw: bytes, width: int) -> Iterator[int]:
-    """解码 little-endian PCM 样本；调用方已按 sample width 校验数据长度。"""
+    """解码 wave.readframes 已转为本机字节序的 PCM 样本。"""
     if width == 1:
-        for value in raw:
-            yield value - 128
-    elif width == 2:
-        count = len(raw) // 2
-        yield from struct.unpack("<%dh" % count, raw)
-    elif width == 3:
-        for i in range(0, len(raw), 3):
-            value = raw[i] | (raw[i + 1] << 8) | (raw[i + 2] << 16)
-            yield value - (1 << 24) if value & (1 << 23) else value
-    elif width == 4:
-        count = len(raw) // 4
-        yield from struct.unpack("<%di" % count, raw)
-    else:  # pragma: no cover - format gate prevents this branch
-        raise AudioPerceptionError("不支持的 PCM sample width: %d" % width)
+        return (value - 128 for value in raw)
+    if width == 3:
+        # A signed high byte supplies the sign extension for 24-bit PCM.
+        if sys.byteorder == "big":
+            return (low | (high << 16) for high, low in struct.iter_unpack(">bH", raw))
+        return (low | (high << 16) for low, high in struct.iter_unpack("<Hb", raw))
+    if width in (2, 4):
+        fmt = "h" if width == 2 else "i"
+        # Avoid unpacking the entire window into a tuple of Python integers.
+        if sys.byteorder == "little" and struct.calcsize(fmt) == width:
+            return iter(memoryview(raw).cast(fmt))
+        order = ">" if sys.byteorder == "big" else "<"
+        return (sample for sample, in struct.iter_unpack(order + fmt, raw))
+    raise AudioPerceptionError("不支持的 PCM sample width: %d" % width)
 
 
 def _dbfs(amplitude: float) -> float:
@@ -125,11 +127,16 @@ def analyze_wav(
                 raise AudioPerceptionError("PCM 数据超过 64 MiB 读取上限")
 
             window_frames = max(1, int(round(sample_rate * window_ms / 1000.0)))
-            scale = float(1 << (8 * width - 1))
+            block_frames = max(1, _PCM_BLOCK_BYTES // (channels * width))
+            windows = (frame_count + window_frames - 1) // window_frames
+            stride = (windows + _MAX_ENVELOPE_POINTS - 1) // _MAX_ENVELOPE_POINTS
+            limit = 1 << (8 * width - 1)
+            clip_low, clip_high = -limit, limit - 1
+            scale = float(limit)
             silent_threshold = 10.0 ** (threshold_db / 20.0)
             frame_pos = 0
             silent_frames = 0
-            sample_total = 0
+            sample_total = frame_count * channels
             square_total = 0.0
             peak = 0.0
             clipped = 0
@@ -140,30 +147,34 @@ def analyze_wav(
 
             while frame_pos < frame_count:
                 nframes = min(window_frames, frame_count - frame_pos)
-                raw = reader.readframes(nframes)
-                expected = nframes * channels * width
-                if len(raw) != expected:
-                    raise AudioPerceptionError("WAV 数据截断：期望 %d 字节，实际 %d" % (expected, len(raw)))
+                window_samples = nframes * channels
                 window_sq = 0.0
-                window_samples = 0
-                window_peak = 0.0
-                window_clipped = 0
-                for sample in _pcm_samples(raw, width):
-                    value = sample / scale
-                    magnitude = abs(value)
-                    window_sq += value * value
-                    window_peak = max(window_peak, magnitude)
-                    if sample >= int(scale) - 1 or sample <= -int(scale):
-                        window_clipped += 1
-                    window_samples += 1
-                if window_samples == 0:
-                    raise AudioPerceptionError("WAV 音频帧为空")
+                # Read whole frames in bounded blocks. Accumulate per sample, not
+                # per block, so block boundaries cannot change a silence decision.
+                for offset in range(0, nframes, block_frames):
+                    requested = min(block_frames, nframes - offset)
+                    try:
+                        raw = reader.readframes(requested)
+                    except IndexError as exc:
+                        # wave may fail while byte-swapping a partial sample.
+                        raise AudioPerceptionError("WAV 数据截断：样本不完整") from exc
+                    if len(raw) != requested * channels * width:
+                        actual = offset * channels * width + len(raw)
+                        raise AudioPerceptionError(
+                            "WAV 数据截断：期望 %d 字节，实际 %d" % (window_samples * width, actual)
+                        )
+                    for sample in _pcm_samples(raw, width):
+                        value = sample / scale
+                        window_sq += value * value
+                        magnitude = abs(value)
+                        if magnitude > peak:
+                            peak = magnitude
+                        if sample == clip_low or sample == clip_high:
+                            clipped += 1
                 window_rms = math.sqrt(window_sq / window_samples)
-                envelope.append(_dbfs(window_rms))
+                if frame_pos % (stride * window_frames) == 0:
+                    envelope.append(_dbfs(window_rms))
                 square_total += window_sq
-                sample_total += window_samples
-                peak = max(peak, window_peak)
-                clipped += window_clipped
                 is_silent = window_rms <= silent_threshold
                 if is_silent:
                     silent_frames += nframes
@@ -185,9 +196,7 @@ def analyze_wav(
     except (wave.Error, EOFError, struct.error) as exc:
         raise AudioPerceptionError("无效或不支持的 WAV 文件：%s" % exc) from exc
 
-    stride = max(1, int(math.ceil(len(envelope) / _MAX_ENVELOPE_POINTS)))
-    envelope = envelope[::stride]
-    rms = math.sqrt(square_total / sample_total) if sample_total else 0.0
+    rms = math.sqrt(square_total / sample_total)
     silence_ratio = silent_frames / frame_count
     return {
         "format": "wav-pcm",
