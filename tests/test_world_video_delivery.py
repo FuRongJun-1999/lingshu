@@ -1168,6 +1168,22 @@ def test_desktop_opens_demo_and_shows_analysis_panels(video_backend):
         assert studio.number == track["peak_error"]["frame"] and studio.panel is panel
         buttons["返回观察"].invoke()
         assert studio.panel is None and studio.review_id is None
+
+        assert gui.MODES["复核6.4"] == "hex64-lite"
+        studio.visual_approach()
+        widgets = [root.children["visual_approach"]]
+        for widget in widgets:
+            widgets.extend(widget.winfo_children())
+        controls = {w["text"]: w for w in widgets
+                    if isinstance(w, (gui.tk.Button, gui.ttk.Checkbutton))}
+        status = next(w for w in widgets if isinstance(w, gui.tk.Label))
+        controls["往返移动"].invoke()
+        controls["四步相遇"].invoke()
+        for _ in range(10):
+            controls["推进一帧"].invoke()
+        assert "相机已确认相遇" in status["text"]
+        controls["四步相遇"].invoke()
+        assert "第 0 帧" in status["text"]
     finally:
         root.destroy()
 

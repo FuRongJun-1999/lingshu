@@ -1,0 +1,17 @@
+sequence,split,shared_search,mode,visible,hits,wrong,missing,false_boxes,long_gaps,recovered,stable,window_hits
+ballet,development,0,hex63-lite,1126,686,77,262,195,2,1,1,21
+ballet,development,0,hex64-lite,1126,686,68,262,136,2,1,1,21
+bird1,development,1,hex63-lite,1379,224,774,1057,696,9,0,0,0
+bird1,development,1,hex64-lite,1379,224,774,1057,696,9,0,0,0
+volkswagen,development,1,hex63-lite,5140,4463,629,3435,3124,3,2,0,3
+volkswagen,development,1,hex64-lite,5140,4463,506,3435,2257,3,2,0,3
+car16,development,1,hex63-lite,1992,1969,0,0,0,0,0,0,0
+car16,development,1,hex64-lite,1992,1969,0,0,0,0,0,0,0
+dog,development,1,hex63-lite,1677,315,2,151,0,2,1,0,1
+dog,development,1,hex64-lite,1677,315,1,151,0,2,1,0,1
+rollerman,development,1,hex63-lite,1220,785,432,491,462,1,0,0,0
+rollerman,development,1,hex64-lite,1220,785,432,491,423,1,0,0,0
+person20,holdout,1,hex63-lite,1782,1229,142,0,0,0,0,0,0
+person20,holdout,1,hex64-lite,1782,1229,141,0,0,0,0,0,0
+yamaha,holdout,1,hex63-lite,2303,1809,7,839,380,0,0,0,0
+yamaha,holdout,1,hex64-lite,2303,1809,6,839,366,0,0,0,0

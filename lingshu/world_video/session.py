@@ -18,7 +18,7 @@ from .geometry import MIN_TARGET_SIDE, MIN_VERIFIED_TARGET_SIDE, center
 
 SCHEMA = 1
 NATIVE_MODES = ("native", "native-longterm", "native-verified")
-LITE_MODES = ("hex63-lite", "hex62-lite")
+LITE_MODES = ("hex63-lite", "hex62-lite", "hex64-lite")
 REGION_MODES = ("target", *NATIVE_MODES, *LITE_MODES)
 MIN_INDEXED_RESUME = 96
 
@@ -159,14 +159,21 @@ def summary(db):
     frames=observed=unseen=verified=covered=0
     error=stationary_error=0.
     ids=set()
+    withheld = {}
+    relocalized = 0
     with closing(connect(db,True)) as con:
         for (line,) in con.execute("SELECT record FROM frames ORDER BY n"):
             row=json.loads(line)
             frames+=1
             observed+=len(row["objects"])
+            for item in row.get("withheld", ()):
+                reason = item["reason"]
+                withheld[reason] = withheld.get(reason, 0) + 1
             unseen+=len(row["unseen"])
             for obj in row["objects"]:
                 ids.add(obj["id"])
+                if "relocalization" in obj:
+                    relocalized += 1
                 v=obj["verified"]
                 if v:
                     verified+=1
@@ -176,7 +183,9 @@ def summary(db):
     return dict(frames=frames,tracks=len(ids),observations=observed,unseen_track_frames=unseen,
                 verified=verified,mean_error_px=error/verified if verified else None,
                 mean_hold_error_px=stationary_error/verified if verified else None,
-                empirical_coverage=covered/verified if verified else None)
+                empirical_coverage=covered/verified if verified else None,
+                **({"withheld": withheld} if withheld else {}),
+                **({"relocalized": relocalized} if relocalized else {}))
 
 
 def review_tracks(db, track_id=None, *, stop=None):
@@ -1171,6 +1180,8 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
                 target = RegionTracker(roi_boxes[0], data.get("region"))
         if mode in LITE_MODES:
             from .hextrack import LiteTracker
+            if mode == "hex64-lite" and is_multi:
+                from .target_conflicts import resolve_conflicts, separate_targets
 
             prior = data.get("regions") if is_multi else [data.get("region")]
             if last < 0:
@@ -1182,6 +1193,8 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
             ):
                 raise ValueError("轻量跟踪检查点与帧号或目标数量不符")
             active = [LiteTracker(box, mode, state) for box, state in zip(roi_boxes, prior, strict=True)]
+            if mode == "hex64-lite":
+                by_template = {f"T{i:05d}": tracker for i, tracker in enumerate(active, 1)}
             if is_multi:
                 targets = active
             else:
@@ -1237,7 +1250,7 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
             and len(targets) >= 2
             and (
                 (native and all(tracker._v2 is not None for tracker in targets))
-                or mode == "target"
+                or mode in ("target", "hex64-lite")
             )
         )
         target_pool = (
@@ -1373,7 +1386,26 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
                 readings, shape_audit = detect_shape_regions(frame)
             else:
                 readings = shape_observations(frame)
+            # A withheld hypothesis is auditable, but cannot verify a forecast,
+            # update a trajectory, or masquerade as a measurement after resume.
+            withheld = []
+            if mode == "hex64-lite":
+                if is_multi:
+                    readings, duplicates = separate_targets(frame, readings, world.tracks, n, by_template)
+                    readings, conflicts = resolve_conflicts(readings, world.tracks, n, roi_boxes)
+                    withheld.extend(duplicates)
+                    withheld.extend(conflicts)
+                    for item in withheld:
+                        by_template[item["suppressed"]].visibility.discard_conflict()
+                measured = {r["template_id"] for r in readings}
+                withheld.extend(
+                    dict(tracker.rejection, suppressed=tid)
+                    for tid, tracker in by_template.items()
+                    if tracker.rejection is not None and tid not in measured
+                )
             rec = world.step(n, previous, readings, camera_motion=cam_motion)
+            if withheld:
+                rec["withheld"] = withheld
             if mode == "shape-regions":
                 rec["shape_regions"] = shape_audit
             con.execute("INSERT INTO frames VALUES(?,?)", (n, encode(rec)))
