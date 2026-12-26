@@ -265,6 +265,42 @@ def test_supported_pcm_widths_are_decoded(width, tmp_path):
     assert got["rms_dbfs"] == pytest.approx(got["peak_dbfs"], abs=0.02)
 
 
+@pytest.mark.parametrize("width", [1, 2, 3, 4])
+def test_pcm_extremes_in_short_final_stereo_window(width, tmp_path):
+    limit = 1 << (8 * width - 1)
+    tail = [(-limit, limit - 1), (-limit + 1, limit - 2), (-1, 1)]
+    path = _write_wav(tmp_path / "tail.wav", [(0, 0)] * 10 + tail,
+                      width=width, channels=2, rate=1000)
+    features = analyze_wav(path, window_ms=10)
+    energy = sum((x / limit) ** 2 for frame in tail for x in frame)
+    assert features["energy_envelope_dbfs"] == [-120.0, round(10 * math.log10(energy / 6), 2)]
+    assert features["rms_dbfs"] == round(10 * math.log10(energy / 26), 2)
+    assert features["peak_dbfs"] == 0.0
+    assert features["clipped_sample_ratio"] == round(2 / 26, 8)
+    assert features["silence_intervals"] == [{"start_s": 0.0, "end_s": 0.01}]
+
+
+@pytest.mark.parametrize("width", [1, 2, 3, 4])
+def test_pcm_native_byte_order_and_block_boundaries(width, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    limit = 1 << (8 * width - 1)
+    values = [(-limit, limit - 1), (limit // 3, -1), (-limit // 7, 0)] * 37
+    path = _write_wav(tmp_path / "blocks.wav", values, width=width, channels=2, rate=100)
+    expected = analyze_wav(path, window_ms=1000)
+    # Force many non-window-aligned blocks and a short final window.
+    monkeypatch.setattr(audio_module, "_PCM_BLOCK_BYTES", 43)
+    assert analyze_wav(path, window_ms=1000) == expected
+
+    # wave.readframes swaps multi-byte samples on a big-endian host.
+    big = SimpleNamespace(byteorder="big")
+    monkeypatch.setattr(audio_module, "sys", big)
+    monkeypatch.setattr(wave, "sys", big)
+    assert analyze_wav(path, window_ms=1000) == expected
+    with pytest.raises(AudioPerceptionError, match="截断"):
+        analyze_wav(path.read_bytes()[:-1], window_ms=1000)
+
+
 def test_stereo_clipping_is_reported_without_leaking_file_path(tmp_path):
     path = _write_wav(tmp_path / "private-name.wav", [(32767, -32768)] * 80,
                       width=2, channels=2, rate=8000)

@@ -330,21 +330,21 @@ class VideoWorld:
         interactions = []
         by_id = {obs["id"]: obs for obs in readings}
         ordered = sorted(readings, key=lambda o: o["id"])
-        for i in range(len(ordered)):
-            a = ordered[i]
+        geometry = [(center(o["box"]), max(o["box"][2:])) for o in ordered]
+        for i, a in enumerate(ordered):
             box_a = a["box"]
-            ca = center(box_a)
+            ca, side_a = geometry[i]
             ta = self.tracks[a["id"]]
             for j in range(i + 1, len(ordered)):
-                b = ordered[j]
-                box_b = b["box"]
-                cb = center(box_b)
-                tb = self.tracks[b["id"]]
-                overlap = iou(box_a, box_b)
+                cb, side_b = geometry[j]
                 dist = math.dist(ca, cb)
-                near_limit = 0.75 * (max(box_a[2:]) + max(box_b[2:]))
-                if overlap <= 0.0 and dist > near_limit:
+                # Overlap implies distance <= sum of half-diagonals, at most
+                # sqrt(2)/2 times the sum of the longer sides. Far pairs need no IoU.
+                if dist > 0.75 * (side_a + side_b):
                     continue
+                b = ordered[j]
+                tb = self.tracks[b["id"]]
+                overlap = iou(box_a, b["box"])
                 # Closing speed if both were observed on the previous frame.
                 closing = None
                 if (

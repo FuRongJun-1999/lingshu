@@ -140,6 +140,7 @@ STDLIB_ALLOWED = frozenset({
     "concurrent",  # native video tracking uses concurrent.futures
     "lzma",  # HexTrack packed ONNX metadata and controller tables (stdlib)
     "zlib",  # world_video camera ego-motion checkpoint compression (stdlib)
+    "bisect",  # registered_depth uses bisect_left for occlusion bounds
 })
 # (b) 已知第三方依赖（pyproject extras 声明；显式列出 + 理由）
 THIRD_PARTY_ALLOWED = frozenset({

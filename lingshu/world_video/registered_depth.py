@@ -4,6 +4,7 @@ The caller supplies Z in metres on the RGB pixel grid. Never infer units or
 alignment from the values, and never treat a box as an instance mask.
 """
 
+from bisect import bisect_left
 from numbers import Integral
 
 import numpy as np
@@ -48,7 +49,10 @@ def _measure(depth_m, boxes, i, obj):
     elif "bars" in evidence or str(obj.get("label", "")).startswith("stripe|"):
         # With only pitch and bar count the gaps cannot be reconstructed.
         return dict(stats, reason="missing_color_grid")
+    # Samples are sorted on each axis. A half-open rectangle covers exactly
+    # one contiguous slice of each, including when it lies between samples.
     free = foreground.copy()
+    x_coords, y_coords = xs.tolist(), ys.tolist()
     for j, (left, top, width, height) in enumerate(boxes):
         if (
             i == j
@@ -58,12 +62,17 @@ def _measure(depth_m, boxes, i, obj):
             or top + height <= y
         ):
             continue
-        shared_x = (left <= xs) & (xs < left + width)
-        shared_y = (top <= ys) & (ys < top + height)
-        free &= ~(shared_y[:, None] & shared_x)
-    pixels = depth_m[np.ix_(ys, xs)].astype(np.float64)
-    valid = free & np.isfinite(pixels) & (pixels > 0)
-    n, available = int(valid.sum()), int(free.sum())
+        x0, x1 = bisect_left(x_coords, left), bisect_left(x_coords, left + width)
+        y0, y1 = bisect_left(y_coords, top), bisect_left(y_coords, top + height)
+        free[y0:y1, x0:x1] = False
+        # In crowded frames the remaining boxes cannot restore a sample.
+        # Check periodically to avoid a full reduction per intersection.
+        if (j + 1) % 8 == 0 and not free.any():
+            return dict(stats, exclusive=0, valid=0, reason="insufficient_exclusive_pixels")
+    pixels = depth_m[ys[:, None], xs].astype(np.float64, copy=False)
+    finite_positive = np.isfinite(pixels) & (pixels > 0)
+    valid = free & finite_positive
+    n, available = int(np.count_nonzero(valid)), int(np.count_nonzero(free))
     stats.update(exclusive=available, valid=n)
 
     if available < max(24, 0.08 * free.size):
@@ -85,11 +94,11 @@ def _measure(depth_m, boxes, i, obj):
     close = errors <= tolerance
     share = float(weights[close].sum() / mass[-1])
     stats.update(
-        support=int(close.sum()),
+        support=int(np.count_nonzero(close)),
         weight_share=round(min(1.0, share), 6),
         tolerance_m=tolerance,
     )
-    if close.sum() < 16 or share < 0.56:
+    if stats["support"] < 16 or share < 0.56:
         return dict(stats, reason="mixed_depth")
     rows, cols = np.nonzero(valid)
     x_span = (int(np.ptp(xs[cols[close]])) + 1) / w
@@ -100,7 +109,7 @@ def _measure(depth_m, boxes, i, obj):
     # A loose box can leave only the background in the exclusive part. Use
     # the central 60% of each side (including shared pixels) only as a veto.
     core = (np.abs(v[:, None]) <= 0.6) & (np.abs(u) <= 0.6)
-    local = pixels[core & foreground & np.isfinite(pixels) & (pixels > 0)]
+    local = pixels[core & foreground & finite_positive]
     stats["center_valid"] = int(local.size)
     if local.size < 8:
         return dict(stats, reason="missing_center")
@@ -204,25 +213,57 @@ def read_depth_png(path, width, height, units_per_meter):
         or not math.isfinite(65535.0 / units_per_meter)
     ):
         raise ValueError("每米单位数必须是可换算的有限正数")
-    limit = 64 * 1024 * 1024
+    if any(isinstance(v, bool) or not isinstance(v, Integral) or v < 1 for v in (width, height)):
+        raise ValueError("深度图尺寸须为正整数")
+    width, height = int(width), int(height)
+    if width * height > 4096**2:
+        raise ValueError("深度 PNG 不能超过 4096² 个像素")
     with Path(path).open("rb") as source:
-        data = source.read(limit + 1)
-    if len(data) > limit or width * height > 4096**2:
-        raise ValueError("深度 PNG 不能超过 64 MiB 或 4096² 个像素")
-    # The PNG header distinguishes the original channel type and bit depth
-    # before any decoder conversion, including RGB or 8-bit grayscale inputs.
+        # A fixed 64 MiB read request can transiently allocate that much
+        # even for a small PNG. Check the opened file, then bound the read.
+        size = source.seek(0, 2)
+        if size > 64 * 1024 * 1024:
+            raise ValueError("深度 PNG 不能超过 64 MiB")
+        source.seek(0)
+        data = source.read(size + 1)
+        if len(data) != size:
+            raise ValueError("读取时深度 PNG 长度发生变化")
+    # Verify the original channel type before any decoder conversion.
     if data[12:16] != b"IHDR" or data[24:26] != bytes([16, 0]):
         raise ValueError("深度图须为单通道 16 位 PNG")
+    # Pillow's PNG verify stops at the IEND header, before its CRC.
+    if not data.endswith(b"\0\0\0\0IEND\xaeB\x60\x82"):
+        raise ValueError("深度 PNG 结束块缺失或损坏")
     try:
-        with Image.open(BytesIO(data), formats=["PNG"]) as image:
-            if image.size != (width, height) or image.n_frames != 1:
-                raise ValueError("深度图须为与视频同尺寸的单帧图像")
-            image.verify()
-        with Image.open(BytesIO(data), formats=["PNG"]) as image:
-            pixels = np.asarray(image)
-            if pixels.dtype != np.uint16 or pixels.ndim != 2:
-                raise ValueError("深度图须为单通道 16 位 PNG")
-            depth = pixels.astype(np.float64) / units_per_meter
+        with BytesIO(data) as stream:
+            with Image.open(stream, formats=["PNG"]) as image:
+                if image.size != (width, height) or image.n_frames != 1:
+                    raise ValueError("深度图须为与视频同尺寸的单帧图像")
+                image.verify()
+                if stream.tell() < len(data) - 4:
+                    raise ValueError("深度 PNG 结束块后存在额外数据")
+            stream.seek(0)
+            with Image.open(stream, formats=["PNG"]) as image:
+                image.load()
+                digest = hashlib.sha256(data).hexdigest()
+                del data
+                stream.close()
+                depth = _to_metres(image, units_per_meter)
     except (Image.DecompressionBombError, SyntaxError, OSError) as exc:
         raise ValueError("无法读取深度 PNG") from exc
-    return depth, hashlib.sha256(data).hexdigest()
+    return depth, digest
+
+
+def _to_metres(image, units_per_meter):
+    """Export uint16 in bands into the final float64 result."""
+    width, height = image.size
+    depth = np.empty((height, width), dtype=np.float64)
+    rows = max(1, 262_144 // width)
+    for y in range(0, height, rows):
+        stop = min(y + rows, height)
+        band = image if rows >= height else image.crop((0, y, width, stop))
+        pixels = np.asarray(band)
+        if pixels.dtype != np.uint16 or pixels.ndim != 2:
+            raise ValueError("深度图须为单通道 16 位 PNG")
+        np.divide(pixels, units_per_meter, out=depth[y:stop], dtype=np.float64)
+    return depth

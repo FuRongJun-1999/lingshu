@@ -57,6 +57,16 @@ def _finite_pos(pos) -> bool:
     本笔新增的 `confidence` / `max_obs_dt` 读数同样不能把它报成合法读数。
     非法/不可解包/布尔输入 ⇒ False（**拒绝**，不是静默放过）。
     """
+    # Camera histories store native float triples. This check runs repeatedly
+    # for each pair sharing an endpoint. Avoid a list copy and a generator on
+    # this path only. Subclasses and other iterables keep the conversion rules
+    # below, including rejection of bool and out-of-range integers.
+    if type(pos) is tuple or type(pos) is list:
+        if len(pos) != 3:
+            return False
+        x, y, z = pos
+        if type(x) is float and type(y) is float and type(z) is float:
+            return math.isfinite(x) and math.isfinite(y) and math.isfinite(z)
     if isinstance(pos, (str, bytes, bytearray)):
         return False
     try:

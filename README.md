@@ -48,12 +48,14 @@
 
 视频世界模型工作台（初版 Demo）支持导入本地视频、框选跟踪、回看和关系推演。“视觉行动”可在标定的模拟场景中选中目标轨迹，向它走一步，用下一帧核验距离。首次运行请按说明准备模型和实拍示例会话。[工作台使用说明](docs/world_video_studio.md)
 
-轻量框选首选 **HexTrack V6.3**，支持离线 CPU 推理、多目标和断点续跑。与 V6.2 回退模式共享模型，两个版本合计不到 10 MB。[运行示例](docs/world_video_studio.md#轻量框选) · [129 段配对实测](docs/testing/world-video-native/hextrack-lite.md)
+轻量框选首选 **HexTrack V6.3**，支持离线 CPU 推理、多目标和断点续跑。可选 **V6.4** 在输出前复核目标可见性，记录暂缓采信的原因。三版共用轻量模型。[运行示例](docs/world_video_studio.md#轻量框选) · [V6.2 与 V6.3 的 129 段实测](docs/testing/world-video-native/hextrack-lite.md) · [V6.4 的 8 段复核与局限](docs/testing/world-video-native/hextrack-visibility.md)
+
+[身体库 CPU 对照](docs/testing/body-perception-runtime.md)覆盖蜂窝图像采样、WAV 解码、视频目标关系和模拟视觉行动。工作台与 [DSH 身体桥](bridges/dsh/README.md) 均可选用四步相遇策略。
 
 自研视频跟踪器的 v12 HexTrackV2 遮挡核验、断点续跑和 129 段 VOT / DAVIS 2017 复测见[评测报告](docs/testing/world-video-native/verified-v12.md)。
 
 身体侧模块化导出 v0.1 已入仓——**`lingshu` Python 包**（core 存算一体 15 件 ·
-world 世界模型 115 件（含子包） · nn 自研神经网络 16 件 · gen 图像生成 7 件 · vision 视觉/音频感知 5 件 · world_video 视频工作台 19 件）：
+world 世界模型 115 件（含子包） · nn 自研神经网络 16 件 · gen 图像生成 7 件 · vision 视觉/音频感知 5 件 · world_video 视频工作台 21 件）：
 
 ```bash
 pip install -e .             # 轻核：core 纯标准库，零依赖可跑

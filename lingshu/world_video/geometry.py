@@ -1,5 +1,7 @@
 """Operations on half-open (x, y, width, height) boxes in source pixels."""
 
+import sys
+
 MIN_TARGET_SIDE = 8
 MIN_VERIFIED_TARGET_SIDE = 5
 
@@ -16,7 +18,12 @@ def sample_axis(start, length):
     import numpy as np
 
     count = min(length, 25)
-    return start + (2 * np.arange(count) + 1) * length // (2 * count)
+    # Even a zero-stride view can have a huge logical width. Keep the
+    # intermediate product exact so that sampled coordinates stay sorted.
+    if length > sys.maxsize // 49:
+        return np.array([int(start) + (2 * i + 1) * int(length) // (2 * count)
+                         for i in range(count)], dtype=np.intp)
+    return start + (2 * np.arange(count, dtype=np.intp) + 1) * length // (2 * count)
 
 
 def center(box):

@@ -11,7 +11,7 @@
     `newer`——一次坏读数不再丢掉两侧有限观测的真实方向。
 不做：不改 `MAX_TRAIL`/`MAX_TREES` 等既有边界声明（#719/#701 已披露）。
 """
-from lingshu.world.motion import (ObservationWindow, recent_direction,
+from lingshu.world.motion import (ObservationWindow, recent_direction, _finite_pos,
                                   _motion_rows)
 from lingshu.world.voxel_world import VoxelWorld
 
@@ -54,6 +54,24 @@ def test_window_points_readout_finite_only():
     d = ObservationWindow(_mixed_history(), 3).motion_detail('e')
     assert d["nonfinite_points"] >= 0     # 坏读数如实带出（不静默）
     assert d["window_points"] == 1        # [有限, NaN] ⇒ 有限可用证据 1 点
+
+
+def test_camera_triples_check_all_axes_and_keep_general_conversion_rules():
+    class NonfiniteFloat(float):
+        def __float__(self):
+            return float("nan")
+
+    for container in (list, tuple):
+        for axis in range(3):
+            triple = [-0.0, 1.5, 1e308]
+            assert _finite_pos(container(triple)) is True
+            for invalid in (float("nan"), float("inf"), -float("inf"), True, 10**1000, NonfiniteFloat(1)):
+                triple[axis] = invalid
+                assert _finite_pos(container(triple)) is False
+        assert _finite_pos(container([1, "1.5", 0.0])) is True
+        assert _finite_pos(container([1.0, 1.5])) is False
+        assert _finite_pos(container([1.0, 1.5, 2.0, 3.0])) is False
+    assert _finite_pos(iter([1.0, 1.5, 2.0])) is True
 
 
 # ---- 现象三：recent_direction 遇坏读数重置 ----

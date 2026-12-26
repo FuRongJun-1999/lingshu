@@ -2,10 +2,12 @@
 
 import csv
 import hashlib
+import heapq
 import json
 import math
 import os
 import sqlite3
+import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
@@ -13,12 +15,12 @@ from pathlib import Path
 
 from lingshu.world import physics as world_physics
 from lingshu.world.forecast_evaluation import ForecastComparison
-from .engine import VideoWorld
+from .engine import FORECAST_MODES, VideoWorld
 from .geometry import MIN_TARGET_SIDE, MIN_VERIFIED_TARGET_SIDE, center
 
 SCHEMA = 1
 NATIVE_MODES = ("native", "native-longterm", "native-verified")
-LITE_MODES = ("hex63-lite", "hex62-lite")
+LITE_MODES = ("hex63-lite", "hex62-lite", "hex64-lite")
 REGION_MODES = ("target", *NATIVE_MODES, *LITE_MODES)
 MIN_INDEXED_RESUME = 96
 
@@ -159,14 +161,21 @@ def summary(db):
     frames=observed=unseen=verified=covered=0
     error=stationary_error=0.
     ids=set()
+    withheld = {}
+    relocalized = 0
     with closing(connect(db,True)) as con:
         for (line,) in con.execute("SELECT record FROM frames ORDER BY n"):
             row=json.loads(line)
             frames+=1
             observed+=len(row["objects"])
+            for item in row.get("withheld", ()):
+                reason = item["reason"]
+                withheld[reason] = withheld.get(reason, 0) + 1
             unseen+=len(row["unseen"])
             for obj in row["objects"]:
                 ids.add(obj["id"])
+                if "relocalization" in obj:
+                    relocalized += 1
                 v=obj["verified"]
                 if v:
                     verified+=1
@@ -176,7 +185,9 @@ def summary(db):
     return dict(frames=frames,tracks=len(ids),observations=observed,unseen_track_frames=unseen,
                 verified=verified,mean_error_px=error/verified if verified else None,
                 mean_hold_error_px=stationary_error/verified if verified else None,
-                empirical_coverage=covered/verified if verified else None)
+                empirical_coverage=covered/verified if verified else None,
+                **({"withheld": withheld} if withheld else {}),
+                **({"relocalized": relocalized} if relocalized else {}))
 
 
 def review_tracks(db, track_id=None, *, stop=None):
@@ -226,6 +237,15 @@ def review_forecasts(db, track_id=None, *, start=0, end=None):
         return _review_forecasts(con, _session_info(con), track_id, start=start, end=end)
 
 
+def _score_previous(scores, previous, objects, consecutive):
+    for eid, forecast in previous.items():
+        if consecutive and eid in objects:
+            scores.verify(forecast["mode"], forecast["next_xy"],
+                          center(forecast["box"]), center(objects[eid]["box"]))
+        else:
+            scores.miss(forecast["mode"], "unobserved")
+
+
 def _review_forecasts(con, info, track_id=None, *, start=0, end=None):
     scores = ForecastComparison("pixels")
     last = info["last_frame"]
@@ -240,12 +260,7 @@ def _review_forecasts(con, info, track_id=None, *, start=0, end=None):
                                  (start, min(end + 1, last))):
         objects = {o["id"]: o for o in json.loads(record)["objects"]
                    if track_id is None or o["id"] == track_id}
-        for eid, forecast in previous.items():
-            if n == previous_frame + 1 and eid in objects:
-                scores.verify(forecast["mode"], forecast["next_xy"],
-                              center(forecast["box"]), center(objects[eid]["box"]))
-            else:
-                scores.miss(forecast["mode"], "unobserved")
+        _score_previous(scores, previous, objects, previous_frame == n - 1)
         previous = objects if n <= end else {}
         previous_frame = n
 
@@ -470,6 +485,7 @@ def _review_physics(
     end=None,
     horizon=5,
     pixels_per_meter=None,
+    on_frame=None,
 ):
     last = info["last_frame"]
     if end is None:
@@ -483,17 +499,19 @@ def _review_physics(
     world_from_frame = identity
     ego_active = False
     cam_epoch = 0
-    frame_transforms = {}
     ego_frames_used = 0
-    segments_by_track = {}
+    current_segments = {}
+    best_segments = {}
     labels_by_track = {}
-    obs_world_by_frame = {}
+    future_obs = {}
 
     query_end = min(end + horizon, last)
     for n, line in con.execute(
         "SELECT n, record FROM frames WHERE n BETWEEN ? AND ? ORDER BY n", (start, query_end)
     ):
         row = json.loads(line)
+        if on_frame is not None:
+            on_frame(n, row)
         pts = row.get("time")
         cam = row.get("camera") if ego_compensated else None
         broke_camera = False
@@ -516,7 +534,6 @@ def _review_physics(
                 ego_active = False
                 broke_camera = True
                 cam_epoch += 1
-        frame_transforms[n] = list(world_from_frame)
 
         for obj in row.get("objects", []):
             eid = obj["id"]
@@ -524,24 +541,30 @@ def _review_physics(
                 continue
             loc = center(obj["box"])
             wx, wy = _apply_affine_2x3(world_from_frame, loc)
-            obs_world_by_frame[(eid, n)] = (cam_epoch, wx, wy)
+            # The winning segment can end inside the fit window. Remember
+            # its horizon sample even if the next segment is shorter.
+            best = best_segments.get(eid)
+            if best is not None and n == best[1][-1][0] + horizon:
+                future_obs[eid] = (cam_epoch, wx, wy)
             if n > end:
                 continue
             labels_by_track[eid] = obj["label"]
-            segs = segments_by_track.setdefault(eid, [])
-            if not segs or broke_camera or segs[-1][1][-1][0] != n - 1:
-                segs.append((cam_epoch, [(n, pts, wx, wy)]))
-            else:
-                segs[-1][1].append((n, pts, wx, wy))
+            segment = current_segments.get(eid)
+            if segment is None or broke_camera or segment[-1][0] != n - 1:
+                segment = current_segments[eid] = []
+            segment.append((n, pts, wx, wy))
+            # Longest wins, latest wins ties. A new end invalidates the
+            # previous horizon sample, including when a segment grows.
+            if best is None or len(segment) >= len(best[1]):
+                best_segments[eid] = (cam_epoch, segment)
+                future_obs.pop(eid, None)
 
     if track_id is not None and track_id not in labels_by_track:
         raise ValueError(f"指定区间内没有目标 {track_id}")
 
     tracks_out = {}
     for eid in sorted(labels_by_track):
-        best_epoch, best_seg = max(
-            segments_by_track[eid], key=lambda item: (len(item[1]), item[1][-1][0])
-        )
+        best_epoch, best_seg = best_segments[eid]
         fit = _fit_track_physics(
             best_seg, height, fps, horizon=horizon, pixels_per_meter=pixels_per_meter
         )
@@ -550,8 +573,8 @@ def _review_physics(
         if target_frame is not None and fit["predicted_world_xy"] is not None:
             if target_frame > last:
                 future_check = {"status": "beyond_end" if info["complete"] else "pending", "target_frame": target_frame}
-            elif (eid, target_frame) in obs_world_by_frame:
-                obs_epoch, obs_wx, obs_wy = obs_world_by_frame[(eid, target_frame)]
+            elif eid in future_obs:
+                obs_epoch, obs_wx, obs_wy = future_obs[eid]
                 if obs_epoch != best_epoch:
                     future_check = {"status": "camera_break", "target_frame": target_frame}
                 else:
@@ -731,6 +754,23 @@ def _resolve_memory_engine(memory):
     raise TypeError("memory 必须是 SpacetimeMemoryEngine 实例或数据库路径")
 
 
+def _sample_count(value):
+    if type(value) is int and value > 0:
+        return value
+    if type(value) is float and value.is_integer() and value > 0:
+        return int(value)
+    return 0
+
+
+def _recommended_mode(errors):
+    motion = {k: v for k, v in errors.items() if k in FORECAST_MODES and k not in ("hold", "ensemble")}
+    if "hold" in errors and motion:
+        best = min(motion, key=motion.get)
+        if motion[best] + 0.15 < 0.92 * errors["hold"]:
+            return best
+    return "hold"
+
+
 def load_memory_priors(memory, *, mode=None):
     """Read verified forecast calibration priors from SpacetimeMemoryEngine."""
     engine, owned = _resolve_memory_engine(memory)
@@ -743,47 +783,50 @@ def load_memory_priors(memory, *, mode=None):
             matched = [n for n in nodes if mode_tag in (n.tags or [])]
             if matched:
                 nodes = matched
-        mode_weighted = {}
-        mode_counts = {}
-        cov_sum = 0.0
-        cov_weight = 0.0
+        means, counts = {}, {}
+        coverage_mean = 0.0
+        coverage_count = 0
         used = 0
         for node in nodes:
-            coords = node.spatial_coordinates if isinstance(node.spatial_coordinates, dict) else None
-            if not coords:
+            coords = node.spatial_coordinates
+            if not isinstance(coords, dict):
                 continue
-            verified = coords.get("verified", 0)
-            if not isinstance(verified, (int, float)) or verified <= 0:
+            verified = _sample_count(coords.get("verified"))
+            if not verified:
                 continue
-            used += 1
-            m_err = coords.get("mode_errors")
-            if isinstance(m_err, dict):
-                for m_name, val in m_err.items():
-                    if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val)) and float(val) >= 0:
-                        mode_weighted[m_name] = mode_weighted.get(m_name, 0.0) + float(val) * verified
-                        mode_counts[m_name] = mode_counts.get(m_name, 0.0) + verified
+            contributed = False
+            errors = coords.get("mode_errors")
+            # Pre-count receipts only recorded one weight for the entire session.
+            samples = coords.get("mode_counts")
+            if isinstance(errors, dict) and (samples is None or isinstance(samples, dict)):
+                for name, value in errors.items():
+                    if name not in FORECAST_MODES or type(value) not in (int, float):
+                        continue
+                    if not 0 <= value <= sys.float_info.max:
+                        continue
+                    count = verified if samples is None else _sample_count(samples.get(name))
+                    if not count:
+                        continue
+                    # Weight each predictor by its own paired observations.
+                    # The running mean avoids multiplying a large error by a count.
+                    total = counts.get(name, 0) + count
+                    old = means.get(name, 0.0)
+                    means[name] = old + (value - old) * (count / total)
+                    counts[name] = total
+                    contributed = True
             cov = coords.get("empirical_coverage")
-            if isinstance(cov, (int, float)) and not isinstance(cov, bool) and math.isfinite(float(cov)):
-                cov_sum += float(cov) * verified
-                cov_weight += verified
-        if used == 0:
+            if type(cov) in (int, float) and 0 <= cov <= 1:
+                coverage_count += verified
+                coverage_mean += (cov - coverage_mean) * (verified / coverage_count)
+                contributed = True
+            used += int(contributed)
+        if not used:
             return None
-        mode_errors = {
-            k: round(mode_weighted[k] / mode_counts[k], 5)
-            for k in sorted(mode_weighted)
-            if mode_counts.get(k, 0) > 0
-        }
+        mode_errors = {k: round(means[k], 5) for k in sorted(means)}
         radius_scale = 1.0
-        if cov_weight > 0:
-            avg_cov = cov_sum / cov_weight
-            radius_scale = round(max(0.80, min(1.45, 1.0 + 0.5 * (0.85 - avg_cov))), 4)
-        recommended = "hold"
-        if "hold" in mode_errors:
-            motion = {k: v for k, v in mode_errors.items() if k not in ("hold", "ensemble")}
-            if motion:
-                best = min(motion, key=motion.get)
-                if motion[best] + 0.15 < 0.92 * mode_errors["hold"]:
-                    recommended = best
+        if coverage_count:
+            radius_scale = round(max(0.80, min(1.45, 1.0 + 0.5 * (0.85 - coverage_mean))), 4)
+        recommended = _recommended_mode(mode_errors)
         return {
             "mode_errors": mode_errors,
             "recommended_mode": recommended,
@@ -804,7 +847,7 @@ def _checked_radius(previous, obj, frame):
     radius = previous.get("radius_px")
     recorded = evidence.get("error_px")
     for value in (radius, recorded):
-        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        if type(value) not in (int, float) or not 0 <= value <= sys.float_info.max:
             return None
     # Older frames lack the three explicit receipt fields. Their same-track
     # predecessor still holds the original forecast and radius.
@@ -820,55 +863,65 @@ def _checked_radius(previous, obj, frame):
     return error, radius
 
 
-def sync_memory(db, memory, *, source="world_video"):
-    """Commit verified video forecast residuals, causal occlusions, and surprise gap into SpacetimeMemoryEngine."""
-    from lingshu.core.core import ConditionSpace
-
-    db_path = Path(db).resolve()
+def _memory_snapshot(con, info, session_key):
+    """Score one ordered pass, retaining only the episodes that will be written."""
     verified = covered = unqualified = 0
     surprises = []
     occlusions = []
     overlaps = []
     seen_occ_pairs = set()
     seen_ov_pairs = set()
-    with closing(connect(db_path, True)) as con:
-        # 同一读事务固定元数据、复盘及统计，避免并行续跑混入新帧。
-        con.execute("BEGIN")
-        info = _session_info(con)
-        fc = _review_forecasts(con, info)
-        trk = _review_tracks(con)
-        phys = _review_physics(con, info) if info["last_frame"] >= 0 else {"tracks": {}}
-        previous, last_frame = {}, None
-        for n, line in con.execute("SELECT n, record FROM frames ORDER BY n"):
-            row = json.loads(line)
-            objects = row.get("objects", [])
-            for obj in objects:
-                if obj.get("verified") is None:
-                    continue
-                issued = previous.get(obj["id"]) if last_frame == n - 1 else None
-                pair = _checked_radius(issued, obj, n)
-                if pair is None:
-                    unqualified += 1
-                    continue
-                error, radius = pair
-                verified += 1
-                if error <= radius:
-                    covered += 1
-                else:
-                    surprises.append((error, n, obj["id"], obj["label"], radius))
-            previous, last_frame = {obj["id"]: obj for obj in objects}, n
-            for eid, lat in (row.get("latent") or {}).items():
-                occ_by = lat.get("occluded_by")
-                if occ_by and (occ_by, eid) not in seen_occ_pairs:
-                    seen_occ_pairs.add((occ_by, eid))
-                    occlusions.append((n, occ_by, eid, lat.get("gap_frames", 1)))
-            for inter in row.get("interactions") or []:
-                if inter.get("relation") == "overlapping" and inter.get("front_id"):
-                    key = (inter["front_id"], inter["back_id"])
-                    if key not in seen_ov_pairs:
-                        seen_ov_pairs.add(key)
-                        overlaps.append((n, inter["front_id"], inter["back_id"], inter.get("overlap_iou", 0.0)))
+    scores = ForecastComparison("pixels")
+    previous, last_frame = {}, None
 
+    def collect(n, row):
+        nonlocal previous, last_frame, verified, covered, unqualified
+        objects = row["objects"]
+        current = {obj["id"]: obj for obj in objects}
+        consecutive = last_frame == n - 1
+        _score_previous(scores, previous, current, consecutive)
+        for obj in objects:
+            if obj.get("verified") is None:
+                continue
+            issued = previous.get(obj["id"]) if consecutive else None
+            pair = _checked_radius(issued, obj, n)
+            if pair is None:
+                unqualified += 1
+                continue
+            error, radius = pair
+            verified += 1
+            if error <= radius:
+                covered += 1
+            else:
+                event = (error, n, obj["id"], obj["label"], radius)
+                if len(surprises) < 2:
+                    heapq.heappush(surprises, event)
+                else:
+                    heapq.heappushpop(surprises, event)
+        previous, last_frame = current, n
+        for eid, lat in (row.get("latent") or {}).items():
+            if len(occlusions) == 3:
+                break
+            occ_by = lat.get("occluded_by")
+            if occ_by and (occ_by, eid) not in seen_occ_pairs:
+                seen_occ_pairs.add((occ_by, eid))
+                occlusions.append((n, occ_by, eid, lat.get("gap_frames", 1)))
+        for inter in row.get("interactions") or []:
+            if len(overlaps) == 2:
+                break
+            if inter.get("relation") == "overlapping" and inter.get("front_id"):
+                key = (inter["front_id"], inter["back_id"])
+                if key not in seen_ov_pairs:
+                    seen_ov_pairs.add(key)
+                    overlaps.append((n, inter["front_id"], inter["back_id"], inter.get("overlap_iou", 0.0)))
+
+    # Share a single ordered decode across physics, forecasts and events.
+    phys = _review_physics(con, info, on_frame=collect)
+    tracks = phys["tracks"]
+    for forecast in previous.values():
+        scores.miss(forecast["mode"], "beyond_end" if info["complete"] else "pending")
+
+    fc = scores.report()
     overall = fc["overall"]
     coverage = (covered / verified) if verified else None
     mode_errors = {
@@ -876,41 +929,94 @@ def sync_memory(db, memory, *, source="world_video"):
         for m, stats in fc["by_group"].items()
         if stats["verified"] > 0 and stats["mean_error"] is not None
     }
+    mode_counts = {m: fc["by_group"][m]["verified"] for m in mode_errors}
     if "hold" not in mode_errors and overall["mean_hold_error"] is not None:
         mode_errors["hold"] = round(overall["mean_hold_error"], 5)
-    recommended = "hold"
-    if "hold" in mode_errors:
-        motion = {k: v for k, v in mode_errors.items() if k not in ("hold", "ensemble")}
-        if motion:
-            best = min(motion, key=motion.get)
-            if motion[best] + 0.15 < 0.92 * mode_errors["hold"]:
-                recommended = best
+        mode_counts["hold"] = overall["verified"]
+    recommended = _recommended_mode(mode_errors)
     radius_scale = (
         round(max(0.80, min(1.45, 1.0 + 0.5 * (0.85 - coverage))), 4)
         if coverage is not None
         else 1.0
     )
 
-    # 使用会话设置而不是文件名；复制或重试同一快照仍命中同一键。
-    identity = {key: info.get(key) for key in
-                ("schema", "sha256", "mode", "roi", "priors", "last_frame")}
-    encoded = json.dumps(identity, sort_keys=True, allow_nan=False, separators=(",", ":"))
-    session_key = "wv2:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-    engine, owned = _resolve_memory_engine(memory)
-    try:
-        existing = engine.store.get_nodes_by_tag(session_key, limit=1)
-        if existing:
-            return {
-                "session_key": session_key,
-                "skipped_duplicate": True,
-                "calibration_node_id": existing[0].id,
-                "episode_nodes": [],
-                "info_gap_recorded": None,
-                "empirical_coverage": coverage,
-                "unqualified_radius_checks": unqualified,
-                "recommended_mode": recommended,
-                "radius_scale": radius_scale,
-            }
+    cal_coords = {
+        "session_key": session_key,
+        "mode": info["mode"],
+        "frames": info["last_frame"] + 1,
+        "tracks": len(tracks),
+        "verified": verified,
+        "mean_error_px": overall["mean_error"],
+        "mean_hold_error_px": overall["mean_hold_error"],
+        "skill_vs_hold": overall["skill_vs_hold"],
+        "empirical_coverage": coverage,
+        "unqualified_radius_checks": unqualified,
+        "mode_counts": mode_counts,
+        "mode_errors": mode_errors,
+        "recommended_mode": recommended,
+        "radius_scale": radius_scale,
+    }
+    return cal_coords, phys, occlusions, overlaps, surprises
+
+
+def _calibration(engine, key):
+    # Episodes share the key and their importance can change after recall.
+    return next((node for node in engine.store.get_nodes_by_tag(key, limit=50)
+                 if "forecast_calibration" in (node.tags or ())), None)
+
+
+def _duplicate_receipt(key, node, coords):
+    return {
+        "session_key": key,
+        "skipped_duplicate": True,
+        "calibration_node_id": node.id,
+        "episode_nodes": [],
+        "info_gap_recorded": None,
+        "empirical_coverage": coords["empirical_coverage"],
+        "unqualified_radius_checks": coords["unqualified_radius_checks"],
+        "recommended_mode": coords["recommended_mode"],
+        "radius_scale": coords["radius_scale"],
+    }
+
+
+def sync_memory(db, memory, *, source="world_video"):
+    """Commit verified video forecast residuals, causal occlusions, and surprise gap into SpacetimeMemoryEngine."""
+    from lingshu.core.core import ConditionSpace
+
+    db_path = Path(db).resolve()
+    with ExitStack() as resources:
+        with closing(connect(db_path, True)) as con:
+            con.execute("BEGIN")
+            info = _session_info(con)
+            # 使用会话设置而不是文件名；复制或重试同一快照仍命中同一键。
+            identity = {key: info.get(key) for key in
+                        ("schema", "sha256", "mode", "roi", "priors", "last_frame")}
+            encoded = json.dumps(identity, sort_keys=True, allow_nan=False, separators=(",", ":"))
+            session_key = "wv2:" + hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+            engine, owned = _resolve_memory_engine(memory)
+            if owned:
+                resources.callback(engine.close)
+            existing = _calibration(engine, session_key)
+            if existing is not None:
+                saved = existing.spatial_coordinates
+                fields = ("empirical_coverage", "unqualified_radius_checks", "recommended_mode", "radius_scale")
+                if isinstance(saved, dict) and all(k in saved for k in fields):
+                    return _duplicate_receipt(session_key, existing, saved)
+
+            # Keep metadata, forecast pairs and fitted tracks in the same read snapshot.
+            cal_coords, phys, occlusions, overlaps, surprises = _memory_snapshot(con, info, session_key)
+
+        # A different process may have synced during a long read. Old receipts
+        # without all fields are reported from the snapshot, never rewritten.
+        if existing is None:
+            existing = _calibration(engine, session_key)
+        if existing is not None:
+            return _duplicate_receipt(session_key, existing, cal_coords)
+
+        tracks = phys["tracks"]
+        verified = cal_coords["verified"]
+        coverage = cal_coords["empirical_coverage"]
+        recommended = cal_coords["recommended_mode"]
         t_end = float(info["last_frame"]) / max(1.0, float(info.get("fps", 25.0)))
         cs = ConditionSpace(
             observation_position="world_video",
@@ -918,24 +1024,9 @@ def sync_memory(db, memory, *, source="world_video"):
             time_window=(0.0, max(1.0, t_end)),
             existence_constraint=f"committed_frames<=0..{info['last_frame']}",
         )
-        cal_coords = {
-            "session_key": session_key,
-            "mode": info["mode"],
-            "frames": info["last_frame"] + 1,
-            "tracks": len(trk["tracks"]),
-            "verified": verified,
-            "mean_error_px": overall["mean_error"],
-            "mean_hold_error_px": overall["mean_hold_error"],
-            "skill_vs_hold": overall["skill_vs_hold"],
-            "empirical_coverage": coverage,
-            "unqualified_radius_checks": unqualified,
-            "mode_errors": mode_errors,
-            "recommended_mode": recommended,
-            "radius_scale": radius_scale,
-        }
         cal_text = (
             f"视频世界模型核验校准({info['mode']}, 帧数={info['last_frame'] + 1}, "
-            f"已核验={verified}, 均误差={overall['mean_error']}, "
+            f"已核验={verified}, 均误差={cal_coords['mean_error_px']}, "
             f"覆盖率={coverage}, 推荐模式={recommended})"
         )
         cal_node = engine.add_perception(
@@ -945,12 +1036,12 @@ def sync_memory(db, memory, *, source="world_video"):
             condition_space=cs,
             importance=0.8,
             tags=["world_video", "forecast_calibration", f"mode:{info['mode']}", session_key],
-            entities=sorted(trk["tracks"])[:12] or None,
+            entities=sorted(tracks)[:12] or None,
             skip_dedup=True,
             source=source,
         )
         episode_ids = []
-        for n, front_id, back_id, gap_n in occlusions[:3]:
+        for n, front_id, back_id, gap_n in occlusions:
             ep = engine.add_perception(
                 content=f"视频因果遮挡: 帧{n} {front_id} 遮挡 {back_id} (缺测={gap_n}帧)",
                 modality="text",
@@ -963,7 +1054,7 @@ def sync_memory(db, memory, *, source="world_video"):
                 source=source,
             )
             episode_ids.append(ep.id)
-        for n, front_id, back_id, ov_iou in overlaps[:2]:
+        for n, front_id, back_id, ov_iou in overlaps:
             ep = engine.add_perception(
                 content=f"视频前后遮挡序: 帧{n} {front_id} 位于 {back_id} 之前 (IoU={ov_iou:.3f}, uncalibrated)",
                 modality="text",
@@ -977,7 +1068,7 @@ def sync_memory(db, memory, *, source="world_video"):
             )
             episode_ids.append(ep.id)
         surprises.sort(reverse=True)
-        for err_px, n, eid, label, rad_px in surprises[:2]:
+        for err_px, n, eid, label, rad_px in surprises:
             ep = engine.add_perception(
                 content=f"视频预测越界异常，帧{n} 目标{eid}({label}) 误差={err_px}px > 帧{n - 1}发出的半径={rad_px}px",
                 modality="text",
@@ -1036,14 +1127,11 @@ def sync_memory(db, memory, *, source="world_video"):
             "episode_nodes": episode_ids,
             "info_gap_recorded": gap_recorded,
             "empirical_coverage": coverage,
-            "unqualified_radius_checks": unqualified,
+            "unqualified_radius_checks": cal_coords["unqualified_radius_checks"],
             "recommended_mode": recommended,
-            "radius_scale": radius_scale,
+            "radius_scale": cal_coords["radius_scale"],
             "physics_laws": physics_laws,
         }
-    finally:
-        if owned and hasattr(engine, "close"):
-            engine.close()
 
 
 def _camera_motion(camera, frame, tracks, number, mode):
@@ -1171,6 +1259,8 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
                 target = RegionTracker(roi_boxes[0], data.get("region"))
         if mode in LITE_MODES:
             from .hextrack import LiteTracker
+            if mode == "hex64-lite" and is_multi:
+                from .target_conflicts import resolve_conflicts, separate_targets
 
             prior = data.get("regions") if is_multi else [data.get("region")]
             if last < 0:
@@ -1182,6 +1272,8 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
             ):
                 raise ValueError("轻量跟踪检查点与帧号或目标数量不符")
             active = [LiteTracker(box, mode, state) for box, state in zip(roi_boxes, prior, strict=True)]
+            if mode == "hex64-lite":
+                by_template = {f"T{i:05d}": tracker for i, tracker in enumerate(active, 1)}
             if is_multi:
                 targets = active
             else:
@@ -1237,7 +1329,7 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
             and len(targets) >= 2
             and (
                 (native and all(tracker._v2 is not None for tracker in targets))
-                or mode == "target"
+                or mode in ("target", "hex64-lite")
             )
         )
         target_pool = (
@@ -1373,7 +1465,26 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
                 readings, shape_audit = detect_shape_regions(frame)
             else:
                 readings = shape_observations(frame)
+            # A withheld hypothesis is auditable, but cannot verify a forecast,
+            # update a trajectory, or masquerade as a measurement after resume.
+            withheld = []
+            if mode == "hex64-lite":
+                if is_multi:
+                    readings, duplicates = separate_targets(frame, readings, world.tracks, n, by_template)
+                    readings, conflicts = resolve_conflicts(readings, world.tracks, n, roi_boxes)
+                    withheld.extend(duplicates)
+                    withheld.extend(conflicts)
+                    for item in withheld:
+                        by_template[item["suppressed"]].visibility.discard_conflict()
+                measured = {r["template_id"] for r in readings}
+                withheld.extend(
+                    dict(tracker.rejection, suppressed=tid)
+                    for tid, tracker in by_template.items()
+                    if tracker.rejection is not None and tid not in measured
+                )
             rec = world.step(n, previous, readings, camera_motion=cam_motion)
+            if withheld:
+                rec["withheld"] = withheld
             if mode == "shape-regions":
                 rec["shape_regions"] = shape_audit
             con.execute("INSERT INTO frames VALUES(?,?)", (n, encode(rec)))
