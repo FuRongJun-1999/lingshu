@@ -159,3 +159,43 @@ def test_distance_prefilter_keeps_exact_threshold_and_skips_far_iou(monkeypatch)
         (["0", "1"], "near"), (["0", "2"], "overlapping"), (["1", "2"], "overlapping"),
     ]
     assert len(calls) == 3
+
+
+def test_sparse_pairs_keep_id_order_and_break_occluder_ties_in_input_order(monkeypatch):
+    from lingshu.world_video import engine
+
+    world = VideoWorld(9000, 200)
+    # The unseen center is on the padded edge of A and Z, without any IoU.
+    positions = [("Z", 100.25), ("B", 130.25), ("A", 100.25)]
+    positions.extend((f"far{i}", 500 + 100 * i) for i in reversed(range(64)))
+    readings = [dict(id=name, box=[x, 10, 20, 20], depth=dict(ground_contact=0, relative_depth=0.5))
+                for name, x in positions]
+    world.tracks = {row["id"]: {"path": []} for row in readings}
+    world.tracks["lost"] = {"path": [[1, 95.25, 20]], "box": [94.25, 19, 2, 2]}
+    distances, overlaps = [], []
+    dist, iou = engine.math.dist, engine.iou
+    monkeypatch.setattr(engine.math, "dist", lambda a, b: distances.append((a, b)) or dist(a, b))
+    monkeypatch.setattr(engine, "iou", lambda a, b: overlaps.append((a, b)) or iou(a, b))
+    result = world._pair_interactions(2, readings, ["lost"])
+    assert [(entry["pair"], entry["relation"]) for entry in result] == [
+        (["A", "B"], "near"), (["A", "Z"], "overlapping"), (["B", "Z"], "near"),
+        (["Z", "lost"], "occluding"),
+    ]
+    assert world.tracks["lost"]["occluded_by"] == "Z"
+    assert len(distances) < len(readings)
+    assert len(overlaps) < len(readings)
+
+
+def test_closing_speed_needs_two_contiguous_tracks_and_respects_touching_edges():
+    world = VideoWorld(320, 100)
+    readings = []
+    for name, x, last_frame, old_x in (("D", 60, 1, 80), ("C", 40, 2, 45),
+                                       ("B", 20, 2, 35), ("A", 0, 2, 10)):
+        readings.append(dict(id=name, box=[x, 0, 20, 20]))
+        world.tracks[name] = {"path": [[last_frame, old_x, 10], [3, x + 10, 10]]}
+    entries = world._pair_interactions(3, readings, [])
+    assert [(e["pair"], e["relation"], e["closing_px"], e["overlap_iou"]) for e in entries] == [
+        (["A", "B"], "approaching", -5.0, 0.0),
+        (["B", "C"], "separating", 10.0, 0.0),
+        (["C", "D"], "near", None, 0.0),
+    ]

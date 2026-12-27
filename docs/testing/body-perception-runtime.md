@@ -81,3 +81,44 @@ python -m pytest -q tests/test_hex_grid_sampling.py tests/test_world_audio_perce
 ```
 
 [HexTrack 可见性与多目标复核的独立实验](world-video-native/hextrack-visibility.md)
+
+## 第二轮对照 · 多目标视频和跨视图核验
+
+本节从上一轮末尾的 `02a7b4d4459972f57d3f1c90387ec3ffd12e6a01` 起算。Linux x86-64、Python 3.12.14、NumPy 2.3.5，固定在同一逻辑 CPU，交替先后顺序运行五轮。每轮视频预热 2 次后计 10 次线程 CPU 时间，三视图预热 1 次后计 5 次进程 CPU 时间。下表取各轮中位数的中位数。九组输出各自的 SHA-256 在两版、五轮间一致，最后一列列出前 12 位。
+
+| 合成输入 | 上一轮（毫秒） | 本轮（毫秒） | 输出摘要 |
+|---|---:|---:|---|
+| 128 个分散目标，连续帧匹配 | 37.699 | 4.554 | `1a608c80962d` |
+| 128 个分散目标，间隔 4 帧匹配 | 72.119 | 8.451 | `b3286b24c0ee` |
+| 128 个分散目标，17 条空间关系 | 1.853 | 0.550 | `08b0d6417e5f` |
+| 128 个密集目标，连续帧匹配 | 68.051 | 50.248 | `04c46d71fb2f` |
+| 128 个密集目标，5,597 条空间关系 | 24.764 | 17.877 | `63e2e2bf27be` |
+| 640 × 480，步长 8，重建流程默认第 0 百分位 | 14.620 | 9.019 | `db69fb01454a` |
+| 640 × 480，步长 8，核验函数默认第 25 百分位 | 29.382 | 17.629 | `f7ce93a9d153` |
+| 641 × 479，逐像素，带掩码，第 25 百分位 | 60.407 | 34.472 | `b18b5951a8f4` |
+| 1280 × 720，逐像素，第 25 百分位 | 202.717 | 142.209 | `12b258d25de2` |
+
+视频测的是单帧匹配或关系计算，不包括解码、检测和世界模型推演。分散和密集两组分别在边长 4,096 和 180 像素的区域内生成框的左上角。相距 4 帧的两个观测之间有 3 帧缺测。候选框按中心分布较宽的轴检索，保留运动、停留与重叠三种可能。逐对核对时保持原顺序，遮挡同分仍取先出现的检测。少于 32 个框、分布集中或一次命中至少半组时直接扫描。密集场景仍可能遍历所有组合。
+
+配准、融合和跨视图核验在深度筛选前共用全图的有效置信度。对于 float32 和 float64，非负置信度在第 0 百分位直接取最小值。有效值有 2 至 4,194,304 个时，第 25、50、75 百分位只需一次分区就能找到两个相邻值，再交给 NumPy 插值。其余情况沿用 NumPy 的百分位计算。投影完成后立即释放临时坐标和索引。另用 `tracemalloc` 测得带掩码组峰值从 9.24 降到 7.34 MiB，720p 组从 27.46 降到 20.96 MiB。该读数不代表进程总内存。
+
+### 复跑第二轮
+
+在本轮代码根目录、同一 Python 环境中运行。下例使用 Linux 的逻辑 CPU 2，可换成可用的核。保留本轮的两份脚本，仅通过 `PYTHONPATH` 切换被测代码。
+
+```bash
+git worktree add --detach ../lingshu-round1 02a7b4d4459972f57d3f1c90387ec3ffd12e6a01
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+base="$PWD/../lingshu-round1"
+for round in 1 2 3 4 5; do
+  sources=("$base" "$PWD")
+  if (( round % 2 == 0 )); then sources=("$PWD" "$base"); fi
+  for src in "${sources[@]}"; do
+    echo "$round $src"
+    PYTHONPATH="$src" taskset -c 2 python bench/bench_video_pairs.py
+    PYTHONPATH="$src" taskset -c 2 python bench/bench_reconstruct_projection.py --repeats 5
+  done
+done
+python -m pytest -q tests/test_world_video_association.py tests/test_world_video_target_conflicts.py \
+  tests/test_reconstruct_alignment_masks.py tests/test_reconstruct_verify_guards.py
+```

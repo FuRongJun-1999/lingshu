@@ -13,7 +13,7 @@ import numpy as np
 from lingshu.world.reconstruct.verify import dense_cross_view_report
 
 
-def run(folder, height, width, stride, masked, repeats):
+def run(folder, height, width, stride, masked, repeats, percentile=25.0):
     rng = np.random.default_rng(643)
     poses = {}
     for index in range(3):
@@ -27,21 +27,24 @@ def run(folder, height, width, stride, masked, repeats):
             "cam_from_world": [[1, 0, 0, -0.05 * index], [0, 1, 0, 0], [0, 0, 1, 0]],
         }
 
-    expected = dense_cross_view_report(poses, folder, stride=stride)
+    def report():
+        return dense_cross_view_report(poses, folder, confidence_percentile=percentile, stride=stride)
+
+    expected = report()
     samples = []
     for _ in range(repeats):
         start = time.process_time_ns()
-        actual = dense_cross_view_report(poses, folder, stride=stride)
+        actual = report()
         samples.append((time.process_time_ns() - start) / 1e6)
         if actual != expected:
             raise RuntimeError("inconsistent projection report")
     tracemalloc.start()
     try:
-        dense_cross_view_report(poses, folder, stride=stride)
+        report()
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    return {"shape": [height, width], "stride": stride, "mask": masked,
+    return {"shape": [height, width], "stride": stride, "mask": masked, "percentile": percentile,
             "median_cpu_ms": round(statistics.median(samples), 3),
             "peak_traced_mib": round(peak / 2**20, 3),
             "report_sha256": hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest()}
@@ -54,5 +57,6 @@ if __name__ == "__main__":
     if args.repeats < 1:
         parser.error("--repeats must be positive")
     with tempfile.TemporaryDirectory() as tmp:
+        print(json.dumps(run(Path(tmp), 480, 640, 8, False, args.repeats, percentile=0.0)), flush=True)
         for case in ((480, 640, 8, False), (479, 641, 1, True), (720, 1280, 1, False)):
             print(json.dumps(run(Path(tmp), *case, args.repeats)), flush=True)

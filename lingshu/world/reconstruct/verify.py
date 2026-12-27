@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .alignment import depth_valid_mask
+from .alignment import confidence_support, depth_valid_mask
 
 
 def _positive_int(value, name: str) -> int:
@@ -130,9 +130,11 @@ _PROJECTION_BATCH = 32768
 def _project_batch(indices, sampled_depth, stride, target_depth, target_valid,
                    source_k, target_k, source_extrinsic, target_extrinsic, coordinate_scale):
     ys, xs = np.divmod(indices, sampled_depth.shape[1])
-    z = sampled_depth[ys, xs].astype(np.float64, copy=False)
-    ys = ys * stride + stride // 2
-    xs = xs * stride + stride // 2
+    z = sampled_depth.ravel()[indices] if sampled_depth.flags.c_contiguous else sampled_depth[ys, xs]
+    z = z.astype(np.float64, copy=False)
+    if stride != 1:
+        ys = ys * stride + stride // 2
+        xs = xs * stride + stride // 2
     camera_points = np.column_stack((
         (xs + 0.5 - source_k[0, 2]) * z / source_k[0, 0],
         (ys + 0.5 - source_k[1, 2]) * z / source_k[1, 1],
@@ -141,6 +143,7 @@ def _project_batch(indices, sampled_depth, stride, target_depth, target_valid,
     camera_points -= coordinate_scale * source_extrinsic[:, 3]
     world_points = camera_points @ source_extrinsic[:, :3]
     target_points = world_points @ target_extrinsic[:, :3].T
+    del camera_points, world_points, z, xs, ys
     target_points += coordinate_scale * target_extrinsic[:, 3]
     depth = target_points[:, 2]
     denominator = np.maximum(depth, 1e-8)
@@ -156,10 +159,27 @@ def _project_batch(indices, sampled_depth, stride, target_depth, target_valid,
     # Ignore source points hidden behind the nearer surface in the target view.
     keep = target_valid[pixels] & np.isfinite(observed) & (observed > 0)
     keep &= projected <= observed + np.maximum(0.02 * observed, 1e-4 * coordinate_scale)
-    if not keep.any():
+    # Reuse the same surviving indices for both arrays, especially when
+    # occlusions and the input mask leave a scattered subset of the batch.
+    selected = np.flatnonzero(keep)
+    if not selected.size:
         return None
-    observed = observed[keep]
-    return np.abs(projected[keep] - observed) / observed
+    observed = observed[selected]
+    return np.abs(projected[selected] - observed) / observed
+
+
+def _error_percentiles(errors):
+    """Select both statistics in place on a nonempty, finite float64 buffer."""
+    n = errors.size
+    left, right = (n - 1) // 2, n // 2
+    rank = (n - 1) * 0.95
+    lower, upper = int(rank), math.ceil(rank)
+    errors.partition((left, right, lower, upper))
+    # Preserve np.median's averaging and np.quantile's linear interpolation.
+    # Computing both as quantiles can round an even-length median differently.
+    median = float(np.median(errors[left:right + 1]))
+    p95 = float(np.quantile(errors[lower:upper + 1], rank - lower))
+    return median, p95
 
 
 def dense_cross_view_report(poses: dict, depth_dir: Path, confidence_percentile: float = 25.0,
@@ -191,19 +211,12 @@ def dense_cross_view_report(poses: dict, depth_dir: Path, confidence_percentile:
             if depth.ndim != 2 or depth.size == 0 or confidence.shape != depth.shape:
                 raise ValueError(f"{path.name}: depth and confidence must be matching non-empty 2D arrays")
             input_mask = depth_valid_mask(record, depth.shape)
-        domain = np.isfinite(confidence)
-        if input_mask is not None:
-            domain &= input_mask
-        finite = confidence[domain]
-        # Boolean indexing owns this scratch array. Partition it in place,
-        # leaving the confidence raster intact for both adjacent pairs.
-        cutoff = float(np.percentile(finite, confidence_percentile, overwrite_input=True)) if finite.size else np.inf
-        if not np.isfinite(cutoff):
+        domain, cutoff = confidence_support(confidence, input_mask, confidence_percentile)
+        if cutoff is None or not np.isfinite(cutoff):
             return depth, None
         # The same view is the target of one pair and the source of the next.
         # Retain only the confidence-qualified mask. Depth is checked on
         # sampled pixels (after conversion to float64 in the target view).
-        domain &= confidence >= cutoff
         return depth, domain
 
     previous = load(ordered[0][2]) if len(ordered) >= 2 else None
@@ -239,6 +252,8 @@ def dense_cross_view_report(poses: dict, depth_dir: Path, confidence_percentile:
                                    source_k, target_k, source_extrinsic, target_extrinsic, coordinate_scale)
             if batch is not None:
                 batches.append(batch)
+        # The last slice still owns a reference to the full index array.
+        del indices, valid_indices, valid
         if not batches:
             continue
         # Quantiles must cover all correspondences, not the per-batch statistics.
@@ -247,12 +262,13 @@ def dense_cross_view_report(poses: dict, depth_dir: Path, confidence_percentile:
         if not np.all(np.isfinite(errors)):
             raise ValueError(f"{source_name}->{target_name}: cross-view error produced non-finite values")
         relative_error_batches.append(errors.astype(np.float32, copy=False))
+        median, p95 = _error_percentiles(errors)
         pair_reports.append({
             "source": source_name,
             "target": target_name,
             "tested_correspondences": int(errors.size),
-            "median_abs_rel": float(np.median(errors)),
-            "p95_abs_rel": float(np.quantile(errors, 0.95, overwrite_input=True)),
+            "median_abs_rel": median,
+            "p95_abs_rel": p95,
         })
         del errors
 
@@ -261,13 +277,14 @@ def dense_cross_view_report(poses: dict, depth_dir: Path, confidence_percentile:
     values = np.concatenate(relative_error_batches, dtype=np.float64)
     del relative_error_batches
     within = float(np.mean(values <= 0.10))
+    median, p95 = _error_percentiles(values)
     report = {
         "status": "measured",
         "sampling_stride_px": int(stride),
         "confidence_percentile": float(confidence_percentile),
         "tested_correspondences": int(values.size),
-        "median_abs_rel": float(np.median(values)),
-        "p95_abs_rel": float(np.quantile(values, 0.95, overwrite_input=True)),
+        "median_abs_rel": median,
+        "p95_abs_rel": p95,
         "within_10_percent_ratio": within,
         "pairs": pair_reports,
     }

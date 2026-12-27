@@ -151,6 +151,50 @@ def test_stopped_hypothesis_keeps_its_own_evidence_after_disappearance():
     assert trace["distance"] == 0.0 and trace["cost"] > trace["age_penalty"]
 
 
+@pytest.mark.parametrize("vertical", [False, True])
+def test_sparse_association_keeps_motion_stops_and_rejected_links(monkeypatch, vertical):
+    from lingshu.world_video import engine
+
+    world = VideoWorld(12000, 12000)
+    detections = []
+    for i in range(64):
+        base = 160 * i + 10.25
+        box = [base, 25, 8, 8]
+        # Reappear at the old position or continue moving. The two hypotheses
+        # are farther apart than the center gate of either small box.
+        detection = _person(base + (0 if i % 2 else 60), y=25, w=8, h=8)
+        if vertical:
+            box[:2] = box[1::-1]
+            detection["box"][:2] = detection["box"][1::-1]
+        x, y = center(box)
+        world.tracks[f"P{i}"] = dict(label="person", box=box, path=[[1, x, y], [2, x, y]],
+                                     forecast=[x, y + 30] if vertical else [x + 30, y])
+        detections.append(detection)
+    # Overlap alone still supplies a rejected edge and a best-cost receipt.
+    world.tracks["large"] = dict(label="person", box=[11000, 11000, 8, 8],
+                                 path=[[4, 11004, 11004]], forecast=[11004, 11004])
+    detections.append(_person(11000, y=11000, w=8 if vertical else 80, h=80 if vertical else 8))
+    detections.append(dict(_person(14), template_id="fixed"))
+    random.Random(273).shuffle(detections)
+    original = engine.measure
+    calls = 0
+
+    def count(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(engine, "measure", count)
+    result = world.associate(5, detections)
+    assert calls < 6 * len(detections)
+    by_id = {item["id"]: item["association"] for item in result}
+    for i in range(64):
+        assert by_id[f"P{i}"]["source"] == ("stopped" if i % 2 else "motion")
+    assert by_id["fixed"] == {"source": "template"}
+    assert by_id["T00001"]["reason"] == "cost_limit"
+    assert by_id["T00001"]["best_cost"] >= NEW_TRACK_COST
+
+
 def test_replay_scoring_is_independent_of_track_names_and_counts_whole_trajectories():
     import runpy
     from collections import Counter

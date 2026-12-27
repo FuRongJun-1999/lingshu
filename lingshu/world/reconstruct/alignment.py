@@ -32,9 +32,69 @@ def depth_valid_mask(record, shape):
     if "input_valid_mask" not in record:
         return None
     mask = np.asarray(record["input_valid_mask"])
-    if mask.shape != tuple(shape) or mask.dtype.kind not in "biu" or np.any((mask != 0) & (mask != 1)):
+    if (mask.shape != tuple(shape) or mask.dtype.kind not in "biu"
+            or (mask.dtype.kind != "b" and np.any((mask != 0) & (mask != 1)))):
         raise ValueError("input_valid_mask must be a binary bool/integer array matching depth shape")
     return mask.astype(bool, copy=False)
+
+
+def _confidence_values(confidence, valid, count):
+    """Copy supported pixels in row order without a full image of indices."""
+    if count == valid.size:
+        return confidence.flatten()
+    # A nearly full mask is cheap to scan directly. For irregular masks
+    # gather in blocks of at most 512 KiB of indices each.
+    if count > valid.size * 7 // 8 or not confidence.flags.c_contiguous:
+        return confidence[valid]
+    values = np.empty(count, dtype=confidence.dtype)
+    flat, mask = confidence.ravel(), valid.ravel()
+    offset = 0
+    block = 65536
+    for start in range(0, mask.size, block):
+        indices = np.flatnonzero(mask[start:start + block])
+        end = offset + indices.size
+        # Indices come from this exact slice. 'clip' avoids a buffered out.
+        flat[start:start + block].take(indices, out=values[offset:end], mode="clip")
+        offset = end
+        del indices
+    return values
+
+
+def confidence_support(confidence, input_mask, percentile):
+    """Return the full-resolution confidence mask and its cutoff, before depth tests."""
+    valid = np.isfinite(confidence)
+    if input_mask is not None:
+        valid &= input_mask
+    # Keep a Python rank so np.quantile retains float32 interpolation
+    # for a Python percentile, including under NumPy 2.5.
+    count = int(np.count_nonzero(valid))
+    if not count:
+        return valid, None
+
+    floating = confidence.dtype in (np.float32, np.float64)
+    if floating and percentile == 0:
+        # The reconstruction pipeline keeps every finite input by default.
+        # Mixed signs can overflow NumPy's interpolation, so leave them to it.
+        minimum = confidence.min() if count == valid.size else confidence.min(where=valid, initial=np.inf)
+        if minimum >= 0:
+            return valid, float(minimum)
+
+    # Partition only an owned copy. A view can be reused by the next pair.
+    values = _confidence_values(confidence, valid, count)
+    if floating and percentile in (25, 50, 75) and 1 < count <= 2**22:
+        # Quarter ranks in this range are exact even in float32. Select the
+        # upper neighbour once and take the maximum of the lower partition.
+        # NumPy still interpolates in the original dtype, including at ties.
+        rank = (count - 1) * (percentile / 100.0)
+        upper = int(rank) + 1
+        values.partition(upper)
+        adjacent = np.array([values[:upper].max(), values[upper]])
+        cutoff = float(np.quantile(adjacent, rank - int(rank)))
+    else:
+        cutoff = float(np.percentile(values, percentile, overwrite_input=True))
+    del values
+    valid &= confidence >= cutoff
+    return valid, cutoff
 
 
 def estimate_alignment(tracks: list[dict], depth_dir: Path, poses: dict,
@@ -70,13 +130,9 @@ def estimate_alignment(tracks: list[dict], depth_dir: Path, poses: dict,
             pose = poses[name]
             width = _finite_number(pose["width"], "pose['width']", positive=True)
             height = _finite_number(pose["height"], "pose['height']", positive=True)
-            confidence_domain = np.isfinite(confidence)
-            if input_mask is not None:
-                confidence_domain &= input_mask
-            valid_confidence = confidence[confidence_domain]
-            if not valid_confidence.size:
+            supported, cutoff = confidence_support(confidence, input_mask, confidence_percentile)
+            if cutoff is None:
                 continue
-            confidence_cutoff = float(np.percentile(valid_confidence, confidence_percentile))
             h, w = depth.shape
             xs, ys = np.asarray([obs["pixel_xy"] for obs in observations], dtype=np.float64).T
             in_bounds = (
@@ -92,10 +148,8 @@ def estimate_alignment(tracks: list[dict], depth_dir: Path, poses: dict,
             iy = np.clip(np.floor(safe_y * h / height), 0, h - 1).astype(np.intp)
             predicted_depth, conf = depth[iy, ix], confidence[iy, ix]
             sfm_z = np.asarray([obs["camera_z"] for obs in observations], dtype=np.float64)
-            valid = (in_bounds & np.isfinite(predicted_depth) & (predicted_depth > 0) &
-                     np.isfinite(conf) & (conf >= confidence_cutoff) & np.isfinite(sfm_z) & (sfm_z > 0))
-            if input_mask is not None:
-                valid &= input_mask[iy, ix]
+            valid = (in_bounds & supported[iy, ix] & np.isfinite(predicted_depth) & (predicted_depth > 0)
+                     & np.isfinite(sfm_z) & (sfm_z > 0))
             depth_values.append(predicted_depth[valid])
             sfm_z_values.append(sfm_z[valid])
             confidence_values.append(conf[valid])

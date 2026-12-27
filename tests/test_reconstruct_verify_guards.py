@@ -108,6 +108,41 @@ def test_dense_cross_view_excludes_source_and_target_input_valid_mask(tmp_path: 
     assert report_ok["tested_correspondences"] == 1
 
 
+@pytest.mark.parametrize("percentile", [0., 25.])
+def test_cross_view_skips_full_percentile_and_keeps_unsampled_evidence(tmp_path, monkeypatch, percentile):
+    poses = _valid_poses()
+    poses["000001.jpg"]["cam_from_world"] = poses["000000.jpg"]["cam_from_world"]
+    confidence = np.arange(64, dtype=np.float32).reshape(8, 8)
+    confidence[0, 0] = np.nan
+    confidence[5, 1] = np.inf
+    mask = np.ones((8, 8), dtype=bool)
+    mask[6:] = False
+    domain = mask & np.isfinite(confidence)
+    cutoff = np.percentile(confidence[domain], percentile)
+    expected = (domain & (confidence >= cutoff))[1::2, 1::2].sum()
+    for name in poses:
+        np.savez(tmp_path / (Path(name).stem + ".npz"), depth=np.ones((8, 8)),
+                 confidence=confidence, input_valid_mask=mask)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A full percentile selection is redundant here")
+
+    monkeypatch.setattr(np, "percentile", unexpected)
+    report = dense_cross_view_report(poses, tmp_path, confidence_percentile=percentile, stride=2)
+    assert report["tested_correspondences"] == expected
+
+
+def test_paired_error_statistics_retain_numpy_rounding_for_even_and_odd_counts():
+    from lingshu.world.reconstruct.verify import _error_percentiles
+
+    rng = np.random.default_rng(771)
+    # np.quantile([.01, .06], .5) rounds differently from np.median.
+    samples = [np.array([.01, .06]), np.ones(64), *(rng.random(n) for n in (1, 3, 4, 20, 21, 64, 32769))]
+    for errors in samples:
+        reference = (float(np.median(errors)), float(np.quantile(errors, .95)))
+        assert _error_percentiles(errors) == reference
+
+
 @pytest.mark.parametrize("stride", [0, -1, True, False, 1.5])
 def test_dense_cross_view_rejects_invalid_stride(tmp_path: Path, stride):
     depth_dir = tmp_path / "depth"
