@@ -7,7 +7,7 @@ import wave
 
 import pytest
 
-from lingshu.vision.audio import analyze_wav, segment_audio_events
+from lingshu.vision.audio import analyze_wav, infer_audio_activity_period, segment_audio_events
 
 
 def _wav(silent_frames, active_frames, rate):
@@ -49,6 +49,14 @@ def test_real_wav_transition_matches_sample_boundary(rate, window_ms, window_fra
     assert profile["resolution_s"] == pytest.approx(window_frames / rate, abs=1e-9)
     assert profile["approximate"] is False
     _assert_ordered_within_duration(profile, features["duration_s"])
+
+
+@pytest.mark.parametrize("frames", [1, 30])
+def test_positive_submillisecond_clip_has_one_real_window(frames):
+    features = analyze_wav(_wav(0, frames, 48000), window_ms=10)
+    activity, = segment_audio_events(features)["segments"]
+    assert activity["kind"] == "activity" and activity["end_s"] == features["duration_s"]
+    assert infer_audio_activity_period(features)["reason"] == "no_observed_fronts"
 
 
 def test_rounding_duration_does_not_drop_real_partial_window():
