@@ -30,6 +30,7 @@ issue #418（有限带宽稀疏观测下必须真的学到运动速度）
 from __future__ import annotations
 
 import math
+from itertools import pairwise
 from typing import Dict, Optional, Tuple
 
 #: 运动读数口径标识（下游据此判读 `motion_detail()` 的字段语义）
@@ -38,6 +39,9 @@ MOTION_SCHEMA = "wm.motion-confidence/1"
 INTERVAL_LIMIT_FACTOR = 3
 #: 有效期窗口下限（tick）：窗口再小也不把正常间隔误判成"长间隔"
 MIN_INTERVAL_WINDOW = 4
+# Keep the extra displacement cache below about 1 MiB on 64-bit CPython.
+# Larger windows stream the same intervals without truncating the history.
+_MAX_CACHED_STEPS = 4096
 
 
 def interval_limit(window) -> int:
@@ -101,17 +105,6 @@ def _safe_delta_2d(x1, z1, x0, z0) -> Tuple[float, float, float]:
 def _nonfinite_points(points) -> int:
     """`(tick, pos)` 序列里坐标非有限的观测**点数**（可读读数用，不静默丢弃）。"""
     return sum(1 for (_tick, pos) in points if not _finite_pos(pos))
-
-
-def _nonfinite_pairs(points) -> int:
-    """因端点为非有限坐标而被**拒绝**的位移对数（可读读数用）。"""
-    count = 0
-    for (t0, p0), (t1, p1) in zip(points, points[1:]):
-        if t1 - t0 <= 0:
-            continue
-        if not (_finite_pos(p0) and _finite_pos(p1)):
-            count += 1
-    return count
 
 
 def observed_positions(history, eid, window=None, nested=False):
@@ -258,6 +251,17 @@ def _estimate_points(points, window_start=None, limit=None):
             detail["direction"])
 
 
+def _steps(positions):
+    """Displacements between consecutive jointly observed positions, without dt scaling."""
+    for prev, pos in pairwise(positions):
+        yield pos, _safe_delta_2d(pos[0], pos[2], prev[0], prev[2])
+
+
+def _pair_summary(scores, intervals):
+    mean = round(sum(scores) / len(scores), 3) if scores else 0.0
+    return mean, len(scores), intervals
+
+
 class ObservationWindow:
     """A shared, one-pass view of the real observations used by inference.
 
@@ -280,6 +284,8 @@ class ObservationWindow:
         self._motions = {}
         self._details = {}
         self._pairs = {}
+        self._tracks = {}
+        self._earlier = None
         #: 窗口首帧 tick（判"新证据"用）与最后一帧 tick（判陈旧度用）
         self.window_start = (history[self.start]['tick']
                              if self.start < len(history) else None)
@@ -293,6 +299,18 @@ class ObservationWindow:
             for eid, pos in frame.items():
                 self.points.setdefault(eid, []).append((rec['tick'], pos))
                 self.masks[eid] = self.masks.get(eid, 0) | (1 << index)
+
+        self._full_mask = (1 << len(self.frames)) - 1
+        self._cache_tracks = len(self.frames) * len(self.points) <= _MAX_CACHED_STEPS
+
+    def _prior_indices(self):
+        # Skip a shared gap only on the first request for older observations.
+        if self._earlier is None:
+            end = self.start
+            while end and not self.history[end - 1]['entities']:
+                end -= 1
+            self._earlier = range(end - 1, -1, -1)
+        return self._earlier
 
     def _context_points(self, eid, points):
         """按需从**更早历史**取真实观测补齐（返回 `(points, 回填点数)`）。
@@ -324,20 +342,20 @@ class ObservationWindow:
             return points, 0
         kept = []
         raw_kept = []
-        for index in range(self.start - 1, -1, -1):
+        for index in self._prior_indices():
             if len(kept) >= need:
                 break
             cur = self.history[index]['entities'].get(eid)
             if cur is not None:
                 entry = (self.history[index]['tick'],
                          cur['pos'] if self.nested else cur)
-                raw_kept.append(entry)
+                if len(raw_kept) < need:
+                    raw_kept.append(entry)
                 if _finite_pos(entry[1]):
                     kept.append(entry)
         if len(kept) + n_finite < 2 and raw_kept:
-            fallback = raw_kept[:need]
-            return fallback[::-1] + list(points), len(fallback)
-        return kept[::-1] + list(points), len(kept)
+            return raw_kept[::-1] + points, len(raw_kept)
+        return kept[::-1] + points, len(kept)
 
     def _motion_estimate(self, eid):
         """Resolve real context and numeric estimates once within this view."""
@@ -373,9 +391,17 @@ class ObservationWindow:
             # #1117：`window_points` 读数与证据判定同改**有限口径**——非有限
             # 读数不是可用证据（与 need 的有限口径一致；`nonfinite_points`
             # 字段照旧把坏读数如实带出，不静默）。
-            window_finite = sum(1 for _t, p in window_points if _finite_pos(p))
+            bad_window = _nonfinite_points(window_points)
+            window_finite = len(window_points) - bad_window
             points, n_context, detail = self._motion_estimate(eid)
-            nonfinite = _nonfinite_points(points)
+            nonfinite = bad_window
+            if n_context:
+                nonfinite += _nonfinite_points(points[:n_context])
+            if detail is None:
+                _, dropped, arithmetic = _motion_rows(points, self.window_start, self.interval_limit)
+            else:
+                dropped = detail["nonfinite_pairs_dropped"]
+                arithmetic = detail["arithmetic_pairs_dropped"]
             last_obs = points[-1][0] if points else None
             stale = (self.last_tick - last_obs
                      if (last_obs is not None and self.last_tick is not None)
@@ -390,10 +416,8 @@ class ObservationWindow:
                 "long_interval_pairs": 0, "confidence": 0.0, "adopted": False,
                 "evidence": "none",
                 "nonfinite_points": nonfinite,
-                "nonfinite_pairs_dropped": _nonfinite_pairs(points),
+                "nonfinite_pairs_dropped": dropped,
             }
-            arithmetic = (detail.get("arithmetic_pairs_dropped", 0) if detail is not None
-                          else _motion_rows(points, self.window_start, self.interval_limit)[2])
             if arithmetic:
                 out["arithmetic_pairs_dropped"] = arithmetic
             if detail is None:
@@ -423,6 +447,14 @@ class ObservationWindow:
             self._details[eid] = out
         return self._details[eid]
 
+    def _complete_track(self, eid):
+        # Only a fully observed, finite trajectory has the same intervals
+        # against every other complete trajectory.
+        if eid not in self._tracks:
+            positions = [p for _, p in self.points[eid] if _finite_pos(p)]
+            self._tracks[eid] = tuple(_steps(positions)) if len(positions) == len(self.frames) else None
+        return self._tracks[eid]
+
     def pair(self, a, b):
         """Return (mean cosine, directional samples, observed intervals).
 
@@ -432,24 +464,30 @@ class ObservationWindow:
         common = self.masks.get(a, 0) & self.masks.get(b, 0)
         if not common:
             return 0.0, 0, 0
-        if (a, b) not in self._pairs:
+        cached = self._pairs.get((a, b))
+        if cached is not None:
+            return cached[0]
+        reverse = self._pairs.get((b, a))
+        if reverse is not None:
+            return reverse[1]
+        track_a = track_b = None
+        if self._cache_tracks and common == self._full_mask:
+            track_a, track_b = self._complete_track(a), self._complete_track(b)
+        if track_a is None or track_b is None:
             valid_frames = []
             for index, frame in enumerate(self.frames):
                 if not (common & (1 << index)):
                     continue
                 pa, pb = frame[a], frame[b]
-                # #1115：每一对坐标先过 `_finite_pos`（含首帧），非有限/不可解包/
-                # bool/超大 int 一律跳过，既不成为 `previous` 锚点，也不计 intervals
-                # 或进 scores（与「缺观测不计」一致：后续有限对仍以此前最后有限帧为参照）。
+                # #1115: Skip invalid frames for both tracks, including the first anchor.
                 if not (_finite_pos(pa) and _finite_pos(pb)):
                     continue
                 valid_frames.append((pa, pb))
             if not valid_frames:
-                self._pairs[(a, b)] = self._pairs[(b, a)] = (0.0, 0, 0)
+                self._pairs[a, b] = ((0.0, 0, 0), (0.0, 0, 0))
                 return 0.0, 0, 0
-            previous = None
             if self.start and len(valid_frames) < len(self.frames):
-                for index in range(self.start - 1, -1, -1):
+                for index in self._prior_indices():
                     entities = self.history[index]['entities']
                     if a in entities and b in entities:
                         cand_a, cand_b = (
@@ -458,43 +496,56 @@ class ObservationWindow:
                             else (entities[a], entities[b])
                         )
                         if _finite_pos(cand_a) and _finite_pos(cand_b):
-                            previous = (cand_a, cand_b)
+                            valid_frames.insert(0, (cand_a, cand_b))
                             break
-            scores_a, scores_b, intervals = [], [], 0
-            for pa, pb in valid_frames:
-                if previous is not None:
-                    intervals += 1
-                    tx, tz, length = _safe_delta_2d(pb[0], pb[2], pa[0], pa[2])
-                    if length > 1e-6:
-                        for pos, old, dx_target, dz_target, scores in (
-                                (pa, previous[0], tx, tz, scores_a),
-                                (pb, previous[1], -tx, -tz, scores_b)):
-                            dx, dz, movement = _safe_delta_2d(
-                                pos[0], pos[2], old[0], old[2])
-                            if movement > 1e-6:
-                                # #1128（#1115 残留面）：坐标全有限但量级大
-                                # （≥1e154）时 `dx*dx_target + dz*dz_target`
-                                # 溢出成 inf、再除得 **nan** —— nan 参与
-                                # `abs(nan) > abs(best)` 恒 False ⇒ best=None
-                                # ⇒ 已学关系被**静默移除**（违反 world_model
-                                # 「Only measured zero motion is stop
-                                # evidence」）。非有限时改用单位向量点乘，差值本身
-                                # 溢出时由 `_safe_delta_2d` 缩放到有限量级。
-                                dot = dx * dx_target + dz * dz_target
-                                denom = movement * length
-                                if math.isfinite(dot) and math.isfinite(denom):
-                                    score = dot / denom
-                                else:
-                                    score = (
-                                        (dx / movement) * (dx_target / length)
-                                        + (dz / movement) * (dz_target / length))
-                                if math.isfinite(score):
-                                    scores.append(score)
-                previous = pa, pb
-            for key, scores in (((a, b), scores_a), ((b, a), scores_b)):
-                mean = round(sum(scores) / len(scores), 3) if scores else 0.0
-                self._pairs[key] = mean, len(scores), intervals
-        return self._pairs[a, b]
+            track_a = _steps(pa for pa, _ in valid_frames)
+            track_b = _steps(pb for _, pb in valid_frames)
+
+        scores_a, scores_b, intervals = [], [], 0
+        for (pa, move_a), (pb, move_b) in zip(track_a, track_b):
+            intervals += 1
+            tx, tz, length = _safe_delta_2d(pb[0], pb[2], pa[0], pa[2])
+            if length <= 1e-6:
+                continue
+            for (dx, dz, movement), dx_target, dz_target, scores in (
+                    (move_a, tx, tz, scores_a), (move_b, -tx, -tz, scores_b)):
+                if movement > 1e-6:
+                    # #1128: Even finite deltas can overflow the dot product.
+                    # Use unit vectors only then, preserving normal rounding.
+                    dot = dx * dx_target + dz * dz_target
+                    denom = movement * length
+                    if math.isfinite(dot) and math.isfinite(denom):
+                        score = dot / denom
+                    else:
+                        score = (
+                            (dx / movement) * (dx_target / length)
+                            + (dz / movement) * (dz_target / length))
+                    if math.isfinite(score):
+                        scores.append(score)
+        result = _pair_summary(scores_a, intervals), _pair_summary(scores_b, intervals)
+        self._pairs[a, b] = result
+        return result[0]
+
+
+def strongest_tendency(observations: ObservationWindow, source, targets):
+    """Return the strongest signed tendency and whether old evidence can be retired."""
+    if source not in observations.masks:
+        return None, 0.0, False
+    motion = observations.motion(source)
+    # Pair intervals can bridge invalid points even when no velocity is measurable.
+    stationary = motion is not None and motion[3] is None
+    best, score, sufficient = None, 0.0, False
+    for target in targets:
+        if source == target:
+            continue
+        cosine, directional, measured = observations.pair(source, target)
+        if directional >= 3:
+            sufficient = True
+            if abs(cosine) > abs(score):
+                best, score = target, cosine
+        elif measured >= 3 and directional == 0 and stationary:
+            sufficient = True
+    return best, score, sufficient
 
 
 def recent_direction(history, eid, nested=False) -> Optional[Tuple[float, float, float]]:
