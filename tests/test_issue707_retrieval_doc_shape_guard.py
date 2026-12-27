@@ -141,3 +141,28 @@ def test_legal_array_row_is_positive_control(tmp_path, fts_on):
     assert e.store.conn.execute(
         "SELECT COUNT(*) FROM nodes_fts_map").fetchone()[0] == 2
     e.store.close()
+
+
+@pytest.mark.parametrize("fts", ["0", "1"])
+def test_search_handles_legacy_tags_without_rewriting_them(monkeypatch, fts):
+    monkeypatch.setenv("LINGSHU_FTS", fts)
+    engine = SpacetimeMemoryEngine(":memory:")
+    store = engine.store
+    try:
+        assert (store._fts is not None) == (fts == "1")
+        cases = [("null", []), ("5", []), ('{"北港":1}', []),
+                 ('"北港外滩"', ["北港外滩"]), ('[null,"北港",7]', ["北港", "7"])]
+        ids = [engine.add_perception("北港码头", skip_dedup=True).id for _ in cases]
+        bad = engine.add_perception("残缺记录", tags=["北港"], skip_dedup=True)
+        with store._tx():
+            store.conn.execute("UPDATE nodes SET content=NULL WHERE id=?", (bad.id,))
+            store.conn.executemany("UPDATE nodes SET tags=? WHERE id=?",
+                                   [(raw, nid) for nid, (raw, _) in zip(ids, cases)])
+        hits = {n.id: (n.tags, score) for n, score in store.search_content("北港")}
+        assert bad.id not in hits and store.last_skipped_rows == [bad.id]
+        for nid, (raw, tags) in zip(ids, cases):
+            assert hits[nid][0] == tags
+            assert hits[nid][1] == pytest.approx(1 / 3 + (0.05 if tags else 0))
+            assert store.conn.execute("SELECT tags FROM nodes WHERE id=?", (nid,)).fetchone()[0] == raw
+    finally:
+        engine.close()

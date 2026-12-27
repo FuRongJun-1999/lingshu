@@ -74,14 +74,15 @@ def context_enabled() -> bool:
     return enabled() and os.environ.get(CONTEXT_FLAG, "").strip() == "1"
 
 
+def _query_grams(terms):
+    if isinstance(terms, str):
+        terms = [terms]
+    return list(dict.fromkeys(g for t in terms for g in grams(t)))
+
+
 def content_grams(terms: Sequence[str]) -> List[str]:
     """查询二元组去掉问句功能词；全被去掉时原样返回。"""
-    toks, seen = [], set()
-    for t in terms:
-        for g in grams(t):
-            if g not in seen:
-                seen.add(g)
-                toks.append(g)
+    toks = _query_grams(terms)
     kept = [g for g in toks if g not in QUERY_FUNCTION_GRAMS]
     return kept or toks
 
@@ -157,6 +158,15 @@ def grams(text: str) -> List[str]:
     return out
 
 
+def _search_tags(tags) -> List[str]:
+    """索引和检索共用旧库标签的读取规则。字符串标量视为单个标签。"""
+    if isinstance(tags, str):
+        return [tags]
+    if not isinstance(tags, (list, tuple)):
+        return []
+    return [str(t) for t in tags if t is not None]
+
+
 def _doc(content: str, tags_json: str) -> str:
     try:
         tags = json.loads(tags_json) if tags_json else []
@@ -165,19 +175,9 @@ def _doc(content: str, tags_json: str) -> str:
         #: `tags_json` 非字符串则 `TypeError`）。原为宽 `except Exception` 且静默
         #: ⇒ 既让 `silent_except_lint` 超基线，也会把「库读坏」这类真错一并吞掉。
         tags = []
-    #: #707：反序列化**成功但形状不符**（`null` / `5` / `true` / 对象）此前落在 try 之外，
-    #: `for t in tags` 抛 `TypeError: 'int' object is not iterable` 并穿透 `sync()` /
-    #: `attach()`（两者都不接 TypeError）⇒ 一条坏行毒化整库检索（`candidates()` 每次先
-    #: `sync()`）。口径与姊妹函数 `provenance._tags` 对齐：JSON 字符串标量按**单个标签**
-    #: 处理（勿按字符拆），其余非 list/tuple 形状一律回落到 `[]`。
-    if isinstance(tags, str):
-        tags = [tags]
-    if not isinstance(tags, (list, tuple)):
-        tags = []
     # 结构容器标签（chapter:7 / session:3）是元数据，不进全文索引：否则「chapter」的拉丁二元组
     # 与单个数字会成为与内容无关的可匹配词项，打标签本身就会改变排序。
-    text = (content or "") + " " + " ".join(str(t) for t in tags
-                                            if t is not None and not CONTAINER_TAG.match(str(t)))
+    text = (content or "") + " " + " ".join(t for t in _search_tags(tags) if not CONTAINER_TAG.match(t))
     return " ".join(grams(text))
 
 
@@ -347,15 +347,7 @@ class FTSIndex:
         ``grams`` 自带空白折叠，跨词二元组同样成立）。内部调用方（``_search_content_fts``
         传词条列表）行为不变。"""
         want = _normalize_candidates_k(k)
-        if isinstance(query_terms, str):
-            query_terms = [query_terms]
-        toks: List[str] = []
-        seen = set()
-        for t in query_terms:
-            for g in grams(t):
-                if g not in seen:
-                    seen.add(g)
-                    toks.append(g)
+        toks = _query_grams(query_terms)
         if not toks:
             return None
         toks = toks[:MAX_QUERY_GRAMS]
@@ -368,11 +360,10 @@ class FTSIndex:
         # 先在 FTS 内部按 rank 截断（rank 即 bm25，FTS5 对 ORDER BY rank LIMIT 走 top-k 优化），
         # 再回表取节点——若先 JOIN 再排序，高频二元组会让全部命中行回表，50k 时退化到秒级。
         conn = self.store.conn
-        if want is None:
+        outer = -1 if want is None or want > _SQLITE_MAX_LIMIT else want
+        inner = outer * 4 if layers and outer > 0 else outer
+        if inner > _SQLITE_MAX_LIMIT:
             inner = -1
-        else:
-            raw_inner = want if not layers else want * 4
-            inner = -1 if raw_inner > _SQLITE_MAX_LIMIT else raw_inner
         while True:
             sql = ("SELECT n.*, f.b AS _b FROM (SELECT rowid AS rid, rank AS b FROM nodes_fts "
                    "WHERE nodes_fts MATCH ? ORDER BY rank LIMIT ?) f "
@@ -381,33 +372,26 @@ class FTSIndex:
             if layers:
                 sql += f" WHERE n.layer IN ({','.join('?' for _ in layers)})"
                 params.extend(l.value for l in layers)
-            sql += " ORDER BY f.b, f.rid"  # 同分按 FTS rowid（写入顺序）定序，跨平台确定
+            # 层过滤后按 BM25、写入顺序定序，只把需要的节点传回 Python。
+            sql += " ORDER BY f.b, f.rid LIMIT ?"
+            params.append(outer)
             rows = conn.execute(sql, params).fetchall()
             # 层过滤后不足且内层已截满 → 放大内层再取（有界：最多到全部命中）
             if want is None or inner < 0 or not layers or len(rows) >= want or inner >= 1 << 20:
                 break
-            n_inner = len(conn.execute("SELECT rowid FROM nodes_fts WHERE nodes_fts MATCH ? "
-                                       "LIMIT ?", (match, inner + 1)).fetchall())
-            if n_inner <= inner:
+            # 只探测截断点后是否还有候选，不把前 inner 行再搬进 Python。
+            if conn.execute("SELECT 1 FROM nodes_fts WHERE nodes_fts MATCH ? "
+                            "LIMIT 1 OFFSET ?", (match, inner)).fetchone() is None:
                 break
             inner = inner << 2  # 内层放大 4 倍
         self._require_tracking_epoch(epoch)
-        selected = rows if want is None else rows[:want]
-        return [(tuple(r)[:-1], -float(r["_b"])) for r in selected]
+        return [(tuple(r)[:-1], -float(r["_b"])) for r in rows]
 
     def scores_within(self, query_terms: Sequence[str], nids: Sequence[str]) -> dict:
         """{nid: BM25 正分}：只在给定节点集合内打分（结构锚定的容器内排序）；未命中者不出现。
 
         #797：与 ``candidates`` 同款裸字符串容错（见该方法 docstring）。"""
-        if isinstance(query_terms, str):
-            query_terms = [query_terms]
-        toks: List[str] = []
-        seen = set()
-        for t in query_terms:
-            for g in grams(t):
-                if g not in seen:
-                    seen.add(g)
-                    toks.append(g)
+        toks = _query_grams(query_terms)
         if not toks or not nids:
             return {}
         epoch = self._tracking_epoch()

@@ -3520,17 +3520,24 @@ class LayeredStore:
         self.last_skipped_rows = skipped
         return nodes
 
-    def _tolerant_nodes(self, rows) -> Tuple[List[STNode], List[str]]:
+    def _tolerant_nodes(self, rows, *, search=False) -> Tuple[List[STNode], List[str]]:
         """逐行反序列化节点（#267）：坏行只跳过该行，返回 (nodes, skipped_ids)。
 
         `STNode.from_row` 保持严格（低层反序列化器不静默吞错）；容错收在**装载
         面**——`query_nodes` / `get_recent_context` / `search_content` 共用本方法。
         判据来源：分诊表 `triage_lingshu_ALL.md` 行 267。
         """
+        if search:
+            from .retrieval import _search_tags
         nodes, skipped = [], []
         for row in rows:
             try:
-                nodes.append(STNode.from_row(tuple(row)))
+                node = STNode.from_row(tuple(row))
+                if search:
+                    if not isinstance(node.content, str):
+                        raise ValueError("search requires text content")
+                    node.tags = _search_tags(node.tags)
+                nodes.append(node)
             except Exception:      # noqa: BLE001 —— 坏行不该毒化整层（#267）
                 _log.debug("core.py silent-except：坏行不该毒化整层（#267）", exc_info=True)
                 try:
@@ -4771,15 +4778,15 @@ class LayeredStore:
                 raise TypeError("char_bigram_jaccard 的 %s 必须是字符串，收到 %r" % (_n, _v))
         if not a or not b:
             return 0.0
-        def bigrams(s):
-            s = "".join(s.split())
-            if len(s) <= 1:
-                return {s}
-            return {s[i:i + 2] for i in range(len(s) - 1)}
-        A, B = bigrams(a), bigrams(b)
-        if not A or not B:
+        return LayeredStore._bigram_score(LayeredStore._bigrams(a), b)
+
+    @staticmethod
+    def _bigram_score(query, text):
+        if not text:
             return 0.0
-        return len(A & B) / len(A | B)
+        doc = LayeredStore._bigrams(text)
+        overlap = len(query & doc)
+        return overlap / (len(query) + len(doc) - overlap)
 
     # ---- 检索增强（v1.14）：同义词扩展（词汇鸿沟缓解） ----
     # 用户查询与存储文本词面差异大时（图像 vs 视觉）召回失败 → 同义词组展开。
@@ -4912,12 +4919,26 @@ class LayeredStore:
         if not q:
             return []
         terms = self.expand_query_terms(q)
+        query_grams = self._bigrams(q)
+
+        def score(node):
+            sim = self._bigram_score(query_grams, node.content)
+            bonus = 0.05 if any(t in q or q in t for t in node.tags) else 0.0
+            return min(1.0, sim + bonus)
+
+        def finish(hits):
+            # #473/#787：两条路径只为锚定重排后的结果计数，recall 不刷新近因。
+            results = self._anchor_rerank(q, hits, layers, limit, score)
+            refresh = self._retrieval_touches_recency() if touch is None else touch
+            self.increment_access_many([n.id for n, _ in results], touch=refresh)
+            return results
+
         if getattr(self, "_fts", None) is not None:
             # #201：与 LIKE 路径同口径——未指定层时默认排除自我层
             fts_layers = layers or [l for l in MemoryLayer if l != MemoryLayer.SELF]
-            fts_hits = self._search_content_fts(q, terms, fts_layers, limit, touch=touch)
+            fts_hits = self._search_content_fts(q, terms, fts_layers, limit, score)
             if fts_hits is not None:
-                return fts_hits
+                return finish(fts_hits)
         conds, params = [], []
         if layers:
             ph = ",".join("?" for _ in layers)
@@ -4970,24 +4991,15 @@ class LayeredStore:
                   f"ORDER BY importance DESC, last_access DESC, id ASC LIMIT 300",
                   params + like_params)
         rows = c.fetchall()
-        # #2111：同义词展开预筛 × 300 候选池按 importance 截断 ⇒ 正文**逐字包含
-        # 查询原文**的节点在打分之前就被同义词强命中者挤出池——FTS 腿「逐字含
-        # 原文者排最前」的仓内检索契约在默认 LIKE 腿被截断面整个打破（实测 320 条
-        # 填充（importance 0.95）+ 1 条逐字命中（importance 0.1）⇒ needle 整条
-        # 不可见，返回全是同义词弱命中）。修法：预筛池拆**两段**——①逐字含原文池
-        # （content LIKE 整句原文，同款 #35/#613 定序 + LIMIT 300）置前；②同义词
-        # 池（原口径不变）；合并去重（同 id 以逐字段为准）。打分仍是 Jaccard 排序
-        # ——本修只保证「进打分池的资格」，最终次序由打分决定（逐字命中分值必然
-        # 高，契约由打分自然成立，不硬抬次序）。
-        # 边界（如实标注）：①查询超 1000 字节或纯通配符时不新增逐字段（与修前单
-        # 段口径一致——#266 的模式长度现实与 #183 的转义面都不放大）；②两段合并
-        # 最坏 600 行，打分量翻倍但在同量级。
-        _q_esc = self._escape_like(q)
-        if q and len(q.encode("utf-8")) <= 1000 and any(ch not in "%_" for ch in q):
+        # #2111：只有池满且混入非原文命中，才可能挤出低重要度的原文。
+        # 两池同序，首轮全是原文则无需补查。SQLite LIKE 在 NUL 处截断。
+        literal = any(ch not in "%_" for ch in q)
+        if (len(rows) == 300 and literal and len(q.encode("utf-8")) <= 1000
+                and not all(isinstance(r[1], str) and q in r[1].partition("\0")[0] for r in rows)):
             c.execute("SELECT * FROM nodes WHERE "
                       + " AND ".join(conds + ["content LIKE ? ESCAPE '\\'"])
                       + " ORDER BY importance DESC, last_access DESC, id ASC LIMIT 300",
-                      params + ["%" + _q_esc + "%"])
+                      params + ["%" + self._escape_like(q) + "%"])
             _exact_rows = c.fetchall()
             if _exact_rows:
                 _exact_ids = {r[0] for r in _exact_rows}
@@ -5000,7 +5012,7 @@ class LayeredStore:
         # 则无内容信号可供兜底，且转义后的预筛已按字面正确定位。故仅对「纯通配符
         # 查询」跳过兜底；非纯通配符查询的兜底口径**逐字不变**（`test_core_search_
         # discrimination::test_document_without_query_scores_zero` 等既有行为保住）。
-        if not rows and any(ch not in "%_" for ch in q):
+        if not rows and literal:
             # 检索增强（v1.12.1 · AEIS-BENCH-01 发现）：LIKE 预筛落空
             # （查询为重组短语，原文无连续子串命中）→ 回退全表二元组 Jaccard。
             # 节点量级小（千级），全表计算代价可忽略；消除连续性漏检。
@@ -5011,16 +5023,8 @@ class LayeredStore:
                 c.execute("SELECT * FROM nodes "
                           "ORDER BY importance DESC, last_access DESC, id ASC LIMIT 500")
             rows = c.fetchall()
-        scored = []
-        # 评分用原查询二元组 Jaccard（含并集分母，与 char_bigram_jaccard 同式）；
-        # 扩展词只负责预筛召回不稀释评分
-        # #267：经 `_tolerant_nodes` 逐行容错——单条坏行不毒化整条检索链。
-        rows, skipped = self._tolerant_nodes(rows)
-        self.last_skipped_rows = skipped
-        for node in rows:
-            sim = self.char_bigram_jaccard(q, node.content)
-            tag_bonus = 0.05 if any(t in q or q in t for t in node.tags) else 0.0
-            scored.append((node, min(1.0, sim + tag_bonus)))
+        nodes, self.last_skipped_rows = self._tolerant_nodes(rows, search=True)
+        scored = [(node, score(node)) for node in nodes]
         # 同分按重要性降序（高质量记忆优先，避免并列截断排挤重要节点）；
         # #29④：再按置信度降序——旧实现终排不看 confidence，未验证/被矛盾标记的
         # 低置信节点与高置信节点同分时按插入序（importance 同值时）排前。
@@ -5030,22 +5034,9 @@ class LayeredStore:
         # `id` 唯一且跨平台稳定，作末位键消掉并列；非并列情形**逐位不变**。
         # 判据来源：经验标定（#29 修复轮；理论章节追不到）。
         scored.sort(key=lambda x: (-x[1], -x[0].importance, -x[0].confidence, x[0].id))
-        # ★优化（本笔）：旧实现 `for node, _ in results: self.increment_access(node.id)`
-        # —— 每个命中节点**新开一个 sqlite 连接**。改为一次交给批量单点（一条连接、
-        # 一次提交）。计数口径不变：只对最终返回的 `results` 计数；重复 id 经
-        # `executemany` 逐条语句各计一次（与旧逐调用一致）。
-        # ★本笔合成：`touch` 由开关决定——批量口径与「不刷新近因」并存（见
-        # `increment_access_many` 的 `touch` 形参）。
-        # ★本笔合成（#787）：调用方显式传 `touch`（唯一现例：`recall` 传 False）时
-        # 从其值，否则回落开关缺省——直接检索（本方法）行为逐位不变。
-        # ★本笔合成（#473）：`_anchor_rerank` 只重排/截断最终 `results` 的顺序与组成，
-        # 批量计数口径不变（仍对最终返回的 `results` 计数）。
-        results = self._anchor_rerank(q, scored[:limit], layers, limit)
-        touch = self._retrieval_touches_recency() if touch is None else touch
-        self.increment_access_many([node.id for node, _ in results], touch=touch)
-        return results
+        return finish(scored[:limit])
 
-    def _anchor_rerank(self, q: str, results, layers, limit: int):
+    def _anchor_rerank(self, q: str, results, layers, limit: int, score):
         """结构锚定（LINGSHU_ANCHOR=1）：问句显式点名容器（第N章 / 第N次会话）时，带该容器
         标签的节点按容器内相关度排在最前，余位按原排序补齐。无锚点 / 开关关 / 容器为空 → 原样返回。
 
@@ -5067,7 +5058,7 @@ class LayeredStore:
             c.execute(f"SELECT * FROM nodes WHERE layer IN ({ph}) AND tags LIKE ?",
                       [l.value for l in lays] + ['%' + json.dumps(tag) + '%'])
             rows.extend(c.fetchall())
-        nodes, _ = self._tolerant_nodes(rows)  # #267 逐行容错
+        nodes, _ = self._tolerant_nodes(rows, search=True)  # #267 逐行容错
         uniq = {}
         for n in nodes:
             uniq.setdefault(n.id, n)
@@ -5085,9 +5076,7 @@ class LayeredStore:
                 bm = {}
         ranked = []
         for n in uniq.values():
-            sim = self.char_bigram_jaccard(q, n.content)
-            tag_bonus = 0.05 if any(t in q or q in t for t in n.tags) else 0.0
-            j = min(1.0, sim + tag_bonus)
+            j = score(n)
             s = _rt.FTSIndex.blend(j, bm.get(n.id, 0.0)) if fts is not None else j
             ranked.append((n, s))
         ranked.sort(key=lambda x: (-x[1], x[0].temporal_coordinate, x[0].id))
@@ -5101,38 +5090,23 @@ class LayeredStore:
                 seen.add(n.id)
         return out
 
-    def _search_content_fts(self, q: str, terms, layers, limit: int, touch: bool = None):
+    def _search_content_fts(self, q: str, terms, layers, limit: int, score):
         """FTS5+BM25 候选生成（retrieval.py）。返回 None 表示交回原 LIKE 路径。
 
         候选按 BM25 从全库取（不再受插入顺序与 LIMIT 300/500 截断影响）；
-        分数 = max(原 Jaccard+tag 加成, 0.9·s/(s+K))，≥0.95 判重语义只来自 Jaccard。
-
-        #787：`touch` 形参与 LIKE 路径同语义（None → 开关缺省；`recall` 显式传
-        False——见 `search_content` docstring），FTS/LIKE 两条检索腿同一口径。"""
+        分数 = max(原 Jaccard+tag 加成, 0.9·s/(s+K))，≥0.95 判重语义只来自 Jaccard。"""
         from lingshu.core import retrieval as _rt
         FTSIndex = _rt.FTSIndex
         ctx = _rt.context_enabled()
-        qterms = [q] + [t for t in terms if t != q]
         try:
-            if ctx:  # 语境扩展：查询侧去掉问句功能二元组
-                qterms = _rt.content_grams(qterms)
+            qterms = _rt.content_grams(terms) if ctx else terms
             cands = self._fts.candidates(qterms, layers, k=max(int(limit) * 5, 100))
         except sqlite3.Error:
             return None
         if cands is None:
             return None
-        scored = []
-        skipped = []
-        for row, bm in cands:
-            # #267：与 LIKE 路径同口径逐行容错——坏行只跳过该行并记账，不毒化整条检索链
-            got, bad = self._tolerant_nodes([row])
-            if bad:
-                skipped.extend(bad)
-                continue
-            node = got[0]
-            sim = self.char_bigram_jaccard(q, node.content)
-            tag_bonus = 0.05 if any(t in q or q in t for t in node.tags) else 0.0
-            scored.append((node, FTSIndex.blend(min(1.0, sim + tag_bonus), bm), bm))
+        nodes, self.last_skipped_rows = self._tolerant_nodes((row for row, _ in cands), search=True)
+        bm = {row[0]: value for row, value in cands}
         # 逐字命中闸门（与原 LIKE 路径语义对齐）：
         #   · 查询原文逐字出现在某节点的 content / tags 中时，只返回原路径 LIKE 预筛会命中的
         #     节点——即查询原文或其同义词展开项（terms）任一逐字出现者——逐字含原文者排最前。
@@ -5144,60 +5118,46 @@ class LayeredStore:
         lterms = [t.lower() for t in terms if t]
 
         def _has(node, ts):
-            c = (node.content or "").lower()
-            tg = [str(t).lower() for t in (node.tags or [])]
-            return any(t in c or any(t in x for x in tg) for t in ts)
-        has_verbatim = any(_has(x[0], [ql]) for x in scored)
-        if ctx and scored and not has_verbatim:
-            scored = self._fts_context_smooth(q, scored, layers)
-        if has_verbatim:
-            scored = [x for x in scored if _has(x[0], lterms)]
-        # 同分依次按 BM25、重要性、置信度（#29④：与 LIKE 路径同口径，低置信不排在高置信前）
-        scored.sort(key=lambda x: (not _has(x[0], [ql]), -x[1], -x[2], -x[0].importance,
-                                   -x[0].confidence))
-        self.last_skipped_rows = skipped
-        # ★本笔合成：FTS 路径同样收进批量单点（#571 禁「循环内 increment_access」），
-        # 并以 `touch` 形参落实本件「不刷新近因」——两套语义并存（见
-        # `increment_access_many` 的 `touch` 形参）。
-        # ★本笔合成（#787）：调用方显式 `touch` 从其值，否则回落开关缺省（与 LIKE 腿
-        # 同一 `search_content` 入口的口径）。
-        # ★本笔合成（#473）：`_anchor_rerank` 只重排最终 results 的顺序/组成，计数口径不变。
-        results = self._anchor_rerank(q, [(n, s) for n, s, _ in scored[:limit]], layers, limit)
-        touch = self._retrieval_touches_recency() if touch is None else touch
-        self.increment_access_many([n.id for n, _ in results], touch=touch)
-        return results
+            c = node.content.lower()
+            return any(t in c for t in ts) or any(t in tag.lower() for tag in node.tags for t in ts)
 
-    def _fts_context_smooth(self, q: str, scored, layers):
-        """时序邻接平滑：节点的 BM25 加上其前/后一条（同会话窗口内）BM25 的 γ 倍取大者。
+        if any(_has(n, [ql]) for n in nodes):
+            nodes = [n for n in nodes if _has(n, lterms)]
+        elif ctx and nodes:
+            self._fts_context_smooth(nodes, bm, layers)
+        # 先过滤、合并邻居，再给每个候选算一次文本相似度。
+        scored = [(n, FTSIndex.blend(score(n), bm[n.id])) for n in nodes]
+        # 同分依次按 BM25、重要性、置信度（#29④：与 LIKE 路径同口径，低置信不排在高置信前）
+        scored.sort(key=lambda x: (not _has(x[0], [ql]), -x[1], -bm[x[0].id], -x[0].importance,
+                                   -x[0].confidence))
+        return scored[:limit]
+
+    def _fts_context_smooth(self, nodes, bm, layers):
+        """原地补入相邻节点，给 BM25 加上前后邻居（同会话窗口内）分数较大者的 γ 倍。
 
         证据常落在命中段落的前后条（对话的上一句、叙述的下一段），它们与问句本身没有共享
         字面。只在自然语言问句路径（无逐字命中）启用，逐字命中语义不变。"""
         from lingshu.core import retrieval as _rt
-        bm = {n.id: b for n, _, b in scored}
-        node_of = {n.id: n for n, _, _ in scored}
-        seeds = [n.id for n, _, b in sorted(scored, key=lambda x: -x[2])[:_rt.NEIGHBOR_SEEDS]]
+        seeds = sorted((n.id for n in nodes), key=bm.get, reverse=True)[:_rt.NEIGHBOR_SEEDS]
         bonus: Dict[str, float] = {}
         try:
             pairs = self._fts.temporal_neighbors(seeds, layers)
         except sqlite3.Error:
-            return scored
+            return
         for seed, row in pairs:
             add = _rt.NEIGHBOR_GAMMA * bm[seed]
             if add <= 0:
                 continue
-            got, bad = self._tolerant_nodes([row])  # #267 逐行容错
-            if bad:
-                continue
-            nb = got[0]
-            node_of.setdefault(nb.id, nb)
-            bonus[nb.id] = max(bonus.get(nb.id, 0.0), add)
-        out = []
-        for nid, node in node_of.items():
-            b = bm.get(nid, 0.0) + bonus.get(nid, 0.0)
-            sim = self.char_bigram_jaccard(q, node.content)
-            tag_bonus = 0.05 if any(t in q or q in t for t in node.tags) else 0.0
-            out.append((node, _rt.FTSIndex.blend(min(1.0, sim + tag_bonus), b), b))
-        return out
+            nid = row[0]
+            if nid not in bm:
+                got, bad = self._tolerant_nodes([row], search=True)
+                if bad:
+                    continue
+                nodes.extend(got)
+                bm[nid] = 0.0
+            bonus[nid] = max(bonus.get(nid, 0.0), add)
+        for nid, add in bonus.items():
+            bm[nid] += add
 
     @staticmethod
     def _bigrams(s: str) -> set:
@@ -5700,8 +5660,9 @@ class LayeredStore:
             c.execute("SELECT * FROM skills LIMIT 100")
         skills = [{"id": r[0], "name": r[1], "description": r[2], "procedure": r[3],
                    "confidence": r[4], "version": r[5]} for r in c.fetchall()]
-        if q:
-            skills.sort(key=lambda s: -self.char_bigram_jaccard(q, s["name"] + s["description"]))
+        if q and skills:
+            query_grams = self._bigrams(q)
+            skills.sort(key=lambda s: -self._bigram_score(query_grams, s["name"] + s["description"]))
         return skills[:limit]
 
     def count_skills(self) -> int:
