@@ -79,11 +79,18 @@ def test_acceptance_scores_one_annotation_per_frame(tmp_path, video_backend, pol
 
 
 @pytest.mark.parametrize("mode,roi", [("target", [43, 25, 17, 17]), ("native", [43, 25, 17, 17]), ("native-longterm", [43, 25, 17, 17]), ("native-verified", [43, 25, 17, 17]), ("shapes", None), ("objects", None)])
-def test_paused_and_uninterrupted_are_identical(tmp_path, mode, roi, video_backend):
+def test_paused_and_uninterrupted_are_identical(tmp_path, mode, roi, video_backend, monkeypatch):
+    import cv2
+
     path = ASSETS / "real-demo.avi" if mode == "objects" else make_demo(tmp_path / "示例.avi", 72, 8, True)
     whole = tmp_path / "whole.sqlite"
     resumed = tmp_path / "resumed.sqlite"
-    a = session.analyze(path, whole, mode, roi)
+    with monkeypatch.context() as serial:
+        if mode == "objects":
+            serial.setattr(cv2, "getNumberOfCPUs", lambda: 1)
+        a = session.analyze(path, whole, mode, roi)
+    if mode == "objects":
+        monkeypatch.setattr(cv2, "getNumberOfCPUs", lambda: 2)
     b = session.analyze(path, resumed, mode, roi, limit=53)
     assert b["last_frame"] == 52 and not b["complete"]
     if mode in session.NATIVE_MODES:
@@ -791,14 +798,26 @@ def test_pausing_on_the_last_frame_commits_progress_and_finalizes_checkpoint(tmp
         assert left.execute("SELECT checkpoint FROM session").fetchone() == right.execute("SELECT checkpoint FROM session").fetchone()
 
 
-def test_native_prefetch_keeps_pts_and_stops_at_limit(tmp_path, video_backend, monkeypatch):
+@pytest.mark.parametrize("mode,roi", [("native", [43, 25, 17, 17]), ("objects", None)])
+def test_prefetch_keeps_pts_and_stops_at_limit(tmp_path, video_backend, monkeypatch, mode, roi):
     import cv2
     from contextlib import contextmanager
     from threading import Event
 
     source = make_demo(tmp_path / "pts.avi", 5, 8, True)
     db = tmp_path / "pts.sqlite"
-    roi = [43, 25, 17, 17]
+    if mode == "objects":
+        from lingshu.world_video import perception
+
+        calls = []
+
+        class EmptyDetector:
+            def __call__(self, frame):
+                calls.append(self)
+                return []
+
+        monkeypatch.setattr(cv2, "getNumberOfCPUs", lambda: 2)
+        monkeypatch.setattr(perception, "ObjectDetector", EmptyDetector)
     millis = [0, 133, 110, 670, 795]
     ready = Event()
     reads = []
@@ -829,9 +848,11 @@ def test_native_prefetch_keeps_pts_and_stops_at_limit(tmp_path, video_backend, m
             assert ready.wait(5)
 
     monkeypatch.setattr(session, "video_reader", variable_pts)
-    assert session.analyze(source, db, "native", roi, limit=3, progress=progress)["last_frame"] == 2
+    assert session.analyze(source, db, mode, roi, limit=3, progress=progress)["last_frame"] == 2
     assert reads == [0, 1, 2]
-    assert session.analyze(source, db, "native", roi)["complete"]
+    if mode == "objects":
+        assert len(calls) == 3 and len(set(calls)) == 2
+    assert session.analyze(source, db, mode, roi)["complete"]
     times = [json.loads(record)["time"] for _, record in rows(db)]
     # The third PTS regresses. It advances from frame one's timestamp by 1/fps.
     assert times == pytest.approx([0, 0.133, 0.258, 0.670, 0.795])

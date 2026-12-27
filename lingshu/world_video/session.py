@@ -1183,13 +1183,14 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
         settings["priors"] = priors
     cv2.setNumThreads(1)
     native = mode in NATIVE_MODES
+    parallel_detection = mode == "objects" and cv2.getNumberOfCPUs() > 1 and (limit is None or limit > 1)
     with ExitStack() as resources:
         readers = resources.enter_context(ExitStack())
         cap = readers.enter_context(video_reader(source))
         con = resources.enter_context(closing(connect(db)))
         decoder = resources.enter_context(
             ThreadPoolExecutor(max_workers=1, thread_name_prefix="world-video-decode")
-        ) if native else None
+        ) if native or parallel_detection else None
         total = max(0, int(cap.get(cv2.CAP_PROP_FRAME_COUNT)))
         fps = cap.get(cv2.CAP_PROP_FPS)
         if not math.isfinite(fps) or fps <= 0:
@@ -1309,7 +1310,7 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
             needs_fast = any(tracker._v2 is not None for tracker in tracker_group)
             needs_legacy = any(tracker._v2 is None for tracker in tracker_group)
 
-            def extract_native_features(frame):
+            def prepare(frame):
                 features = {}
                 if needs_fast:
                     features[True] = scene_features_fast(frame)
@@ -1317,9 +1318,14 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
                     features[False] = scene_features(frame)
                 return features
 
-            def read_native():
-                ok, frame = cap.read()
-                return ok, frame, extract_native_features(frame) if ok else None
+        elif parallel_detection:
+            # A DNN instance owns mutable input/output buffers. Give the
+            # decoder its own detector and keep tracking on the main thread.
+            prepare = ObjectDetector()
+
+        def read_ahead():
+            ok, frame = cap.read()
+            return ok, frame, prepare(frame) if ok else None
 
         detector = ObjectDetector() if mode == "objects" else None
         if mode == "shape-regions":
@@ -1394,14 +1400,15 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
         while limit is None or count < limit:
             if stop and stop():
                 break
-            features = None
+            prepared = None
             if n == 0:
                 frame = first
             else:
                 if upcoming is None:
                     ok, frame = cap.read()
                 else:
-                    ok, frame, features = upcoming.result()
+                    ok, frame, prepared = upcoming.result()
+                    upcoming = None
                 if not ok:
                     if total and n < total:
                         raise ValueError(f"视频在第 {n} 帧中断，预期 {total} 帧")
@@ -1417,50 +1424,30 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
             previous = timestamp(cap, n, fps, previous)
             # Capture belongs to the decoder only between submit and result.
             # Sample this frame's PTS first and join the reader before releasing it.
-            if decoder is not None and (limit is None or count + 1 < limit):
-                upcoming = decoder.submit(read_native)
+            # Pair a main-thread detection with just one lookahead detection.
+            # An empty list is a completed observation, not a cache miss.
+            if decoder is not None and (native or prepared is None) and (limit is None or count + 1 < limit):
+                upcoming = decoder.submit(read_ahead)
             cam_motion = _camera_motion(camera, frame, world.tracks, n, mode)
-            if native:
-                if targets is not None:
-                    shared_features = features if features is not None else extract_native_features(frame)
-                    if target_pool is not None:
-                        futures = [
-                            target_pool.submit(
-                                tracker.observe,
-                                frame,
-                                features=shared_features[tracker._v2 is not None],
-                            )
-                            for tracker in targets
-                        ]
-                        per_target = [fut.result() for fut in futures]
-                    else:
-                        per_target = [
-                            tracker.observe(frame, features=shared_features[tracker._v2 is not None])
-                            for tracker in targets
-                        ]
-                    readings = []
-                    for idx, items in enumerate(per_target):
-                        tid = f"T{idx + 1:05d}"
-                        for item in items:
-                            readings.append(dict(item, template_id=tid))
-                else:
-                    target_features = None if features is None else features[target._v2 is not None]
-                    readings = target.observe(frame, features=target_features)
-            elif targets is not None:
-                if target_pool is not None:
-                    futures = [target_pool.submit(tracker.observe, frame) for tracker in targets]
-                    per_target = [fut.result() for fut in futures]
-                else:
-                    per_target = [tracker.observe(frame) for tracker in targets]
-                readings = []
-                for idx, items in enumerate(per_target):
-                    tid = f"T{idx + 1:05d}"
-                    for item in items:
-                        readings.append(dict(item, template_id=tid))
+            if targets is not None:
+                if native and prepared is None:
+                    prepared = prepare(frame)
+
+                def observe(tracker):
+                    if native:
+                        return tracker.observe(frame, features=prepared[tracker._v2 is not None])
+                    return tracker.observe(frame)
+
+                per_target = target_pool.map(observe, targets) if target_pool else map(observe, targets)
+                readings = [dict(item, template_id=f"T{idx:05d}")
+                            for idx, items in enumerate(per_target, 1) for item in items]
+            elif native:
+                features = None if prepared is None else prepared[target._v2 is not None]
+                readings = target.observe(frame, features=features)
             elif target:
                 readings = target.observe(frame)
             elif detector:
-                readings = detector(frame)
+                readings = detector(frame) if prepared is None else prepared
             elif mode == "shape-regions":
                 readings, shape_audit = detect_shape_regions(frame)
             else:
