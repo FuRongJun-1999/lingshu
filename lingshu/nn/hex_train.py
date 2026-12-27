@@ -35,7 +35,8 @@ _VEC_RMW_LOCK = threading.Lock()
 
 ALGO = "hex_train-0.1"
 
-from .hex_cnn import DEFAULT_KERNELS, extended_prior_family, hex_conv
+from .hex_cnn import (DEFAULT_KERNELS, _hex_conv, _hex_neighbors, _hex_pad_replicate,
+                      extended_prior_family, hex_conv)
 
 
 # ==================== 数据加载（CIFAR-10 parquet） ====================
@@ -101,47 +102,33 @@ def normalize_lattices(lat: np.ndarray) -> np.ndarray:
 # ==================== 批量 hex_conv（4 维，训练用） ====================
 
 def hex_conv_batch(feat: np.ndarray, kernel7: np.ndarray) -> np.ndarray:
-    """(B,rows,cols,C) × (C,7) → (B,rows,cols,C)。错行偏移与 hex_conv 完全一致。
+    """(B,rows,cols,C) × (C,7) 逐通道卷积，单通道输入或共享核沿通道广播。
     float64 计算——有限差分对数值精度敏感（float32 会淹没小损失差）。"""
-    B, rows, cols, C = feat.shape
+    _, _, _, C = feat.shape
     k = np.asarray(kernel7, dtype=np.float64)
-    if k.ndim == 1:
-        k = np.tile(k, (C, 1))
-    f = feat.astype(np.float64)
-    even_off = [(-1, 0), (1, 0), (-1, -1), (0, -1), (-1, 1), (0, 1)]
-    odd_off = [(-1, 0), (1, 0), (0, -1), (1, -1), (0, 1), (1, 1)]
+    if (k.ndim not in (1, 2) or k.shape[-1] != 7
+            or (k.ndim == 2 and C != 1 and k.shape[0] not in (1, C))):
+        raise ValueError("kernel7 must have 7 weights per channel and broadcast over channels")
+    return _hex_conv(feat, k, np.float64)
 
-    def pad_rep(x: np.ndarray) -> np.ndarray:
-        top, bot = x[:, 0:1], x[:, -1:]
-        left, right = x[:, :, 0:1], x[:, :, -1:]
-        tl, tr = x[:, 0:1, 0:1], x[:, 0:1, -1:]
-        bl, br = x[:, -1:, 0:1], x[:, -1:, -1:]
-        mid = np.concatenate([left, x, right], axis=2)
-        topm = np.concatenate([tl, top, tr], axis=2)
-        botm = np.concatenate([bl, bot, br], axis=2)
-        return np.concatenate([topm, mid, botm], axis=1)
 
-    padded = pad_rep(f)
-    acc = k[:, 0][None, None, None, :] * padded[:, 1:-1, 1:-1, :]
-    rowmask = np.zeros((1, rows, 1, 1), dtype=np.float64)
-    rowmask[:, 1::2] = 1.0
-    for i in range(6):
-        dq, dr = even_off[i]
-        e = padded[:, 1 + dr: 1 + dr + rows, 1 + dq: 1 + dq + cols, :]
-        acc = acc + k[:, i + 1][None, None, None, :] * e
-        dq2, dr2 = odd_off[i]
-        o = padded[:, 1 + dr2: 1 + dr2 + rows, 1 + dq2: 1 + dq2 + cols, :]
-        acc = acc + rowmask * k[:, i + 1][None, None, None, :] * (o - e)
-    return acc  # float64
+def _fill_hex_taps(feat, taps):
+    padded = _hex_pad_replicate(feat, np.float64)
+    taps[..., 0] = padded[:, 1:-1, 1:-1, :]
+    for i, (base, odd) in enumerate(_hex_neighbors(padded), 1):
+        if odd is None:
+            taps[..., i] = base
+        else:
+            taps[:, ::2, :, :, i] = base[:, ::2]
+            taps[:, 1::2, :, :, i] = odd
 
 
 def hex_conv_batch_multi(feat: np.ndarray, kernels: np.ndarray) -> np.ndarray:
     """一次前向算完全部核：feat (B,rows,cols,C) × kernels (K,C,7) → (B,rows,cols,K)。
 
     语义 = 对每个 k 调用 hex_conv_batch(feat, kernels[k]).sum(axis=-1)
-    （即「逐核卷积 → 跨输入通道求和」的融合形式），但只做**一次** padding、
-    **一次** 6 邻移位、**一次** GEMM——把 O(K) 次重复的 padding/concatenate
-    折叠成常数次，并把逐核的逐元素乘加交给 BLAS。
+    （即「逐核卷积 → 跨输入通道求和」的融合形式）。全部核共用每张图的
+    边界填充和六邻移位，再通过一次 GEMM 完成乘加。
 
     等价性：与逐核循环的差别仅在对输入通道 C 的求和次序（∑_C 与 ∑_i 交换），
     float64 下相对误差 ~1e-15~1e-13 量级（见 tests/test_hex_conv_fusion.py）。
@@ -156,36 +143,11 @@ def hex_conv_batch_multi(feat: np.ndarray, kernels: np.ndarray) -> np.ndarray:
     """
     B, rows, cols, C = feat.shape
     K = kernels.shape[0]
-    f = feat.astype(np.float64)
-    even_off = [(-1, 0), (1, 0), (-1, -1), (0, -1), (-1, 1), (0, 1)]
-    odd_off = [(-1, 0), (1, 0), (0, -1), (1, -1), (0, 1), (1, 1)]
-
-    def pad_rep(x: np.ndarray) -> np.ndarray:
-        top, bot = x[:, 0:1], x[:, -1:]
-        left, right = x[:, :, 0:1], x[:, :, -1:]
-        tl, tr = x[:, 0:1, 0:1], x[:, 0:1, -1:]
-        bl, br = x[:, -1:, 0:1], x[:, -1:, -1:]
-        mid = np.concatenate([left, x, right], axis=2)
-        topm = np.concatenate([tl, top, tr], axis=2)
-        botm = np.concatenate([bl, bot, br], axis=2)
-        return np.concatenate([topm, mid, botm], axis=1)
-
-    padded = pad_rep(f)
-
-    # taps: (B,rows,cols,C,7) —— 0 号是自身，1..6 是奇偶行混合后的邻居值。
-    # 奇数行只占一半，故「先写 even 偏移、再覆盖奇数行」比 np.where 全矩阵
-    # 选择少一次 (B,rows,cols,C) 级临时量；与 rowmask 混合逐位等价。
+    # 沿批次分块写入，每块目标 1 MiB，至少一张。保留原矩阵布局和求和顺序。
     taps = np.empty((B, rows, cols, C, 7), dtype=np.float64)
-    taps[..., 0] = padded[:, 1:-1, 1:-1, :]
-    for i in range(6):
-        dq, dr = even_off[i]
-        taps[..., i + 1] = padded[:, 1 + dr: 1 + dr + rows,
-                                  1 + dq: 1 + dq + cols, :]
-        if rows > 1:
-            dq2, dr2 = odd_off[i]
-            o = padded[:, 1 + dr2: 1 + dr2 + rows,
-                       1 + dq2: 1 + dq2 + cols, :]
-            taps[:, 1::2, :, :, i + 1] = o[:, 1::2]
+    block = max(1, (1024 * 1024) // max(1, taps.strides[0]))
+    for start in range(0, B, block):
+        _fill_hex_taps(feat[start:start + block], taps[start:start + block])
 
     # 单次 GEMM：(B*rows*cols, C*7) @ (C*7, K) → (B*rows*cols, K)
     m = taps.reshape(B * rows * cols, C * 7)
