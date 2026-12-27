@@ -181,6 +181,42 @@ def test_goal_scores_the_planners_own_forecasts_and_keeps_the_default_contract()
         VisualApproach(policy="future")
 
 
+@pytest.mark.parametrize("side", ["left", "right"])
+@pytest.mark.parametrize("budget, hidden", [(24, [7]), (5, [1, 2]), (24, [])])
+def test_compare_intercept_replays_the_issued_plan_and_preserves_the_independent_baseline(side, budget, hidden):
+    from lingshu.world_video.approach import compare_approach_goals
+
+    args = side, budget, hidden
+    default = compare_approach_goals(*args, target_motion="patrol")
+    assert default == compare_approach_goals(*args, target_motion="patrol", policy="predictive")
+    assert "intercept_steps" not in default["trials"]["predictive"]
+    options = {"target_motion": "patrol", "policy": "intercept"}
+    trials = compare_approach_goals(*args, **options)["trials"]
+    assert trials["current_position"] == default["trials"]["current_position"]
+    goal = run_approach_goal(*args, **options)
+    result = trials["intercept"]
+    for key in ("frames", "status", "movement_steps", "intercept_steps"):
+        assert result[key] == goal[key]
+    rows = run_approach(side, result["frames"], hidden, **options)["steps"]
+    assert result["actions"] == [r["action"] for r in rows]
+    assert result["observed_distances"] == [r["observed_distance"] for r in rows]
+    for step, row in zip(result["intercept_steps"], rows, strict=True):
+        for key in ("frame", "action", "action_status", "target_position", "body_position"):
+            assert step[key] == row[key]
+        plan = row["intercept"]
+        if plan is None:
+            assert step["plan"] is step["action"] is None
+            continue
+        receipt = step["plan"]
+        assert receipt["from_frame"] == step["frame"] - 1
+        assert receipt["target_track"] == goal["target_track"]
+        assert receipt["forecast"] == plan["forecasts"][0]
+        assert receipt["verification"] == plan["verification"]
+        assert receipt["predicted_body_pixels"] == plan["body_pixels_by_action"][row["action"]]
+    with pytest.raises(ValueError, match="policy"):
+        compare_approach_goals(side, policy="current_position")
+
+
 def test_cli_exposes_the_issued_plan_and_the_independent_measurement(capsys):
     from lingshu.world_video.__main__ import main
 

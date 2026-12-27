@@ -46,17 +46,30 @@ def analyze_image_pixels(image: "PIL.Image.Image") -> dict:
         raise ValueError("image must already be decoded; call image.load() before analysis")
 
     source_mode = image.mode
-    rgba = image.convert("RGBA")
-    alpha = rgba.getchannel("A")
-    alpha_histogram = alpha.histogram()
-    alpha_stat = ImageStat.Stat(alpha)
-    visible = Image.alpha_composite(
-        Image.new("RGBA", (width, height), (255, 255, 255, 255)), rgba
-    ).convert("RGB")
-    rgb_histogram = visible.histogram()
-    luminance = visible.convert("L")
-    luminance_stat = ImageStat.Stat(luminance)
-    luminance_histogram = luminance.histogram()
+    if source_mode in ("RGB", "L") and "transparency" not in image.info:
+        visible = image
+        alpha_histogram = [0] * 255 + [pixel_count]
+    else:
+        # Pillow applies palette transparency to the source core during conversion.
+        if source_mode == "P" and "transparency" in image.info:
+            image = image.copy()
+        rgba = image if source_mode == "RGBA" else image.convert("RGBA")
+        alpha_histogram = rgba.getchannel("A").histogram()
+        if alpha_histogram[255] == pixel_count:
+            visible = rgba
+        else:
+            # On opaque white, the alpha mask gives the same rounded RGB directly.
+            visible = Image.new("RGB", image.size, (255, 255, 255))
+            visible.paste(rgba, mask=rgba)
+
+    if visible.mode == "L":
+        luminance_histogram = visible.histogram()
+        rgb_histogram = luminance_histogram * 3
+    else:
+        rgb_histogram = visible.histogram()
+        luminance_histogram = visible.convert("L").histogram()
+    alpha_stat = ImageStat.Stat(alpha_histogram)
+    luminance_stat = ImageStat.Stat(luminance_histogram)
 
     return {
         "width": width,

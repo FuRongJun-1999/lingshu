@@ -53,23 +53,28 @@ class Match(NamedTuple):
         return data
 
 
+def search_radii(w, h, gap):
+    growth = 1.25 + 0.12 * gap
+    return max(18.0, w * growth), max(18.0, h * growth)
+
+
 def measure(box, point, projected, expected, gap, *, stopped=False):
     """Compare a box with one motion hypothesis, keeping the two axes separate."""
     w, h = projected[2:]
     if min(w, h, box[2], box[3]) <= 0:
         return None
-    growth = 1.25 + 0.12 * gap
     dx, dy = point[0] - expected[0], point[1] - expected[1]
-    rx, ry = max(18.0, w * growth), max(18.0, h * growth)
-    distance = math.hypot(dx / max(rx, ry), dy / max(rx, ry))
+    rx, ry = search_radii(w, h, gap)
     # A tall box is not evidence for a large sideways jump between adjacent
     # frames. After a gap allow the original search radius in either direction.
-    gate = math.hypot(dx / rx, dy / ry) if gap == 1 else distance
+    radius = max(rx, ry)
+    gate = math.hypot(dx / rx, dy / ry) if gap == 1 else math.hypot(dx / radius, dy / radius)
     # Fractional coordinates can make the overlap of identical boxes exceed
     # one by a few ulps. Their cost must still be zero, never a missing edge.
     overlap = min(iou(box, projected), 1.0)
     if gate >= 1.0 and overlap <= 0.04:
         return None
+    distance = math.hypot(dx / radius, dy / radius) if gap == 1 else gate
     size_agreement = (min(w, box[2]) / max(w, box[2])) * (min(h, box[3]) / max(h, box[3]))
     return Match(gap, stopped, distance, overlap, 1.0 - size_agreement)
 

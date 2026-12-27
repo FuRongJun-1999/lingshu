@@ -198,6 +198,7 @@ def test_palette_transparency_and_source_mode():
     image.putpalette([255, 0, 0, 0, 255, 0, 0, 0, 255] + [0] * (768 - 9))
     image.putdata([0, 1, 2])
     image.info["transparency"] = bytes([0, 128, 255])
+    original = image.getpalette("RGBA")
     result = analyze_image_pixels(image)
     assert result["source_mode"] == "P"
     assert result["visible_rgb"] == {
@@ -206,6 +207,27 @@ def test_palette_transparency_and_source_mode():
         "b": _histogram(255, 127, 255),
     }
     assert result["alpha"]["partially_transparent_pixels"] == 1
+    assert image.getpalette("RGBA") == original
+
+
+@pytest.mark.parametrize("mode, transparent", [("RGB", (8, 24, 36)), ("L", 8)])
+def test_transparent_color_is_not_treated_as_opaque(mode, transparent):
+    image = Image.new(mode, (2, 1), transparent)
+    image.putpixel((1, 0), 0)
+    image.info["transparency"] = transparent
+    result = analyze_image_pixels(image)
+    assert result["alpha"]["fully_transparent_pixels"] == 1
+    assert result["luminance"]["histogram"] == _histogram(255, 0)
+
+
+def test_white_background_rounding_matches_pillow_for_all_channel_alpha_pairs():
+    image = Image.new("RGBA", (256, 256))
+    image.putdata([(c, 255 - c, a, a) for a in range(256) for c in range(256)])
+    white = Image.new("RGBA", image.size, "white")
+    expected = analyze_image_pixels(Image.alpha_composite(white, image).convert("RGB"))
+    result = analyze_image_pixels(image)
+    assert result["visible_rgb"] == expected["visible_rgb"]
+    assert result["luminance"] == expected["luminance"]
 
 
 @pytest.mark.parametrize("mode,color,visible", [

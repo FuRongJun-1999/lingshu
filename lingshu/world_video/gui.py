@@ -32,7 +32,8 @@ from .session import (
 
 MODES = {"常见物体": "objects", "框选跟踪": "target", "几何图形": "shapes",
          "原生框选": "native", "长时框选": "native-longterm", "遮挡核验": "native-verified",
-         "轻量6.3": "hex63-lite", "回退6.2": "hex62-lite", "多图形": "shape-regions"}
+         "轻量6.3": "hex63-lite", "回退6.2": "hex62-lite", "多图形": "shape-regions",
+         "复核6.4": "hex64-lite"}
 POLICIES = {
     "hold": "保持位置",
     "velocity": "速度外推",
@@ -59,6 +60,23 @@ ACCENT = "#176954"
 MINT = "#79dfb5"
 AMBER = "#ffbf64"
 CORAL = "#ff8566"
+
+
+def _withheld_text(record):
+    reasons = {
+        "texture_change": "纹理突变",
+        "weak_identity": "身份依据不足",
+        "anchor_drift": "与初始目标不符",
+        "duplicate_texture": "纹理更符合另一目标",
+        "duplicate_lock_motion_jump": "疑似重复跟踪",
+    }
+    items = (record or {}).get("withheld") or []
+    if not items:
+        return ""
+    first = items[0]
+    count = f" 等 {len(items)} 个目标" if len(items) > 1 else ""
+    reason = reasons.get(first["reason"], "待核验")
+    return f"暂不确认  {first['suppressed']}（{reason}）{count}"
 
 
 def _radius_lines(obj):
@@ -241,7 +259,7 @@ class Studio:
         self.selectors = []
         for column in range(3):
             segment.columnconfigure(column, weight=1, uniform="tracking-mode")
-        titles = ("物体", "ViT框选", "几何", "原生框选", "长时框选", "遮挡核验", "轻量6.3", "回退6.2", "多图形")
+        titles = ("物体", "ViT框选", "几何", "原生框选", "长时框选", "遮挡核验", "轻量6.3", "回退6.2", "多图形", "复核6.4")
         for index, (name, title) in enumerate(zip(MODES, titles, strict=True)):
             control = tk.Radiobutton(
                 segment,
@@ -679,6 +697,7 @@ class Studio:
             None,
         )
         self.canvas.delete("forecast_radius")
+        withheld = _withheld_text(self.record)
         if obj:
             x, y = obj["next_xy"]
             if self.mapping:
@@ -697,6 +716,9 @@ class Studio:
                 shape_line = f"\n竖条  {shape['bars']} 根 · 周期 {shape['period']:.1f} 分析像素"
             if "hex_label" in shape:
                 shape_line += " · 已修正"
+            relocated = obj.get("relocalization")
+            if relocated:
+                shape_line += f"\n纹理重定位  与首帧相似度 {relocated['similarity']:.2f}"
             depth = obj.get("depth")
             depth_line = (
                 f"\n相对深度  {depth['relative_depth']:.2f} ({depth['depth_trend']})"
@@ -721,7 +743,10 @@ class Studio:
                 + depth_line
                 + cam_line
                 + occ_line
+                + ("\n" + withheld if withheld else "")
             )
+        elif withheld:
+            self.details.set(withheld)
         else:
             lost = (self.record or {}).get("unseen", [])
             latent = (self.record or {}).get("latent") or {}
@@ -921,6 +946,8 @@ class Studio:
         window.transient(self.root)
         side = tk.StringVar(window, "right")
         occluded = tk.BooleanVar(window, False)
+        patrol = tk.BooleanVar(window, False)
+        intercept = tk.BooleanVar(window, False)
         status = tk.StringVar(window)
         demo = VisualApproach(side.get())
         toolbar = ttk.Frame(window, padding=8)
@@ -950,7 +977,8 @@ class Studio:
 
         def restart():
             nonlocal demo
-            demo = VisualApproach(side.get())
+            demo = VisualApproach(side.get(), target_motion="patrol" if patrol.get() else "stationary",
+                                  policy="intercept" if intercept.get() else "predictive")
             occluded.set(False)
             initial_status()
 
@@ -962,6 +990,8 @@ class Studio:
             before, after = row["distance_before"], row["distance_after"]
             distance = (f"距离 {before:g} → {after:g} 场景单位" if after is not None
                         else "距离变化待核验")
+            if row["at_goal"]:
+                distance += " · 相机已确认相遇"
             status.set(f"第 {row['frame']} 帧　{action}　目标 {demo.target_track} {seen}\n{distance}")
             draw()
 
@@ -969,6 +999,10 @@ class Studio:
             ttk.Radiobutton(toolbar, text=label, variable=side, value=value,
                             command=restart).pack(side="left")
         ttk.Checkbutton(toolbar, text="遮挡目标", variable=occluded).pack(side="right")
+        options = ttk.Frame(window, padding=(8, 0, 8, 5))
+        options.pack(fill="x")
+        ttk.Checkbutton(options, text="往返移动", variable=patrol, command=restart).pack(side="left")
+        ttk.Checkbutton(options, text="四步相遇", variable=intercept, command=restart).pack(side="left")
         tk.Label(window, textvariable=status, height=2, anchor="w", justify="left").pack(fill="x", padx=8)
         controls = ttk.Frame(window, padding=8)
         controls.pack(fill="x")

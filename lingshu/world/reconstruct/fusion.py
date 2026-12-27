@@ -9,7 +9,7 @@ import numpy as np
 import open3d as o3d
 from scipy.spatial import cKDTree
 
-from .alignment import depth_valid_mask
+from .alignment import confidence_support, depth_valid_mask
 
 def _transform_points(depth: np.ndarray, confidence: np.ndarray, image: np.ndarray, pose: dict,
                      coordinate_scale: float, voxel_size: float, confidence_percentile: float,
@@ -25,16 +25,10 @@ def _prepare_frame(depth, confidence, image, pose, coordinate_scale, confidence_
     if color.shape[:2] != depth.shape:
         color = cv2.resize(color, (width, height), interpolation=cv2.INTER_AREA)
 
-    confidence_domain = np.isfinite(confidence)
-    if input_valid_mask is not None:
-        confidence_domain &= input_valid_mask
-    valid_conf = confidence[confidence_domain]
-    if not valid_conf.size:
+    valid, cutoff = confidence_support(confidence, input_valid_mask, confidence_percentile)
+    if cutoff is None:
         raise RuntimeError(f"DA3 returned no finite confidence values for {pose['name']}")
-    threshold = float(np.percentile(valid_conf, confidence_percentile))
-    valid = np.isfinite(depth) & (depth > 0) & (depth < max_depth_units) & np.isfinite(confidence) & (confidence >= threshold)
-    if input_valid_mask is not None:
-        valid &= input_valid_mask
+    valid &= np.isfinite(depth) & (depth > 0) & (depth < max_depth_units)
     image_scale = np.diag((width / pose["width"], height / pose["height"], 1.0))
     intrinsics = image_scale @ np.asarray(pose["intrinsics"], dtype=np.float64)
     # COLMAP's continuous centers are i+.5, whereas Open3D depth raster

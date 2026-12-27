@@ -14,9 +14,9 @@ SpacetimeMemoryEngine.perceive_audio 支持 WAV 文件路径或 WAV bytes-like �
 
 结果包含时长、采样率、声道、位深、RMS/峰值 dBFS、活动比例、削波比例、有界能量包络、静音区间、事件画像、activity_period 估计及摘要节点 id。摘要以 audio 模态、audio_summary 标签写入既有感知入口。
 
-segment_audio_events(features, silence_dbfs=-45) 可独立把能量包络压成按时间排序的 activity / silence 片段，每段附起止秒数和平均 dBFS。若原始包络超过 1200 窗，结果会返回 approximate=true 与 resolution_s，明确时间边界受降采样影响；片段数超过 128 时，列表有界并由 segments_truncated=true 标记。写入 audio 模态的短摘要会列出前 8 段时间线，并明确其余段数。该画像只表达声学活动，不代表语音、说话人或语义事件识别。
+segment_audio_events(features, silence_dbfs=-45) 将能量包络分为按时间排序的活动和静音片段，每段附起止秒数和平均 dBFS。超过 1200 窗时，approximate=true 和 resolution_s 提示降采样后的时间精度。列表只保留前 128 段，超出时标记 segments_truncated=true。摘要按完整分段结果统计两类段数，列出前 8 段时间线和省略段数。
 
-infer_audio_activity_period(features, silence_dbfs=-45, tolerance=0.2, min_fronts=4) 是纯特征映射函数，不访问设备或记忆。它从 RMS 包络中的可观测静音→活动前沿估计重复间隔；默认为至少 4 个前沿、3 个稳定间隔，周期至少是 4 个真实分析窗。条件不满足时返回 period_s=null 和具体 reason（包括 no_activity、no_observed_fronts、too_few_activity_fronts、intervals_not_stable、insufficient_resolution）；降采样包络保守拒绝估计。周期只表示声学活动重复间隔，不代表音乐节拍、语音韵律、事件身份或世界模型证据。
+infer_audio_activity_period(features, silence_dbfs=-45, tolerance=0.2, min_fronts=4) 与分段共用录音范围内的分析窗，优先按帧数和采样率定位，保留末尾不足一窗的真实采样。它按窗数比较静音转为活动的间隔，偏差恰好等于容差时计入支持。默认至少需要 4 个上升沿、3 个稳定间隔，周期至少为 4 窗。证据不足或包络已降采样时，返回 period_s=null 和具体 reason。周期只描述声学活动的重复间隔，不能据此识别说话人、语义事件或音乐节拍。
 
 ## 支持和边界
 

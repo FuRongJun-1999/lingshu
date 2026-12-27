@@ -46,7 +46,7 @@ SceneSimulator = WorldServer + 场景语义：
   - **本层不自造物理**：一切演化都走 A 的 `physics.simulate`。三维二次阻力 / 介质+地形
     同时作用 ⇒ A 走**定步长积分**（读数 `integrated=True`、`steps>0`）；本层**恒显式传
     `dt`**（A 在无闭式时不静默选步长），故该路径不会因缺 `dt` 抛错；
-  - **不做实体-实体碰撞**（属 A 的 `collision` 族，未接；要接需 Lead 裁决）；
+  - 只有通过 `set_entity_collision_box` 登记的实体之间才做碰撞检测；
   - **恒定坡度**（`slope_deg` 是整场/每实体一个常数，不支持地形函数）；
   - **体素占用不参与实体碰撞**（既有口径，#249 已如实收窄为「仅边界约束」）；
     本层沿用既有边界语义：x/z 走 `coord_contract.clamp_xz`、y 走
@@ -853,7 +853,7 @@ class SceneSimulator:
             from . import physics
         except ImportError:                              # pragma: no cover —— 独立加载
             return None
-        for name in ("sweep_aabb", "sweep_obb", "aabb_mtv", "obb_mtv",
+        for name in ("sweep_aabb", "sweep_obb", "_SweepBox", "aabb_mtv", "obb_mtv",
                      "resolve_penetration", "obb_of"):
             if not callable(getattr(physics, name, None)):
                 return None
@@ -915,12 +915,10 @@ class SceneSimulator:
         """撤销实体的碰撞箱（不存在则无操作——幂等）。"""
         self._collision_boxes.pop(entity_id, None)
 
-    def _world_box(self, entity_id: str):
+    def _world_box(self, physics, entity_id: str, pos):
         """实体碰撞箱的**世界箱**（箱心 = 实体位置 + 局部偏移）。"""
-        physics = self._collision_api()
         spec = self._collision_boxes[entity_id]
-        pos = self.entities[entity_id].pos
-        center = tuple(pos[i] + spec["offset"][i] for i in range(3))
+        center = physics.vadd(pos, spec["offset"])
         # 借内核构造箱体 ⇒ 键名/格式与 `COLLISION_SCHEMA` 同源，不自造第二套
         return physics.obb_of(aabb={"center": center, "half": spec["half"]},
                               rot=spec["rot"])
@@ -965,8 +963,8 @@ class SceneSimulator:
         · 本 tick 的"速度"取**实际位移**（`pos − tick 起始位置`），`dt = 1.0`
           ⇒ `toi ∈ [0,1]` 是"本 tick 的时间比例"（与既有"velocity = 本 tick 实际
           位移"的运动学口径同源）；
-        · 命中 ⇒ 两实体都**回退到 `toi`**（用内核 `_moved`），并把**朝对方的那一
-          分量**从位移里扣掉（拦停，不做弹性反弹）；
+        · 按插入顺序逐对处理。每次命中后，以修正后的实际位移检测后续箱对。
+          已记录的接触保留当次扫掠的时间比例。
         · 回退/推离后仍重叠（含 `toi == 0` 的初始重叠）⇒ `resolve_penetration`
           按质量反比推离；`static=True` 的一侧不动（无限质量）；
         · 动力学实体位置被修正后**重播种** `physics_state`（否则闭式解会从旧初值
@@ -981,21 +979,21 @@ class SceneSimulator:
         if len(ids) < 2:
             return
         start = self._tick_start_pos
-        disp: Dict[str, Tuple[float, float, float]] = {}
+        sweeps = {}
         for eid in ids:
-            s0 = start.get(eid, self.entities[eid].pos)
-            disp[eid] = tuple(self.entities[eid].pos[i] - s0[i] for i in range(3))
+            pos = self.entities[eid].pos
+            s0 = start.get(eid, pos)
+            sweeps[eid] = physics._SweepBox(self._world_box(physics, eid, s0), physics.vsub(pos, s0))
         for ai in range(len(ids)):
             for bi in range(ai + 1, len(ids)):
                 ia, ib = ids[ai], ids[bi]
-                self._collide_pair(physics, ia, ib, disp)
+                self._collide_pair(physics, ia, ib, sweeps)
         contacted = {eid for c in self._collision_last if c["hit"]
                      for eid in (c["i"], c["j"])}
         # 本 tick 的位移/速度口径：拦停后重算一次（运动学 = 实际位移）
         for eid in ids:
             e = self.entities[eid]
-            s0 = start.get(eid, e.pos)
-            moved = tuple(e.pos[i] - s0[i] for i in range(3))
+            moved = sweeps[eid].displacement
             if self._physics_mode(e) == PHYSICS_DYNAMICS:
                 # 无接触的实体保留 simulate 给出的瞬时末速度与闭式初值。
                 # 位移 / dt 是平均速度；把它重播种会使无接触自由落体也只受半重力。
@@ -1007,23 +1005,10 @@ class SceneSimulator:
                 e.velocity = moved
             self._reseed_physics(eid)
 
-    def _collide_pair(self, physics, ia: str, ib: str, disp: Dict) -> None:
+    def _collide_pair(self, physics, ia: str, ib: str, sweeps: Dict) -> None:
         """单对实体的防穿透 + 推离（就地改 `pos`/`velocity`，并记读数）。"""
-        da, db = disp[ia], disp[ib]
-        start = self._tick_start_pos
-        ba = physics.obb_of(aabb={"center": tuple(start.get(ia, self.entities[ia].pos)[i]
-                                                 + self._collision_boxes[ia]["offset"][i]
-                                                 for i in range(3)),
-                                  "half": self._collision_boxes[ia]["half"]},
-                            rot=self._collision_boxes[ia]["rot"])
-        bb = physics.obb_of(aabb={"center": tuple(start.get(ib, self.entities[ib].pos)[i]
-                                                 + self._collision_boxes[ib]["offset"][i]
-                                                 for i in range(3)),
-                                  "half": self._collision_boxes[ib]["half"]},
-                            rot=self._collision_boxes[ib]["rot"])
-        is_obb = self._collision_boxes[ia]["rot"] is not None             or self._collision_boxes[ib]["rot"] is not None
-        sw = (physics.sweep_obb(ba, da, bb, db, 1.0) if is_obb
-              else physics.sweep_aabb(ba, da, bb, db, 1.0))
+        a, b = sweeps[ia], sweeps[ib]
+        sw = a.sweep(b)
         rec = {"i": ia, "j": ib, "hit": bool(sw["hit"]), "toi": sw["toi"],
                "depth": float(sw.get("depth") or 0.0),
                "depth_at_dt": float(sw.get("depth_at_dt") or 0.0),
@@ -1033,54 +1018,33 @@ class SceneSimulator:
         if not sw["hit"]:
             self._collision_last.append(rec)
             return
+        da, db = a.displacement, b.displacement
         toi = float(sw["toi"] or 0.0)
         n = tuple(sw["normal"])
-        if toi >= 0.0:      # ★含 toi==0（起始相切且相向）：此时公式退化为只留切向＝拦停
-            # 回退到接触时刻（内核 `_moved`：走 toi 后的箱体 ⇒ 取其箱心反推实体位置）
-            for eid, box, d in ((ia, ba, da), (ib, bb, db)):
-                if self._collision_boxes[eid]["static"]:
-                    continue
-                moved = physics._moved(box, d, toi)
-                c = moved["center"]
-                off = self._collision_boxes[eid]["offset"]
-                self.entities[eid].pos = tuple(c[i] - off[i] for i in range(3))
-            # 拦停口径（★修复 v2）：**两侧同一套分解，不做符号门控**
-            #   d_new = d·toi（走到接触点） + 切向分量·(1 − toi)（接触后沿面滑行）
-            #   法向 = (d·n)n；切向 = d − (d·n)n（与朝向无关，故两侧同一式）。
-            #   旧实现按"整 tick"施加切向分量并覆盖了 toi 推进 ⇒ 正面相撞时被推回起点、
-            #   永久冻结（靠不近也停不下）；且对一侧用了 `comp > 0` 门控 ⇒ 另一侧完全不动。
-            # ★分离态不拦停（#1133 门语义，按**实测 n 约定**修正）：`sweep_aabb`
-            # 返回的 `normal` 实测从 a 指向 b（本 tick 实测：a 在西 b 在东 ⇒
-            # `axis=(1,0,0)`；报告「n 让 a 离开 b」的前提与实测相反）。故：
-            #   相向接近（a 朝 b、b 朝 a）⇒ dn_a>0、dn_b<0 ⇒ `dn_a − dn_b > 0`
-            #     ⇒ **走进拦停**；
-            #   分离/同向同速 ⇒ dn_a ≤ dn_b ⇒ 跳过拦停，**落到下方 resolve 推离**
-            #     ——旧实现 `dn_a − dn_b <= 0 ⇒ 记录并 return` 把 resolve 推离
-            #     一并跳了 ⇒ 出生重叠 + 同向同速永久穿透（gap 恒 0.1，#1133 现象 A）；
-            #     而 `> 0`（相向）走进拦停时 toi 回退 + 切向滑行本就把两实体停在
-            #     接触面 ⇒ 相背初始重叠的"自由分离"不该拦停（报告现象 B）——
-            #     实测该形态 diff=−2 ⇒ 走 resolve，不重叠 ⇒ 不推离，自然分离。
-            dn_a = sum(da[i] * n[i] for i in range(3))
-            dn_b = sum(db[i] * n[i] for i in range(3))
+        # 保留 #1133 的法向判据与两侧相同的分解顺序。即使贴面起步
+        # （toi == 0），仍要执行后面的重叠检查，避免同速物体永久嵌在一起。
+        dn_a = sum(da[i] * n[i] for i in range(3))
+        dn_b = sum(db[i] * n[i] for i in range(3))
+        for eid, box, d, dn in ((ia, a.box, da, dn_a), (ib, b.box, db, dn_b)):
+            spec = self._collision_boxes[eid]
+            if spec["static"]:
+                continue
             if dn_a - dn_b > 0.0:
-                for eid, d in ((ia, da), (ib, db)):
-                    if self._collision_boxes[eid]["static"]:
-                        continue
-                    dn = sum(d[i] * n[i] for i in range(3))
-                    tang = tuple(d[i] - dn * n[i] for i in range(3))
-                    norm = tuple(dn * n[i] for i in range(3))
-                    # 合规范式（本仓 time_core_lint 禁互补权重写法 `a·t + b·(1−t)` ⇒ 写 `b + (a−b)·t`）：
-                    new_d = tuple(tang[i] + (norm[i] - tang[i]) * toi for i in range(3))
-                    disp[eid] = new_d
-                    e = self.entities[eid]
-                    e.pos = tuple(self._tick_start_pos.get(eid, e.pos)[i] + new_d[i]
-                                  for i in range(3))
+                normal = physics.vscale(n, dn)
+                tangent = physics.vsub(d, normal)
+                delta = physics.vadd(tangent, physics.vscale(physics.vsub(normal, tangent), toi))
+                pos = physics.vadd(self._tick_start_pos[eid], delta)
+            else:
+                center = physics._moved(box, d, toi)["center"]
+                pos = physics.vsub(center, spec["offset"])
+            self.entities[eid].pos = pos
         # 仍重叠（含 toi==0 的初始重叠）⇒ 推离
-        wa, wb = self._world_box(ia), self._world_box(ib)
-        over = (physics.obb_overlap(wa, wb) if is_obb else physics.aabb_overlap(wa, wb))
-        if over:
-            mtv = (physics.obb_mtv(wa, wb) if is_obb else physics.aabb_mtv(wa, wb))
-            axis, depth = (mtv if mtv is not None else ((0.0, 0.0, 0.0), 0.0))
+        wa = self._world_box(physics, ia, self.entities[ia].pos)
+        wb = self._world_box(physics, ib, self.entities[ib].pos)
+        is_obb = wa["rot"] is not None or wb["rot"] is not None
+        mtv = physics.obb_mtv(wa, wb) if is_obb else physics.aabb_mtv(wa, wb)
+        if mtv is not None:
+            axis, depth = mtv
             ma, mb = self._mass_of(ia), self._mass_of(ib)
             if ma is None and mb is None:
                 sa = sb = (0.0, 0.0, 0.0)                # 两个都不动（都 static）
@@ -1100,6 +1064,11 @@ class SceneSimulator:
             rec["resolved"] = True
             rec["depth"] = float(depth)
             rec["axis"] = tuple(axis)
+        # 回退、沿面移动和推离都可能改变终点。后续箱对只能扫到修正后的位置，
+        # 否则远处的墙会把已经停下的实体重新拉过近处的墙。
+        for eid in (ia, ib):
+            pos = self.entities[eid].pos
+            sweeps[eid].set_displacement(physics.vsub(pos, self._tick_start_pos[eid]))
         self._collision_last.append(rec)
 
     def collision_report(self) -> Dict:
@@ -1248,7 +1217,7 @@ class SceneSimulator:
             # 碰撞层（本件）：**只在有碰撞箱时**记录 tick 起始位置（缺省零开销、
             # 不触碰任何既有状态 ⇒ 逐位不变）。
             if self._collision_boxes:
-                self._tick_start_pos = dict(tick_start)
+                self._tick_start_pos = tick_start
             for eid, e in self.entities.items():
                 # F08：受控动作优先——登记的动作在本 tick 消费一次，且**不**走
                 # 自主行为分支（不调用 _decide ⇒ 不消耗共享 _rng、不读目标规则）。

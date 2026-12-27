@@ -3,7 +3,60 @@ import pytest
 
 np = pytest.importorskip("numpy")
 
-from lingshu.world.reconstruct.alignment import estimate_alignment, write_aligned_depths
+from lingshu.world.reconstruct.alignment import confidence_support, estimate_alignment, write_aligned_depths
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.int16])
+@pytest.mark.parametrize("percentile", [0., 12.37, 25., 50., 75., 100.])
+def test_confidence_support_matches_numpy_without_mutating_inputs(dtype, percentile):
+    rng = np.random.default_rng(651)
+    for count in (1, 2, 3, 4, 5, 77, 8193):
+        data = rng.random((count, 4)) * 20
+        if dtype != np.int16:
+            data[::3, 0] = np.nan
+            data[::7, 2] = np.inf
+        confidence = data.astype(dtype)[:, ::-1]
+        confidence.setflags(write=False)
+        mask = rng.random(confidence.shape) > .25
+        mask[:, 1] = True
+        mask.setflags(write=False)
+        for supplied in (mask, None):
+            domain = np.isfinite(confidence)
+            if supplied is not None:
+                domain &= supplied
+            expected = float(np.percentile(confidence[domain], percentile))
+            valid, cutoff = confidence_support(confidence, supplied, percentile)
+            assert cutoff == expected
+            np.testing.assert_array_equal(valid, domain & (confidence >= expected))
+
+
+def test_confidence_support_preserves_empty_and_single_pixel_domains():
+    confidence = np.array([[np.nan, .8], [np.inf, .9]], dtype=np.float32)
+    mask = np.array([[True, False], [True, False]])
+    for percentile in (0., 25.):
+        valid, cutoff = confidence_support(confidence, mask, percentile)
+        assert not valid.any() and cutoff is None
+        valid, cutoff = confidence_support(confidence, mask | [[False, True], [False, False]], percentile)
+        assert valid.tolist() == [[False, True], [False, False]]
+        assert cutoff == confidence[0, 1]
+
+
+def test_confidence_selection_spans_empty_blocks_and_a_short_tail():
+    from lingshu.world.reconstruct.alignment import _confidence_values
+
+    rng = np.random.default_rng(552)
+    values = rng.random((769, 256), dtype=np.float32)
+    valid = values > .4
+    valid[256:512] = False
+    valid[255, -1] = valid[512, 0] = valid[-1, -1] = True
+    values.setflags(write=False)
+    for array in (values, np.asfortranarray(values)):
+        selected = _confidence_values(array, valid, np.count_nonzero(valid))
+        np.testing.assert_array_equal(selected, values[valid])
+        assert not np.shares_memory(selected, array)
+        support, cutoff = confidence_support(array, valid, 25.)
+        assert cutoff == float(np.percentile(values[valid], 25.))
+        np.testing.assert_array_equal(support, valid & (values >= cutoff))
 
 
 def test_alignment_uses_only_input_valid_observations(tmp_path):

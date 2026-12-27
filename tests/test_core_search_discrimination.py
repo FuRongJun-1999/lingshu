@@ -14,6 +14,8 @@
 """
 import os as _os, sys as _sys, tempfile
 
+import pytest
+
 _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
 
 from lingshu.core.core import SpacetimeMemoryEngine  # noqa: E402
@@ -67,3 +69,29 @@ def test_document_without_query_scores_zero():
     s = _search("zero", [(related, 0.5), (unrelated, 0.5)])
     assert s[related] > 0.0
     assert s[unrelated] == 0.0, "无关文档拿到非零分"
+
+
+@pytest.mark.parametrize("size", [6, 305])
+def test_literal_hits_need_one_scan_and_one_query_split(monkeypatch, size):
+    monkeypatch.setenv("LINGSHU_FTS", "0")
+    engine = SpacetimeMemoryEngine(":memory:")
+    store = engine.store
+    try:
+        for i in range(size):
+            engine.add_perception("北港码头" + chr(0x4E00 + i), skip_dedup=True)
+        statements, splits = [], []
+        bigrams = store._bigrams
+
+        def counted(text):
+            splits.append(text)
+            return bigrams(text)
+
+        monkeypatch.setattr(store, "_bigrams", counted)
+        store.conn.set_trace_callback(statements.append)
+        hits = store.search_content("北港", limit=None, touch=False)
+        assert len(hits) == min(size, 300)
+        assert all(score == 0.25 for _, score in hits)
+        assert sum("FROM nodes WHERE" in sql and "LIKE" in sql for sql in statements) == 1
+        assert splits.count("北港") == 1
+    finally:
+        engine.close()

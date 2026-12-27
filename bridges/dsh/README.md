@@ -33,8 +33,20 @@ python -m pip install -e ".[world]" "mcp>=1.30,<2"
 
 在 24 帧预算的巡逻示例中，第 22 帧到达。15 次目标预测有后续目标读数，平均误差为 0.209 个场景单位，原地基线为 0.500；另有 7 帧没有行动预测。静止目标的第 6 帧遮挡示例有 5 次核验、1 次目标缺测和 1 帧没有行动预测，原地基线误差为零时相对分数为 `null`。
 
+## 提前四步规划相遇
+
+默认 `policy="predictive"` 沿用上面的单步预测。想让身体在目标移动时留出相遇的空间，可以说“用四步相遇策略靠近右边巡逻的标记，第 7 帧遮住它”。传给 `approach_target` 的参数如下。
+
+```json
+{"target":"right","target_motion":"patrol","policy":"intercept","max_steps":24,"occluded_frames":[7]}
+```
+
+每帧推演四步，只执行第一步，再从相机读数重新规划。`intercept_steps` 按帧保存实际动作、实测位置和可见身体像素。`plan.forecast` 是到这帧应当核验的第一步预测，`plan.verification` 给出目标、身体及像素误差。第 7 帧看不到目标，目标误差为 `null`。第 8 帧没有新动作，`plan` 为 `null`，曝光后重获目标。第 9 帧主动等待（`stay`），第 10 帧向东到达。`forecast_quality` 按预测依据分组，单步策略专用的 `first_action_changed_by_forecast` 为 `null`。[四步规划与核验方法](../../docs/testing/world-video-native/visual-intercept.md)
+
 ## 全程动作对照
 
 调用 `approach_target` 时传入 `compare_current=true`、`target_motion="patrol"` 和 `max_steps=24`，可以从同一初始画面分别执行两条策略。`trials.predictive` 按下一帧预测选动作，`trials.current_position` 每次追向自己相机刚看见的位置。两条轨迹各自运行到相机确认到达或耗尽帧数。`actions` 和 `observed_distances` 按帧对应，距离缺测记为 `null`。
 
 运行 `python bench/compare_visual_actions.py --full` 可复算左右两侧的静止和巡逻场景。在这四次模拟中，两种策略都到达目标。静止目标各用 6 帧，巡逻目标各用 22 帧。两个巡逻场景都是第 5 帧首次出现分歧，预测策略当步的实测距离较短。
+
+同样的无外加遮挡巡逻对照，增加 `policy="intercept"` 后，`trials.intercept` 第 10 帧到达，`trials.current_position` 第 22 帧到达。可查看 `trials.intercept.intercept_steps` 核对每一步。两个分支各自重新拍摄，遮挡条件变化时到达帧也可能变化。

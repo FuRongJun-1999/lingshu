@@ -3,6 +3,8 @@ Lingshu World Studio — bundled assets
 NanoDet Plus m 416, OpenCV Zoo, object_detection_nanodet_2022nov.onnx.
 https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/object_detection_nanodet
 SHA-256 4b82da9944b88577175ee23a459dce2e26e6e4be573def65b1055dc2d9720186
+Optional Lingshu variant replaces 16 channel shuffles with Gather. Weights are unchanged.
+SHA-256 2a0be76aa72b09b20e56480df2d4a3ebfad871954cd421ab659647b2ac65f99d
 Apache License 2.0. See LICENSE-NanoDet.txt.
 
 ViTTrack, Pengyu Liu and OpenCV Zoo, object_tracking_vittrack_2023sep.onnx.

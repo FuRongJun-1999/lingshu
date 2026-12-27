@@ -1659,6 +1659,7 @@ COLLISION_SCHEMA = "wmfactory.collision-proxy/1"
 
 #: 叉积轴退化阈值（平行边 ⇒ 叉积 ≈ 0 ⇒ 跳过该候选轴）
 _SAT_DEGENERATE = 1e-9
+_OBB_SUBSTEPS = 16
 
 #: 推离后允许的浮点余量（只用于 `resolve_penetration`，避免舍入导致"推完还重叠"）
 _SEPARATION_EPS = 1e-9
@@ -1708,9 +1709,13 @@ def _proj_radius(half, axes, L):
 def _world_aabb(box):
     """任意箱（AABB/OBB）→ 世界轴对齐包围盒 `(lo, hi)`。"""
     center, half, axes = _box_frame(box)
-    ext = [sum(abs(half[i] * axes[i][j]) for i in range(3)) for j in range(3)]
-    return (tuple(center[j] - ext[j] for j in range(3)),
-            tuple(center[j] + ext[j] for j in range(3)))
+    if box.get("rot") is None:
+        # 标准基投影仅保留同轴半宽。仍从已校验的中心与半宽计算，不能信任
+        # 外部字典内可能过期的 lo/hi；abs 也保留旧投影对负零的处理。
+        ext = tuple(map(abs, half))
+    else:
+        ext = [sum(abs(half[i] * axes[i][j]) for i in range(3)) for j in range(3)]
+    return vsub(center, ext), vadd(center, ext)
 
 
 def aabb_of(points):
@@ -1731,9 +1736,7 @@ def aabb_of(points):
                 lo[i] = q[i]
             if q[i] > hi[i]:
                 hi[i] = q[i]
-    return {"schema": COLLISION_SCHEMA, "lo": tuple(lo), "hi": tuple(hi),
-            "center": tuple((lo[i] + hi[i]) / 2.0 for i in range(3)),
-            "half": tuple((hi[i] - lo[i]) / 2.0 for i in range(3)), "rot": None}
+    return _aabb_dict(lo, hi)
 
 
 def aabb_overlap(a, b):
@@ -1744,6 +1747,10 @@ def aabb_overlap(a, b):
     """
     la, ha = _world_aabb(a)
     lb, hb = _world_aabb(b)
+    return _bounds_overlap(la, ha, lb, hb)
+
+
+def _bounds_overlap(la, ha, lb, hb):
     for i in range(3):
         if la[i] >= hb[i] or lb[i] >= ha[i]:
             return False
@@ -1762,6 +1769,10 @@ def aabb_mtv(a, b):
     """
     la, ha = _world_aabb(a)
     lb, hb = _world_aabb(b)
+    return _bounds_mtv(la, ha, lb, hb)
+
+
+def _bounds_mtv(la, ha, lb, hb):
     best_depth, best_axis, best_sign = float("inf"), None, 1.0
     for i in range(3):
         if la[i] >= hb[i] or lb[i] >= ha[i]:
@@ -1815,8 +1826,7 @@ def obb_of(points=None, *, aabb=None, rot=None):
         _c, _h, axes = _box_frame({"center": center, "half": half, "rot": rot})
         rot_n = tuple(tuple(x) for x in axes)
     return {"schema": COLLISION_SCHEMA, "center": center, "half": half, "rot": rot_n,
-            "lo": tuple(center[i] - half[i] for i in range(3)),
-            "hi": tuple(center[i] + half[i] for i in range(3))}
+            "lo": vsub(center, half), "hi": vadd(center, half)}
 
 
 def _sat_axes(A, B):
@@ -1839,17 +1849,17 @@ def _sat_axes(A, B):
     return out
 
 
-def _sat_report(a, b):
-    """SAT 结果 ⇒ `(overlap: bool, best_axis, best_depth, min_sep)`。
-
-    `min_sep` = 所有候选轴上 `|Δc·L| − (rA+rB)` 的最小值（>= 0 ⇒ 存在分离轴 ⇒ 不相交）。
-    """
-    A = _box_frame(a)
-    B = _box_frame(b)
-    d = vsub(B[0], A[0])
-    best_axis, best_depth, min_sep = None, float("inf"), float("inf")
+def _sat_projections(A, B):
+    """按原轴序生成投影半径和。单次查询仍可在首条分离轴短路。"""
     for L in _sat_axes(A, B):
         r = _proj_radius(A[1], A[2], L) + _proj_radius(B[1], B[2], L)
+        yield L, r
+
+
+def _sat_at(d, projections):
+    """用两箱中心之差检查投影，保持轴序及等深时的首轴选择。"""
+    best_axis, best_depth, min_sep = None, float("inf"), float("inf")
+    for L, r in projections:
         p = vdot(d, L)
         sep = abs(p) - r
         if sep < min_sep:
@@ -1861,6 +1871,13 @@ def _sat_report(a, b):
             best_axis = L if p >= 0.0 else vscale(L, -1.0)   # 轴由 A 指向 B
             best_depth = depth
     return True, best_axis, best_depth, min_sep
+
+
+def _sat_report(a, b):
+    """SAT 结果 ⇒ `(overlap, best_axis, best_depth, min_sep)`，末项为已检查轴上的最小间隔。"""
+    A = _box_frame(a)
+    B = _box_frame(b)
+    return _sat_at(vsub(B[0], A[0]), _sat_projections(A, B))
 
 
 def obb_overlap(a, b):
@@ -1885,12 +1902,41 @@ def obb_mtv(a, b):
 
 def _aabb_dict(lo, hi):
     return {"schema": COLLISION_SCHEMA, "lo": tuple(lo), "hi": tuple(hi),
-            "center": tuple((lo[i] + hi[i]) / 2.0 for i in range(3)),
-            "half": tuple((hi[i] - lo[i]) / 2.0 for i in range(3)), "rot": None}
+            "center": vscale(vadd(lo, hi), 0.5), "half": vscale(vsub(hi, lo), 0.5),
+            "rot": None}
 
 
 def _no_hit(normal=(0.0, 0.0, 0.0)):
     return {"hit": False, "toi": None, "normal": normal, "depth": 0.0}
+
+
+class _SweepBox:
+    """单步内复用起始箱体和世界边界。前一对碰撞可修正后续扫掠的位移。"""
+
+    __slots__ = ("box", "displacement", "bounds", "_envelope")
+
+    def __init__(self, box, displacement):
+        self.box = box
+        self.set_displacement(displacement)
+        self.bounds = _aabb_dict(*_world_aabb(box))
+        self._envelope = None
+
+    def set_displacement(self, displacement):
+        self.displacement = _vec3(displacement, "displacement")
+
+    def _obb_envelope(self):
+        # 与 sweep_obb 先构造包络箱再扫掠的舍入顺序一致。混合场景的
+        # 同一个轴对齐箱可能同时参与两种扫掠，不能直接共用边界。
+        if self._envelope is None:
+            self._envelope = _aabb_dict(*_world_aabb(self.bounds))
+        return self._envelope
+
+    def sweep(self, other):
+        va, vb = self.displacement, other.displacement
+        if not (_is_obb(self.box) or _is_obb(other.box)):
+            return _sweep_aabb(self.bounds, va, other.bounds, vb, 1.0)
+        env = _sweep_aabb(self._obb_envelope(), va, other._obb_envelope(), vb, 1.0)
+        return _refine_obb(self.box, va, other.box, vb, 1.0, env, _OBB_SUBSTEPS)
 
 
 def _embedded_depth_at(ca, ra, va, cb, rb, vb, dt):
@@ -1905,10 +1951,9 @@ def _embedded_depth_at(ca, ra, va, cb, rb, vb, dt):
     同一函数内出现两个「深度」口径（旧实现通路①用 `max(−gap)` 逐轴取最负、
     通路②直接取 t=0 的 MTV ⇒ 名字与读数不符）。
     """
-    ea = _aabb_dict([ca[i] + va[i] * dt - ra[i] for i in range(3)],
-                    [ca[i] + va[i] * dt + ra[i] for i in range(3)])
-    eb = _aabb_dict([cb[i] + vb[i] * dt - rb[i] for i in range(3)],
-                    [cb[i] + vb[i] * dt + rb[i] for i in range(3)])
+    end_a, end_b = vadd(ca, vscale(va, dt)), vadd(cb, vscale(vb, dt))
+    ea = _aabb_dict(vsub(end_a, ra), vadd(end_a, ra))
+    eb = _aabb_dict(vsub(end_b, rb), vadd(end_b, rb))
     mtv = aabb_mtv(ea, eb)
     return float(mtv[1]) if mtv is not None else 0.0
 
@@ -1936,15 +1981,16 @@ def sweep_aabb(a, va, b, vb, dt):
     dt = _finite_num(dt, "dt")
     if dt < 0.0:
         raise PhysicsError("sweep_aabb：dt 须 >= 0，得到 %r" % (dt,))
-    la, ha = _world_aabb(a)
-    lb, hb = _world_aabb(b)
-    ca = [(la[i] + ha[i]) / 2.0 for i in range(3)]
-    ra = [(ha[i] - la[i]) / 2.0 for i in range(3)]
-    cb = [(lb[i] + hb[i]) / 2.0 for i in range(3)]
-    rb = [(hb[i] - lb[i]) / 2.0 for i in range(3)]
-    v = [va[i] - vb[i] for i in range(3)]
-    if aabb_overlap(a, b):                               # 起始已重叠 ⇒ toi = 0
-        mtv = aabb_mtv(a, b)
+    return _sweep_aabb(_aabb_dict(*_world_aabb(a)), va, _aabb_dict(*_world_aabb(b)), vb, dt)
+
+
+def _sweep_aabb(a, va, b, vb, dt):
+    """仅接收按世界边界重新计算的箱体，不能直接使用外部传入的 lo/hi。"""
+    la, ha, ca, ra = a["lo"], a["hi"], a["center"], a["half"]
+    lb, hb, cb, rb = b["lo"], b["hi"], b["center"], b["half"]
+    v = vsub(va, vb)
+    if _bounds_overlap(la, ha, lb, hb):                  # 起始已重叠 ⇒ toi = 0
+        mtv = _bounds_mtv(la, ha, lb, hb)
         axis, depth = mtv if mtv is not None else ((1.0, 0.0, 0.0), 0.0)
         # ★issue #705（通路②）：`depth_at_dt` 须是 **dt 时刻**的嵌入深度，不再取 t=0 的 MTV
         #   （旧实现与 dt/速度无关 ⇒ 既会少报、也会在 dt 时刻已分离时报正数）。
@@ -2012,7 +2058,7 @@ def _moved(box, v, t):
     return out
 
 
-def sweep_obb(a, va, b, vb, dt, *, substeps=16):
+def sweep_obb(a, va, b, vb, dt, *, substeps=_OBB_SUBSTEPS):
     """OBB 扫掠（**保守近似**）：扫掠 AABB 包络 + 子步长细化。
 
     OBB 相对运动下的首次接触时刻**无闭式**（旋转不变但形状投影随姿态变），故：
@@ -2032,6 +2078,10 @@ def sweep_obb(a, va, b, vb, dt, *, substeps=16):
     la, ha = _world_aabb(a)
     lb, hb = _world_aabb(b)
     env = sweep_aabb(_aabb_dict(la, ha), va, _aabb_dict(lb, hb), vb, dt)
+    return _refine_obb(a, va, b, vb, dt, env, substeps)
+
+
+def _refine_obb(a, va, b, vb, dt, env, substeps):
     if not env["hit"]:
         return {"hit": False, "toi": None, "normal": env["normal"], "depth": 0.0,
                 "conservative": True, "substeps": substeps, "toi_lo": None, "toi_hi": None,
@@ -2046,10 +2096,21 @@ def sweep_obb(a, va, b, vb, dt, *, substeps=16):
     t_hi = min(dt, e_hi if e_hi is not None else dt)
     if t_hi < t_lo:
         t_hi = t_lo
+    # 一次扫掠只平移，不改半宽和方向。最多 15 组投影仅在本次调用内复用。
+    # 仍按原序先各自平移再相减，避免大坐标下换算相对速度造成边界舍入漂移。
+    A, B = _box_frame(a), _box_frame(b)
+    projections = tuple(_sat_projections(A, B))
+
+    def report(t):
+        ca = _vec3(vadd(A[0], vscale(va, t)), "box['center']")
+        cb = _vec3(vadd(B[0], vscale(vb, t)), "box['center']")
+        return _sat_at(vsub(cb, ca), projections)
+
     prev, first = t_lo, None
     for k in range(substeps + 1):
         t = t_lo + (t_hi - t_lo) * k / float(substeps)
-        if obb_overlap(_moved(a, va, t), _moved(b, vb, t)):
+        hit, axis, depth, _ = report(t)
+        if hit:
             first = t
             break
         prev = t
@@ -2063,15 +2124,16 @@ def sweep_obb(a, va, b, vb, dt, *, substeps=16):
                 "note": "包络命中但子步长未采到重叠 ⇒ 按包络 entry 保守拦截（安全侧）"}
     lo, hi = prev, first
     for _ in range(32):                                  # 二分细化（确定性）
+        if lo == hi:
+            break
         mid = 0.5 * (lo + hi)
-        if obb_overlap(_moved(a, va, mid), _moved(b, vb, mid)):
-            hi = mid
+        hit, normal, penetration, _ = report(mid)
+        if hit:
+            hi, axis, depth = mid, normal, penetration
         else:
             lo = mid
-    mtv = obb_mtv(_moved(a, va, hi), _moved(b, vb, hi))
-    axis = mtv[0] if mtv is not None else env["normal"]
     return {"hit": True, "toi": hi, "normal": vscale(axis, -1.0),
-            "depth": (mtv[1] if mtv is not None else 0.0),
+            "depth": depth,
             "conservative": True, "substeps": substeps, "refined": True,
             "toi_lo": lo, "toi_hi": hi, "envelope_toi": t_lo}
 
@@ -2807,6 +2869,10 @@ def projectile_state(decl, t):
 def _vec3(v, where):
     if not isinstance(v, (list, tuple)) or len(v) != 3:
         raise PhysicsError("%s 须为长度 3 的序列，得到 %r" % (where, v))
+    # 扫掠和二分细化产生的浮点元组仍逐轴检查有限性，可直接复用。
+    if type(v) is tuple and type(v[0]) is type(v[1]) is type(v[2]) is float:
+        if math.isfinite(v[0]) and math.isfinite(v[1]) and math.isfinite(v[2]):
+            return v
     out = []
     for i, x in enumerate(v):
         if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(float(x)):

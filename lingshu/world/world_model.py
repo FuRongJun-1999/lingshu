@@ -41,7 +41,7 @@ from dataclasses import dataclass, field, asdict
 from functools import wraps
 from typing import Dict, List, Optional, Tuple
 
-from .motion import ObservationWindow, recent_direction
+from .motion import ObservationWindow, recent_direction, strongest_tendency
 from .identity import inspect_frame, validate_measurements, validate_policy
 
 # 3D 场景模拟器实现已迁移至 AEIS——大脑保留接口，缺失时 SceneSimulator=None
@@ -397,25 +397,15 @@ class UnifiedWorldModel:
             pat["speed_estimates"][eid] = speed
             pat["entropy"][eid] = cons
         # 关系推断（趋向/远离）
+        targets = [eid for eid in eids if eid in observations.masks
+                   and not self.nodes[eid].attrs.get("hypothesis")]
         for a in eids:
             # Hypotheses belong to SimulationLoop's explicit confirm/revert lifecycle.
             if self.nodes[a].attrs.get("hypothesis") or any(
                     e.source == a and self.nodes.get(e.target) is not None
                     and self.nodes[e.target].attrs.get("hypothesis") for e in self.edges):
                 continue
-            best_t, best_c, best_sign = None, 0.0, 0.0
-            sufficient = False
-            for b in eids:
-                if a == b or self.nodes[b].attrs.get("hypothesis"):
-                    continue
-                c, directional, samples = observations.pair(a, b)
-                # Insufficient direction samples cannot retract an old relation.
-                # Only measured zero motion (not coincident movement) is stop evidence.
-                sufficient = (sufficient or directional >= 3
-                              or (samples >= 3 and directional == 0
-                                  and observations.motion(a)[3] is None))
-                if directional >= 3 and abs(c) > abs(best_c):
-                    best_c, best_t, best_sign = c, b, c
+            best_t, best_c, sufficient = strongest_tendency(observations, a, targets)
             rel = None
             if best_t is not None:
                 if best_c > 0.5:

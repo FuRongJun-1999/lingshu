@@ -209,7 +209,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libegl1 libgl1 libusb-1.0-0
-          python -m pip install -e ".[world-reconstruct,video]"
+          python -m pip install -e ".[world-reconstruct,video,video-prepare]"
           python -c "import cv2, open3d, pycolmap"
 
       - name: Prepare test assets for the installed OpenCV backend

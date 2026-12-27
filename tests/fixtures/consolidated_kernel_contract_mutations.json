@@ -1,22 +1,25 @@
 {
   "guard": "tests/test_consolidated_kernel_contract.py",
-  "total": 18,
+  "total": 21,
   "sources": [
     "lingshu/nn/hex_cnn.py"
   ],
   "baseline_failures": [
     "test_metadata_cannot_replace_learned_checkpoint",
+    "test_load_reports_decoder_recursion_as_checkpoint_error",
     "test_load_rejects_wrong_weight_shape[six]",
     "test_load_rejects_wrong_weight_shape[eight]",
     "test_load_rejects_wrong_weight_shape[matrix]",
     "test_load_rejects_invalid_checkpoint_envelope[false]",
     "test_load_rejects_invalid_checkpoint_envelope[missing]",
+    "test_load_rejects_invalid_checkpoint_envelope[empty]",
     "test_load_rejects_invalid_checkpoint_envelope[kernel_list]",
     "test_load_rejects_invalid_checkpoint_envelope[root_list]",
     "test_bad_save_preserves_old_bytes_before_any_io[six]",
     "test_bad_save_preserves_old_bytes_before_any_io[eight]",
     "test_bad_save_preserves_old_bytes_before_any_io[nan]",
     "test_bad_save_preserves_old_bytes_before_any_io[float32_overflow]",
+    "test_bad_save_preserves_old_bytes_before_any_io[empty]",
     "test_direct_convolution_rejects_incompatible_shape[six]",
     "test_direct_convolution_rejects_incompatible_shape[eight]",
     "test_direct_convolution_rejects_incompatible_shape[wrong_channels]",
@@ -31,8 +34,8 @@
         {
           "file": "lingshu/nn/hex_cnn.py",
           "method": "save_consolidated",
-          "old": "payload = {**meta, \"algo\": ALGO, \"consolidated\": True,\n               \"kernels\": {k: [round(float(x), 6) for x in _consolidated_kernel(k, v)]\n                           for k, v in kernels.items()}}",
-          "new": "payload = {\"algo\": ALGO, \"consolidated\": True,\n               \"kernels\": {k: [round(float(x), 6) for x in _consolidated_kernel(k, v)]\n                           for k, v in kernels.items()}, **meta}"
+          "old": "payload.setdefault(\"_meta_%s\" % mk, mv)",
+          "new": "payload[mk] = mv"
         }
       ]
     },
@@ -57,8 +60,8 @@
         {
           "file": "lingshu/nn/hex_cnn.py",
           "method": "load_consolidated",
-          "old": "if (not isinstance(payload, dict) or payload.get(\"consolidated\") is not True\n            or not isinstance(payload.get(\"kernels\"), dict)):",
-          "new": "if False:"
+          "old": "if not isinstance(payload, dict) or payload.get(\"consolidated\") is not True:",
+          "new": "if not isinstance(payload, dict):"
         }
       ]
     },
