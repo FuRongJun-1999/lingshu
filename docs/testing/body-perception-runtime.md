@@ -1,6 +1,47 @@
 # 身体库的感知、物理与行动性能对照
 
-对照基线为 `ac77c6c45c4322ab03cb96a02f7f4dd24012cdc0`，Linux x86-64、Python 3.12.16、NumPy 2.3.5。每对输入相同，先比输出摘要，再看耗时。下表单位均为毫秒，取本次中位数。共享机器负载、图像尺寸与数据类型都会影响读数。
+## 十轮优化汇总
+
+从 `02a7b4d4` 到 `879198d6`，9 个提交覆盖 10 轮优化。重点是减少逐帧、逐像素和逐候选的重复计算，并修正连续碰撞后的位移、旧标签读取和长录音的片段计数。跟踪器及相遇策略沿用原有默认值。
+
+下表为 Linux x86-64、Python 3.12.14 下的分项中位数。每行用相同输入比较对应改动前后。视频两步独立计时，不能把两次降幅相加。
+
+| 场景 | 改前 | 改后 |
+|---|---:|---:|
+| 双核处理随仓 108 帧视频，预取下一帧目标检测 | 9.67 秒 | 5.78 秒 |
+| 同一视频，开启预取后再转换 NanoDet 通道重排 | 5.63 秒 | 3.33 秒 |
+| 720p 逐像素跨视图核验，第 25 百分位 | 202.72 ms | 142.21 ms |
+| 12 个实体、6 次有向包围盒接触，模拟一步 | 5.82 ms | 1.59 ms |
+| 128 个实体、512 帧密集历史，统一世界模型推断 | 205.66 ms | 87.50 ms |
+| 1080p RGB 统计，不含解码 | 59.43 ms | 7.80 ms |
+| 48 × 48 × 3 蜂窝卷积，单次调用 | 0.172 ms | 0.110 ms |
+| 5,000 条合成记忆，短查询命中一条原文 | 2.28 ms | 1.52 ms |
+| 16 位双声道 PCM，前半段为数字静音 | 40.82 ms | 22.29 ms |
+
+两次视频对照均保留 146 条检测，逐帧记录和检查点一致。预取使进程峰值 RSS 中位数从约 121 MiB 增至 150 MiB。[可选模型转换](../world_video_studio.md#从源码复建)只在准备阶段需要 ONNX。音频对照使用 48 kHz、144,017 帧，前 72,000 帧置零。低音量背景仍逐样本计算，连续随机噪声下 16 位和 32 位用时分别增加 4.0% 和 2.7%。
+
+**正确性核对**　300 个多体场景均与逐对重建几何、接触后刷新位移的参考实现一致。98 个多接触场景中有 67 个纠正了旧结果。936 组检索对照的顺序、分数和访问计数一致。672 组 WAV 的声学特征、分段和周期结果一致。摘要按全部片段计数，明细仍限 128 段。
+
+**联合回归**　29 个文件共 546 项通过。模块连通性、导出清单、时间核、覆盖映射、异常处理和导入方向检查均通过。在仓库根目录用 Bash 复跑，桌面用例需要 Tk 和显示环境。
+
+```bash
+python -m pip install -e ".[dev,video,video-prepare,world-reconstruct,core-sparse]"
+python tools/world_video/prepare_assets.py
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONPATH="$PWD"
+python -X utf8 -m pytest -q -n 3 --dist loadfile \
+  tests/test_{consolidated_kernel_contract,core_search_discrimination,hex_conv_fusion}.py \
+  tests/test_{issue1507_audio_segment_timing,issue707_retrieval_doc_shape_guard,motion_nonfinite_backfill_and_pair_guard}.py \
+  tests/test_reconstruct_{alignment_masks,verify_guards}.py tests/test_vision_{image_stats,mask_geometry}.py \
+  tests/test_world_{audio_perception,inference_window,sweep_reuse}.py \
+  tests/test_world_video_{association,delivery,target_conflicts}.py \
+  tests/test_{gate_dependency_closure,issue253_extras_declared_guard,manifest_integrity,structure_anchor}.py \
+  tests/test_{issue35_search_pool_order_guard,issue2102_2126_family_guard,issue787_recall_score_determinism_guard}.py \
+  tests/test_{audio_adts_aac_demux,hex_conv_fusion_matrix}.py tests/test_fts*.py
+```
+
+## 首批对照
+
+以下首批读数以 `ac77c6c45c4322ab03cb96a02f7f4dd24012cdc0` 为基线，测至 `02a7b4d4`。环境为 Linux x86-64、Python 3.12.16、NumPy 2.3.5。每对输入相同，先比输出摘要，再看耗时。下表时间单位均为毫秒，取中位数。共享机器负载、图像尺寸与数据类型都会影响读数。
 
 ## 图像进入蜂窝晶格
 
