@@ -1195,10 +1195,10 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
         fps = cap.get(cv2.CAP_PROP_FPS)
         if not math.isfinite(fps) or fps <= 0:
             raise ValueError("无法读取视频帧率")
-        ok, first = cap.read()
+        ok, frame = cap.read()
         if not ok:
             raise ValueError("没有可解码的视频帧")
-        h, w = first.shape[:2]
+        h, w = frame.shape[:2]
         if mode in LITE_MODES:
             for x, y, width, height in roi_boxes:
                 if (
@@ -1401,9 +1401,7 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
             if stop and stop():
                 break
             prepared = None
-            if n == 0:
-                frame = first
-            else:
+            if n > 0:
                 if upcoming is None:
                     ok, frame = cap.read()
                 else:

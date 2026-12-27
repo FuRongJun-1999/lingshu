@@ -151,10 +151,10 @@ SQLite 每 12 帧提交一次，首帧立即提交。恢复时读取检查点并
 
 ## 从源码复建
 
-在仓库根目录使用带 Tk 的 Python 3.12。首次准备会从 OpenCV Zoo 下载两个模型并核对 SHA-256，再用随仓实拍片段生成 108 帧的示例会话。准备完成后可离线使用。
+在仓库根目录使用带 Tk 的 Python 3.12。首次准备会从 OpenCV Zoo 下载两个模型并核对 SHA-256，再用随仓实拍片段生成 108 帧的示例会话。可选的 `video-prepare` 在准备时将 NanoDet 的 16 处通道重排改为按通道索引读取，核对新文件的 SHA-256 后替换本地缓存。已有原版模型可离线转换。运行时只需 `video`，两版模型均可使用。
 
 ```powershell
-python -m pip install -e ".[video]"
+python -m pip install -e ".[video,video-prepare]"
 python tools/world_video/prepare_assets.py
 python -m lingshu.world_video
 ```

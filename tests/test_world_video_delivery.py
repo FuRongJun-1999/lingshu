@@ -997,6 +997,41 @@ def test_shape_boxes_follow_actual_resized_axes(monkeypatch, video_backend):
     assert perception.shape_observations(frame)[0]["box"] == [0, 0, 401, 73]
 
 
+def test_nanodet_channel_shuffle_preserves_planes():
+    onnx = pytest.importorskip("onnx")
+    tool = Path(__file__).resolve().parents[1] / "tools/world_video/prepare_assets.py"
+    make = onnx.helper.make_node
+    graph = onnx.helper.make_graph([
+        make("Reshape", ["x", "groups"], ["grouped"]),
+        make("Transpose", ["grouped"], ["interleaved"], perm=[0, 2, 1, 3, 4]),
+        make("Reshape", ["interleaved", "flat"], ["y"]),
+        make("Transpose", ["y"], ["out"], perm=[0, 2, 3, 1]),
+    ], "shuffle", [], [], [
+        onnx.numpy_helper.from_array(np.array([1, 2, 3, 4, 5], np.int64), "groups"),
+        onnx.numpy_helper.from_array(np.array([1, 6, 4, 5], np.int64), "flat"),
+    ])
+    runpy.run_path(str(tool))["_fold_channel_shuffles"](graph)
+    assert [n.op_type for n in graph.node] == ["Gather", "Transpose"]
+    gather = graph.node[0]
+    assert gather.input[0] == "x" and gather.output[0] == "y" and gather.attribute[0].i == 1
+    indices = next(t for t in graph.initializer if t.name == gather.input[1])
+    np.testing.assert_array_equal(onnx.numpy_helper.to_array(indices), [0, 3, 1, 4, 2, 5])
+
+
+@pytest.mark.parametrize("w,h", [(416, 173), (89, 416), (416, 416), (1, 416)])
+def test_detector_blob_matches_padded_rgb_input(video_backend, w, h):
+    import cv2
+    from lingshu.world_video.perception import _detector_blob, _detector_pixels
+
+    ox, oy = (416 - w) // 2, (416 - h) // 2
+    pixels = np.random.default_rng(26).integers(0, 256, (63, 91, 3), np.uint8)
+    for frame in (pixels[:, ::-1], pixels.astype(np.float32) + 0.25):
+        padded = np.zeros((416, 416, 3), np.float32)
+        padded[oy : oy + h, ox : ox + w] = cv2.resize(frame, (w, h))[:, :, ::-1]
+        expected = cv2.dnn.blobFromImage(_detector_pixels(padded))
+        np.testing.assert_array_equal(_detector_blob(frame, w, h, ox, oy), expected)
+
+
 def test_model_normalization_matches_float_reference(video_backend):
     import cv2
     from lingshu.world_video.perception import _DETECTOR_LUT, RegionTracker
