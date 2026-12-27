@@ -1,11 +1,13 @@
-"""Compare sweep-local projection reuse with fresh geometry at every probe."""
+"""Compare sweep and scene geometry reuse with freshly computed collisions."""
 
 import copy
+from itertools import combinations, permutations
 import random
 
 import pytest
 
 from lingshu.world import physics as p
+from lingshu.world.scene_simulator import SceneSimulator
 
 
 ZERO = (0., 0., 0.)
@@ -24,6 +26,8 @@ def _compare_fresh(a, va, b, vb, steps):
         return p._moved(a, va, t), p._moved(b, vb, t)
 
     result = p.sweep_obb(a, va, b, vb, 1., substeps=steps)
+    if steps == 16:
+        assert p._SweepBox(a, va).sweep(p._SweepBox(b, vb)) == result
     env = p.sweep_aabb(p._aabb_dict(*p._world_aabb(a)), va,
                        p._aabb_dict(*p._world_aabb(b)), vb, 1.)
     assert result["hit"] == env["hit"]
@@ -115,3 +119,50 @@ def test_free_flight_validates_each_box_once_and_ignores_stale_bounds(monkeypatc
     a["half"] = (1., -1., 1.)
     with pytest.raises(p.PhysicsError):
         p.sweep_aabb(a, (4., 0., 0.), b, ZERO, 1.)
+
+
+@pytest.mark.parametrize("rot,stop", [(None, 5.), (TURN, 4.8)])
+def test_later_pair_cannot_pull_mover_through_nearer_wall(rot, stop):
+    # The rotated wall extends .5 * (.8 + .6) along x. Both walls are
+    # within the original 10-unit step. Test all entity insertion orders.
+    for order in permutations((2., 6., 10.)):
+        sim = SceneSimulator(size=16, seed=42)
+        ids = {}
+        for x in order:
+            eid = ids[x] = sim.add_entity("box", "wander", (x, 1.5, 4.), 0.)
+            box = {"half": (.5, .5, .5), "rot": rot if x != 2. else None}
+            sim.set_entity_collision_box(eid, box, static=x != 2.)
+        sim.set_command(ids[2.], "east", 10.)
+        sim.step()
+        mover = sim.entities[ids[2.]]
+        assert mover.pos == pytest.approx((stop, 1.5, 4.))
+        assert mover.velocity == pytest.approx((stop - 2., 0., 0.))
+        contacts = sim.collision_report()["contacts"]
+        assert [(c["i"], c["j"]) for c in contacts] == list(combinations(ids.values(), 2))
+        if order.index(6.) < order.index(10.):
+            assert sum(c["hit"] for c in contacts) == 1
+
+
+def test_free_flight_prepares_each_box_once_per_tick(monkeypatch):
+    sim = SceneSimulator(size=48, seed=42)
+    for x in range(4, 45, 4):
+        eid = sim.add_entity("box", "wander", (x, 1.5, 4.), 0.)
+        sim.set_entity_collision_box(eid, {"half": (.5,) * 3, "rot": TURN if x % 8 else None})
+    original = p.obb_of
+    centers = []
+
+    def counted(**kwargs):
+        box = original(**kwargs)
+        centers.append(box["center"])
+        return box
+
+    monkeypatch.setattr(p, "obb_of", counted)
+    for _ in range(2):
+        before = [e.pos for e in sim.entities.values()]
+        sim.set_command(eid, "east", 1.)
+        sim.step()
+        assert centers == before
+        centers.clear()
+        contacts = sim.collision_report()["contacts"]
+        assert len(contacts) == len(before) * (len(before) - 1) // 2
+        assert not any(c["hit"] for c in contacts)
