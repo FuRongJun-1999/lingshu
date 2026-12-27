@@ -8,8 +8,6 @@ __all__ = ["analyze_binary_components"]
 
 _MAX_PIXELS = 262_144
 _MAX_COMPONENTS = 128
-_NEIGHBORS_4 = ((-1, 0), (1, 0), (0, -1), (0, 1))
-_NEIGHBORS_8 = _NEIGHBORS_4 + ((-1, -1), (-1, 1), (1, -1), (1, 1))
 
 
 def _mask_dimensions(mask) -> tuple[int, int, int]:
@@ -64,66 +62,96 @@ def analyze_binary_components(
             if type(cell) is not bool:
                 raise TypeError("mask cells must be bool")
 
-    visited = bytearray(pixel_count)
+    # One zero between rows prevents wrapping. Zero rows above and below
+    # also keep diagonal neighbors inside the buffer.
+    stride = width + 1
+    origin = stride + 1
+    remaining = bytearray(origin + (height + 1) * stride)
+    for y, row in enumerate(mask):
+        first = origin + y * stride
+        if width == 1:
+            remaining[first] = row[0]
+        else:
+            remaining[first:first + width] = row
+
+    diagonal = int(connectivity == 8)
+    offsets = (-stride, stride)
+    if diagonal:
+        offsets += (-stride - 1, -stride + 1, stride - 1, stride + 1)
     queue = deque()
-    neighbors = _NEIGHBORS_4 if connectivity == 4 else _NEIGHBORS_8
     foreground_pixels = component_count = filtered_count = 0
     best = []
 
-    for start_y, row in enumerate(mask):
-        for start_x, foreground in enumerate(row):
-            seed = start_y * width + start_x
-            if not foreground or visited[seed]:
-                continue
+    seed = origin
+    while (seed := remaining.find(1, seed)) >= 0:
+        top, left = divmod(seed - origin, stride)
+        bottom, right = top, left
+        area = sum_x = sum_y = 0
+        # Defer scanning each adjacent interval until it leaves the queue.
+        # A solid row above a fragmented one still queues just one interval.
+        queue.append((seed, seed + 1))
+        while queue:
+            index, end = queue.popleft()
+            if not remaining[index]:
+                index = remaining.find(1, index + 1, end)
+                if index < 0:
+                    continue
 
-            visited[seed] = 1
-            queue.append(seed)
-            left = right = start_x
-            top = bottom = start_y
-            area = sum_x = sum_y = 0
-            while queue:
-                y, x = divmod(queue.popleft(), width)
-                area += 1
-                sum_x += x
-                sum_y += y
-                left = min(left, x)
-                right = max(right, x)
-                bottom = max(bottom, y)
-                # The row-major seed already gives the minimum y.
-                for dx, dy in neighbors:
-                    nx, ny = x + dx, y + dy
-                    if 0 <= nx < width and 0 <= ny < height:
-                        index = ny * width + nx
-                        if not visited[index] and mask[ny][nx]:
-                            visited[index] = 1
-                            queue.append(index)
-
-            foreground_pixels += area
-            component_count += 1
-            if area < min_area:
-                continue
-            filtered_count += 1
-
-            # The weakest retained entry is at the root. Discovery order
-            # breaks otherwise identical ranks without comparing dicts.
-            rank = (area, -top, -left, -component_count)
-            if len(best) == max_components and rank <= best[0][0]:
-                continue
-            component = {
-                "area": area,
-                "bbox": [left, top, right + 1, bottom + 1],
-                "centroid": [
-                    (2 * sum_x + area) / (2 * area),
-                    (2 * sum_y + area) / (2 * area),
-                ],
-                "touches_boundary": (
-                    left == 0 or top == 0 or right == width - 1 or bottom == height - 1
-                ),
-            }
-            if len(best) < max_components:
-                heappush(best, (rank, component))
+            if remaining[index - 1] or remaining[index + 1]:
+                start = remaining.rfind(0, 0, index) + 1
+                stop = remaining.find(0, index)
+                length = stop - start
+                remaining[start:stop] = bytearray(length)
+                queue.append((start - stride - diagonal, stop - stride + diagonal))
+                queue.append((start + stride - diagonal, stop + stride + diagonal))
             else:
-                heapreplace(best, (rank, component))
+                # Isolated along this row. Check the vertical neighbors directly.
+                start, stop, length = index, index + 1, 1
+                remaining[index] = 0
+                for offset in offsets:
+                    neighbor = index + offset
+                    if remaining[neighbor]:
+                        queue.append((neighbor, neighbor + 1))
+            if stop + 1 < end:  # Skip the zero at stop, resume after the gap.
+                queue.append((stop + 1, end))
+
+            y, x = divmod(start - origin, stride)
+            area += length
+            sum_x += length * (2 * x + length - 1) // 2
+            sum_y += length * y
+            if x < left:
+                left = x
+            if x + length - 1 > right:
+                right = x + length - 1
+            if y > bottom:
+                bottom = y
+
+        foreground_pixels += area
+        component_count += 1
+        if area < min_area:
+            continue
+        filtered_count += 1
+
+        # The weakest retained entry is at the root. Discovery order
+        # breaks otherwise identical ranks without comparing dicts.
+        rank = (area, -top, -left, -component_count)
+        if len(best) == max_components and rank <= best[0][0]:
+            continue
+        component = {
+            "area": area,
+            "bbox": [left, top, right + 1, bottom + 1],
+            "centroid": [
+                (2 * sum_x + area) / (2 * area),
+                (2 * sum_y + area) / (2 * area),
+            ],
+            "touches_boundary": (
+                left == 0 or top == 0 or right == width - 1 or bottom == height - 1
+            ),
+        }
+        if len(best) < max_components:
+            heappush(best, (rank, component))
+        else:
+            heapreplace(best, (rank, component))
 
     components = [component for _, component in sorted(best, reverse=True)]
     reported_count = len(components)

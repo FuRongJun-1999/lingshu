@@ -62,6 +62,24 @@ def test_diagonal_connectivity():
 
 
 @pytest.mark.parametrize("connectivity", [4, 8])
+def test_runs_can_split_and_rejoin_without_counting_pixels_twice(connectivity):
+    mask = _mask("..###....", ".#.#.#...", "#######..", "...#..#..", "..#####..")
+    assert analyze_binary_components(mask, connectivity=connectivity)["components"] == [
+        _component(20, [0, 0, 7, 5], [3.9, 2.65], True),
+    ]
+
+
+def test_diagonal_runs_connect_at_corners_but_never_wrap_to_next_row():
+    mask = _mask("##....##", "..####..", "........", "......##", "##......")
+    assert analyze_binary_components(mask)["component_count"] == 5
+    assert analyze_binary_components(mask, connectivity=8)["components"] == [
+        _component(8, [0, 0, 8, 2], [4.0, 1.0], True),
+        _component(2, [6, 3, 8, 4], [7.0, 3.5], True),
+        _component(2, [0, 4, 2, 5], [1.0, 4.5], True),
+    ]
+
+
+@pytest.mark.parametrize("connectivity", [4, 8])
 def test_ring_does_not_fill_off_center_hole(connectivity):
     mask = _mask("......", ".####.", ".#.##.", ".####.", "......")
     result = analyze_binary_components(mask, connectivity=connectivity)
@@ -77,6 +95,7 @@ def test_ring_does_not_fill_off_center_hole(connectivity):
     [
         (_mask("...", "..."), []),
         (_mask("###", "###"), [_component(6, [0, 0, 3, 2], [1.5, 1.0], True)]),
+        (_mask(".", "#", "#", "."), [_component(2, [0, 1, 1, 3], [0.5, 2.0], True)]),
         ([[True]], [_component(1, [0, 0, 1, 1], [0.5, 0.5], True)]),
         ([[False]], []),
     ],
