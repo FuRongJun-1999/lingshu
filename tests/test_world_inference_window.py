@@ -87,6 +87,26 @@ def test_absent_joint_observations_retain_relation_and_measured_parameters(model
     assert model.nodes[ids[0]].pos == (17, 1.5, 2)
 
 
+@pytest.mark.parametrize('model_class', [CuriosityExplorer, UnifiedWorldModel])
+def test_invalid_interleaved_positions_do_not_imply_a_stop(model_class):
+    model, ids, observe = make_model(model_class)
+    for x in range(10, 18):
+        observe(x)
+    infer(model)
+    # Four joint positions survive, but no adjacent velocity sample survives.
+    for i in range(8):
+        observe(17)
+        if i % 2 == 0:
+            frame = model.history[-1]['entities']
+            if isinstance(model, CuriosityExplorer):
+                frame[ids[0]]['pos'] = (math.nan, 1.5, 2)
+            else:
+                frame[ids[0]] = [math.nan, 1.5, 2]
+    infer(model, window=8)
+    outgoing = [r for r in relations(model) if r['source'] == ids[0]]
+    assert [(r['relation'], r['target']) for r in outgoing] == [('seek', ids[1])]
+
+
 def test_mixed_sparse_evidence_does_not_erase_a_supported_learner_relation():
     model, ids, observe = make_model(CuriosityExplorer)
     for x in range(10, 18):
@@ -194,3 +214,55 @@ def test_two_trajectories_have_independent_direction_scores():
     window = ObservationWindow(history, 2)
     assert window.pair('a', 'b') == (round(1/math.sqrt(10), 3), 1, 1)
     assert window.pair('b', 'a') == (round(-3/math.sqrt(10), 3), 1, 1)
+
+
+def test_reuse_only_between_matching_observation_times(monkeypatch):
+    from lingshu.world import motion
+
+    frames = [{'tick': i, 'entities': {'a': (x, 0, 0), 'b': (10, 0, 0), 'c': (20, 0, 0)}}
+              for i, x in enumerate((0, 2, 1))]
+    frames[1]['entities']['d'] = (math.nan, 0, 0)
+    for i in (0, 2):
+        frames[i]['entities']['d'] = (30, 0, 0)
+
+    steps = []
+    original = motion._steps
+    def counted(positions):
+        steps.append(1)
+        yield from original(positions)
+    monkeypatch.setattr(motion, '_steps', counted)
+    view = motion.ObservationWindow(frames, 3)
+    assert view.pair('a', 'b') == view.pair('a', 'c') == (0.0, 2, 2)
+    assert len(steps) == 3
+    # The invalid middle frame forces a fresh 0 -> 1 displacement for a.
+    assert view.pair('a', 'd') == (1.0, 1, 1)
+
+
+def test_large_window_streams_every_interval():
+    from lingshu.world.motion import ObservationWindow
+    frames = [{'tick': i, 'entities': {'a': (i, 0, 0), 'b': (i + 10, 0, 0)}}
+              for i in range(3000)]
+    view = ObservationWindow(frames, None)
+    assert view.pair('a', 'b') == (1.0, 2999, 2999)
+    assert view.pair('b', 'a') == (-1.0, 2999, 2999)
+    assert not view._tracks
+
+
+def test_motion_and_pairs_skip_the_same_empty_tail_once():
+    from lingshu.world.motion import ObservationWindow
+    reads = []
+
+    class EmptyFrame(dict):
+        def __getitem__(self, key):
+            if key == 'entities':
+                reads.append(1)
+            return super().__getitem__(key)
+
+    frames = [{'tick': 1, 'entities': {'a': (0, 0, 0), 'b': (9, 0, 0)}}]
+    frames.extend(EmptyFrame(tick=i, entities={}) for i in range(2, 102))
+    frames += [{'tick': 102, 'entities': {'a': (1, 0, 0), 'b': (9, 0, 0)}},
+               {'tick': 103, 'entities': {}}]
+    view = ObservationWindow(frames, 2)
+    assert view.motion_detail('a')['dts'] == view.motion_detail('b')['dts'] == [101]
+    assert view.pair('a', 'b') == (1.0, 1, 1)
+    assert len(reads) == 100

@@ -132,11 +132,49 @@ def image_to_grid(img_arr: np.ndarray, cells_across: int = 48) -> Tuple[np.ndarr
     grid = HexGrid(cells_across, rows, cell, mode="odd_r_offset",
                    origin=(s3 * 0.5, cell))
     out = np.zeros((rows, cells_across, img_arr.shape[2]), dtype=np.float32)
+    # 方形采样窗半径为内切圆半径 √3·s/2。将同尺寸窗合并求均值，浮点
+    # 图像保留原来的像素顺序与累加类型，避免前缀和相减损失精度。
+    rad = max(1, int(s3 * 0.5))
+    channels = img_arr.shape[2]
+    window_bytes = (2 * rad + 1) ** 2 * channels * img_arr.itemsize
+    # sliding_window_view 只建视图，花式索引才复制像素。按批限制复制量，
+    # 极大窗口、小晶格和非常规数组继续使用逐窗实现。
+    batch = min(16384, (1024 * 1024) // max(1, window_bytes))
+    # 取已解析的 Python int，避免 NumPy 窄整型列数参与乘法时溢出。
+    cols = out.shape[1]
+    count = rows * cols
+    if (type(img_arr) is np.ndarray and img_arr.ndim == 3 and channels > 0
+            and img_arr.dtype.kind in "uif" and img_arr.flags.c_contiguous
+            and count >= 64 and batch >= 4):
+        for start in range(0, count, batch):
+            r, q = np.divmod(np.arange(start, min(start + batch, count)), cols)
+            cx, cy = grid.center_px(q, r)
+            x0 = np.maximum(0, (cx - rad).astype(np.intp))
+            y0 = np.maximum(0, (cy - rad).astype(np.intp))
+            widths = np.minimum(W, (cx + rad + 1).astype(np.intp)) - x0
+            heights = np.minimum(H, (cy + rad + 1).astype(np.intp)) - y0
+            # 贴边窗口按裁剪后的真实尺寸分组，不补零，不改变均值分母。
+            for h in np.unique(heights):
+                for w in np.unique(widths):
+                    use = (heights == h) & (widths == w)
+                    if h <= 0 or w <= 0 or not use.any():
+                        continue
+                    windows = np.lib.stride_tricks.sliding_window_view(
+                        img_arr, (h, w), axis=(0, 1)).transpose(0, 1, 3, 4, 2)
+                    patches = windows[y0[use], x0[use]]
+                    # 大 uint8 窗先逐行相加，连续处理整行 RGB，再沿宽度归约。
+                    # 255·h·w 不溢出时两次整数和均精确，最后仍用 float64 除法。
+                    if (img_arr.dtype == np.uint8 and min(h, w) >= 5
+                            and h * w <= (2**32 - 1) // 255):
+                        totals = patches.sum(axis=1, dtype=np.uint32).sum(axis=1, dtype=np.uint32)
+                        out[r[use], q[use]] = totals / (h * w)
+                    else:
+                        out[r[use], q[use]] = patches.reshape(-1, h * w, channels).mean(axis=1)
+                    del patches  # 下一批花式索引分配前释放上一批像素
+        return out, grid
     for r in range(rows):
         for q in range(cells_across):
             cx, cy = grid.center_px(q, r)
-            # cell 采样窗（六边形内切圆近似：方形窗均值；内切圆半径 √3·s/2 = s3/2）
-            rad = max(1, int(s3 * 0.5))
             x0, x1 = int(cx - rad), int(cx + rad + 1)
             y0, y1 = int(cy - rad), int(cy + rad + 1)
             x0c, y0c = max(0, x0), max(0, y0)
@@ -185,53 +223,56 @@ def hex_conv(feature: np.ndarray, kernel7: np.ndarray,
              channels: Optional[List[int]] = None) -> np.ndarray:
     """蜂窝卷积：每 cell = w0·自身 + Σ w_i·六邻（6 邻 stencil，7 参数）。
     feature: (rows, cols, C)；kernel7: (7,) 或 (C,7)——逐通道核。
-    边界：出界邻取自身值（edge-replicate 的蜂窝版，保结构）。"""
-    rows, cols, C = feature.shape
+    越界坐标分别钳到最近的边行、边列。"""
+    _, _, C = feature.shape
     k = np.asarray(kernel7, dtype=np.float32)
     if k.shape not in ((7,), (C, 7)):
         raise ValueError("kernel7 must have shape (7,) or (C, 7)")
+    return _hex_conv(feature, k, feature.dtype).astype(np.float32, copy=False)
+
+
+def _hex_pad_replicate(feature, dtype):
+    """单图和批量共用 (..., rows, cols, C)，在复制中心区时完成类型转换。"""
+    rows, cols, channels = feature.shape[-3:]
+    p = np.empty((*feature.shape[:-3], rows + 2, cols + 2, channels), dtype=dtype)
+    p[..., 1:-1, 1:-1, :] = feature
+    p[..., 1:-1, 0, :] = p[..., 1:-1, 1, :]
+    p[..., 1:-1, -1, :] = p[..., 1:-1, -2, :]
+    p[..., 0, :, :] = p[..., 1, :, :]
+    p[..., -1, :, :] = p[..., -2, :, :]
+    return p
+
+
+def _hex_neighbors(padded):
+    """按核顺序取左、右、左上、右上、左下、右下。斜邻在奇数行右移一列。"""
+    rows, cols = padded.shape[-3] - 2, padded.shape[-2] - 2
+    for y, x in ((1, 0), (1, 2), (0, 0), (0, 1), (2, 0), (2, 1)):
+        base = padded[..., y:y + rows, x:x + cols, :]
+        odd = None if y == 1 else padded[..., y + 1:y + rows:2, x + 1:x + cols + 1, :]
+        yield base, odd
+
+
+def _hex_conv(feature, k, dtype):
+    padded = _hex_pad_replicate(feature, dtype)
     if k.ndim == 1:
-        k = k[None, :]                  # (1,7) 沿通道广播共享核
-    out = np.zeros_like(feature, dtype=np.float32)
-    padded = _hex_pad_replicate(feature)
-    # padded: (rows+2, cols+2, C)——错行阵列的六邻偏移
-    # 行内水平邻居: (r, q±1)；斜向: (r, q∓1+2*(r%2)-1 + ...)——统一用错行表：
-    # 错行存储下偶数行六邻: (q-1,r)(q+1,r)(q-1,r-1)(q,r-1)(q-1,r+1)(q,r+1)
-    #                奇数行六邻: (q-1,r)(q+1,r)(q,r-1)(q+1,r-1)(q,r+1)(q+1,r+1)
-    even_off = [(-1, 0), (1, 0), (-1, -1), (0, -1), (-1, 1), (0, 1)]
-    odd_off = [(-1, 0), (1, 0), (0, -1), (1, -1), (0, 1), (1, 1)]
-    acc = k[:, 0][None, None, :] * padded[1:-1, 1:-1, :]
-    rowmask = np.zeros((rows, 1, 1), dtype=np.float32)
-    rowmask[1::2] = 1.0
-    for i in range(6):
-        dq, dr = even_off[i]
-        e = padded[1 + dr: 1 + dr + rows, 1 + dq: 1 + dq + cols, :]
-        acc = acc + k[:, i + 1][None, None, :] * e
-        dq2, dr2 = odd_off[i]
-        o = padded[1 + dr2: 1 + dr2 + rows, 1 + dq2: 1 + dq2 + cols, :]
-        # 奇数行用 odd 偏移，偶数行用 even 偏移——按行 mask 混合
-        acc = acc + rowmask * k[:, i + 1][None, None, :] * (o - e)
-    out[:] = acc
-    return out
+        k = k[None, :]
+    acc = k[:, 0] * padded[..., 1:-1, 1:-1, :]
+    integer = feature.dtype.kind in "biu"
+    for i, (base, odd) in enumerate(_hex_neighbors(padded), 1):
+        weight = k[:, i]
+        if integer and odd is not None:
+            # 整数直接选邻居，避免窄整数相减回绕或大整数转浮点后相减丢失低位。
+            acc[..., ::2, :, :] += weight * base[..., ::2, :, :]
+            acc[..., 1::2, :, :] += weight * odd
+            continue
+        acc += weight * base
+        if odd is not None:
+            # 保留原来的浮点累加顺序，只有奇数行的斜邻需要修正。
+            acc[..., 1::2, :, :] += weight * (odd - base[..., 1::2, :, :])
+    return acc
 
 
-def _hex_pad_replicate(feature: np.ndarray) -> np.ndarray:
-    rows, cols, C = feature.shape
-    top = feature[0:1]      # (1, cols, C)
-    bot = feature[-1:]
-    left = feature[:, 0:1]  # (rows, 1, C)
-    right = feature[:, -1:]
-    tl = feature[0:1, 0:1]
-    tr = feature[0:1, -1:]
-    bl = feature[-1:, 0:1]
-    br = feature[-1:, -1:]
-    mid = np.concatenate([left, feature, right], axis=1)
-    topm = np.concatenate([tl, top, tr], axis=1)
-    botm = np.concatenate([bl, bot, br], axis=1)
-    return np.concatenate([topm, mid, botm], axis=0)
-
-
-# ---- 手写可解释核（7 参数：[自身, E, NE, NW, W, SW, SE] 按奇偶行混合语义） ----
+# ---- 手写可解释核（自身及 _hex_neighbors 顺序的六邻） ----
 
 def kernel_smooth() -> np.ndarray:
     """各向同性平滑：7 点均匀（方阵 3x3 做不到的等距——蜂窝独有优势）。"""
@@ -485,8 +526,9 @@ def save_consolidated(kernels: Dict[str, np.ndarray], meta: Dict, path: str) -> 
 
     # #349：`kernels` / `consolidated` 是本档的结构字段，meta 里的同名键不得覆盖
     # （旧实现 `**meta` 后置展开 ⇒ meta 带 `kernels` 时落盘 kernels={}、学习核全丢）。
-    # #895 正交合成：落盘前逐核过 `_consolidated_kernel` 契约（一维 7 有限参数，
-    # 违者当场 ValueError——与 load 侧 fail-closed 对称）。
+    # 空核库无法读回，写入前拒绝，保护已有文件。
+    if not kernels:
+        raise ValueError("kernels must contain at least one kernel")
     payload = {"algo": ALGO, "consolidated": True,
                "kernels": {k: [round(float(x), 6) for x in _consolidated_kernel(k, v)]
                            for k, v in kernels.items()}}
@@ -553,9 +595,6 @@ def load_consolidated(path: str) -> Dict[str, np.ndarray]:
             payload = json.load(f)
         except RecursionError as exc:
             raise ValueError(f"固化核档 {path} 的 JSON 嵌套过深") from exc
-    # #349（main 侧口径，保留）＋ #895 正交合成：结构标记/kernels 形状/逐核 7 参数
-    # 三闸保留（消息含路径与实际 shape，便于定位坏档）；坏核改经 `_consolidated_kernel`
-    # 做有限性核对（两侧判据并集：形状 + 有限性，fail-closed 对称于 save 侧）。
     if not isinstance(payload, dict) or payload.get("consolidated") is not True:
         raise ValueError("固化核档 %s 缺少 consolidated=true 标记，不是固化档" % path)
     kernels = payload.get("kernels")
@@ -563,15 +602,7 @@ def load_consolidated(path: str) -> Dict[str, np.ndarray]:
         # #895：消息带 'consolidated'——坏 envelope（含 kernels 为列表/缺失）都属
         # 「固化标记/结构不成立」同一族，消费方按同一关键字过滤。
         raise ValueError("固化核档 %s 的 kernels 缺失或为空（consolidated 结构不成立）" % path)
-    out: Dict[str, np.ndarray] = {}
-    for k, v in kernels.items():
-        arr = _consolidated_kernel(k, v).astype(np.float32)
-        if arr.shape != (7,):
-            raise ValueError(
-                "固化核 %r 需为一维 7 参数（hex_conv 契约），实得 shape=%r（%s）"
-                % (k, arr.shape, path))
-        out[k] = arr
-    return out
+    return {k: _consolidated_kernel(k, v).astype(np.float32) for k, v in kernels.items()}
 
 
 # ==================== 并行条件路由 NN 层 ====================

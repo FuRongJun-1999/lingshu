@@ -64,11 +64,12 @@ def test_load_rejects_wrong_weight_shape(tmp_path, values):
 
 
 @pytest.mark.parametrize("payload", [
-    {"consolidated": False, "kernels": {}},
-    {"kernels": {}},
+    {"consolidated": False, "kernels": {"ok": [1] * 7}},
+    {"kernels": {"ok": [1] * 7}},
+    {"consolidated": True, "kernels": {}},
     {"consolidated": True, "kernels": []},
     [],
-], ids=["false", "missing", "kernel_list", "root_list"])
+], ids=["false", "missing", "empty", "kernel_list", "root_list"])
 def test_load_rejects_invalid_checkpoint_envelope(tmp_path, payload):
     path = tmp_path / "bad.json"
     path.write_text(json.dumps(payload), encoding="utf-8")
@@ -82,20 +83,22 @@ def test_load_rejects_invalid_checkpoint_envelope(tmp_path, payload):
         assert False, "load accepted invalid checkpoint envelope"
 
 
-@pytest.mark.parametrize("values", [[0.1] * 6, [0.1] * 8, [float("nan")] * 7, [1e40] * 7],
-                         ids=["six", "eight", "nan", "float32_overflow"])
+@pytest.mark.parametrize("values", [[0.1] * 6, [0.1] * 8, [float("nan")] * 7, [1e40] * 7, None],
+                         ids=["six", "eight", "nan", "float32_overflow", "empty"])
 def test_bad_save_preserves_old_bytes_before_any_io(tmp_path, values):
     path = tmp_path / "old.json"
     # Seed independently, so mutants cannot fail while constructing the fixture.
     original = b'{"consolidated":true,"kernels":{"old":[1,0,0,0,0,0,0]}}'
     path.write_bytes(original)
-    _rejects(lambda: H.save_consolidated({"broken": values}, {}, str(path)),
-             "broken", "invalid save replaced good checkpoint")
+    kernels = {} if values is None else {"broken": values}
+    expected = "broken" if kernels else "kernels"
+    _rejects(lambda: H.save_consolidated(kernels, {}, str(path)),
+             expected, "invalid save replaced good checkpoint")
     assert path.read_bytes() == original, "invalid save changed old checkpoint bytes"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["old.json"]
     missing = tmp_path / "not-created" / "new.json"
-    _rejects(lambda: H.save_consolidated({"broken": values}, {}, str(missing)),
-             "broken", "invalid save created a destination")
+    _rejects(lambda: H.save_consolidated(kernels, {}, str(missing)),
+             expected, "invalid save created a destination")
     assert not missing.parent.exists(), "validation happened after creating directories"
 
 

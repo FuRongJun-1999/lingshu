@@ -44,6 +44,7 @@ def group_a_equivalence():
         (32, 7, 10, 3, 6),
         (16, 7, 10, 1, 4),
         (8, 14, 20, 3, 6),
+        (25, 18, 16, 3, 6),  # 采样张量跨过 1 MiB，含不足一块的尾批
         (1, 5, 5, 3, 2),
     ]
     for (B, r, c, C, K) in cases:
@@ -135,6 +136,40 @@ def run_checks():
 def test_hex_conv_fusion():
     run_checks()
     assert not _FAIL, f"{len(_FAIL)} checks failed: {_FAIL}"
+
+
+def test_integer_neighbors_match_clamped_coordinates():
+    # 单独选取每个邻居。奇数行的左上邻从 255 降到 0 时，uint8 差值曾回绕成 1。
+    pixels = np.array([[255, 0, 127], [34, 128, 1], [90, 2, 210], [4, 239, 99]], np.uint8)
+    r, q = np.indices(pixels.shape)
+    right = q + r % 2
+    positions = [(r, q), (r, q - 1), (r, q + 1), (r - 1, right - 1), (r - 1, right),
+                 (r + 1, right - 1), (r + 1, right)]
+    kernels = np.eye(7)
+    wide = pixels.astype(np.uint64)
+    wide[0, :2] = 2**63, 1
+    for image in (pixels, pixels.view(np.int8), pixels[:, ::-1], wide):
+        field = image[..., None]
+        fused = hex_conv_batch_multi(field[None], kernels[:, None, :])[0]
+        for i, (y, x) in enumerate(positions):
+            expected = image[y.clip(0, image.shape[0] - 1), x.clip(0, image.shape[1] - 1)]
+            np.testing.assert_array_equal(hex_conv(field, kernels[i])[..., 0], expected)
+            np.testing.assert_array_equal(hex_conv_batch(field[None], kernels[i])[0, ..., 0], expected)
+            np.testing.assert_array_equal(fused[..., i], expected)
+
+
+def test_batch_kernel_shape_and_broadcast():
+    field = np.arange(36).reshape(1, 3, 4, 3)
+    shared = np.arange(7)
+    expected = hex_conv_batch(field, np.tile(shared, (3, 1)))
+    for kernel in (shared, shared[None]):
+        np.testing.assert_array_equal(hex_conv_batch(field, kernel), expected)
+    kernels = np.stack([shared, -shared])
+    mono = hex_conv_batch(field[..., :1], kernels)
+    np.testing.assert_array_equal(mono, hex_conv_batch_multi(field[..., :1], kernels[:, None]))
+    for shape in ((6,), (8,), (2, 7)):
+        with np.testing.assert_raises_regex(ValueError, "kernel7"):
+            hex_conv_batch(field, np.ones(shape))
 
 
 if __name__ == "__main__":

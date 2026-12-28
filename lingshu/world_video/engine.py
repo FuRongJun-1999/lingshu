@@ -1,12 +1,13 @@
 """Bounded online scene model. All forecasts are evaluated on future observations."""
 
 import math
+from bisect import bisect_left, bisect_right
 from statistics import median
 
 from lingshu.world.forecast_evaluation import ForecastComparison as ForecastComparison
 from lingshu.world.time_core import cred_blend, cred_factor
 from lingshu.world.world_model import UnifiedWorldModel
-from .association import NEW_TRACK_COST, assign, consider_retraces, measure
+from .association import NEW_TRACK_COST, assign, consider_retraces, measure, search_radii
 from .geometry import center, iou
 from .uncertainty import calibrate_radii
 
@@ -148,6 +149,63 @@ def _validate_priors(priors):
     return clean if clean else None
 
 
+class _BoxIndex:
+    """Frame-local broad phase. Keep the original order for all exact tests."""
+
+    MIN_SIZE = 32
+
+    def __init__(self, geometry):
+        self.size = len(geometry)
+        self.axis = None
+        # For small or compact groups a scan is cheaper than sorting per query.
+        if self.size < self.MIN_SIZE:
+            return
+        xs, ys = zip(*(point for point, _ in geometry))
+        side = max(length for _, length in geometry)
+        if (not 0 < side < math.inf or not all(map(math.isfinite, xs))
+                or not all(map(math.isfinite, ys))):
+            return
+        if max(max(xs) - min(xs), max(ys) - min(ys)) <= 2 * side:
+            return
+
+        # A single off-axis outlier must not turn a row of boxes into a
+        # full scan. Prefer the wider middle half, then the full extent.
+        def column(coords):
+            order = sorted(range(self.size), key=coords.__getitem__)
+            values = [coords[i] for i in order]
+            q = self.size // 4
+            spread = values[-q - 1] - values[q], values[-1] - values[0]
+            return spread, order, values
+
+        columns = column(xs), column(ys)
+        self.axis = int(columns[1][0] > columns[0][0])
+        self.side = side
+        _, self.order, self.coords = columns[self.axis]
+
+    def window(self, low, high, start=0):
+        # An entire longest side of padding includes half-widths, the 0.75
+        # proximity factor, and boundary ties. Only the narrow phase decides.
+        left = bisect_left(self.coords, low - self.side)
+        right = bisect_right(self.coords, high + self.side)
+        if (right - left) * 2 >= self.size:
+            return range(start, self.size)
+        return sorted(i for i in self.order[left:right] if i >= start)
+
+    def motion_candidates(self, group, gap, projected, expected, stopped_box, stopped_ref):
+        axis = self.axis
+        if axis is None:
+            return group
+        # A link may pass by center distance OR by IoU. Include both regions
+        # even when image clipping separates the forecast and projected box.
+        radius = max(search_radii(projected[2], projected[3], gap))
+        low = min(expected[axis] - radius, projected[axis])
+        high = max(expected[axis] + radius, projected[axis] + projected[axis + 2])
+        if gap > 1:
+            low = min(low, stopped_ref[axis] - radius, stopped_box[axis])
+            high = max(high, stopped_ref[axis] + radius, stopped_box[axis] + stopped_box[axis + 2])
+        return [group[i] for i in self.window(low, high)]
+
+
 class VideoWorld:
     EPOCH = 48
     MAX_GAP = 12
@@ -248,6 +306,7 @@ class VideoWorld:
         for j, d in enumerate(detections):
             if not d.get("template_id"):
                 candidates.setdefault(d["label"], []).append((j, d["box"], center(d["box"])))
+        indexes = {}
         for ti, t in self.tracks.items():
             if ti in fixed or t["label"] not in candidates:
                 continue
@@ -259,11 +318,18 @@ class VideoWorld:
             expected, dx, dy, _ = self._latent_prediction(t, gap, camera_motion=camera_motion)
             x, y, w, h = t["box"]
             projected = [x + dx, y + dy, w, h]
+            stopped_box = stopped_ref = None
             if gap > 1:
                 # Compensate the stopped hypothesis once per track, before comparing boxes.
                 stopped_ref = _apply_camera(t.get("stopped_xy") or last[1:3], camera_motion)
                 stopped_box = [x + (stopped_ref[0] - last[1]), y + (stopped_ref[1] - last[2]), w, h]
-            for j, box, loc in candidates[t["label"]]:
+            label = t["label"]
+            group = candidates[label]
+            if len(group) >= _BoxIndex.MIN_SIZE:
+                if label not in indexes:
+                    indexes[label] = _BoxIndex([(loc, max(box[2:])) for _, box, loc in group])
+                group = indexes[label].motion_candidates(group, gap, projected, expected, stopped_box, stopped_ref)
+            for j, box, loc in group:
                 match = measure(box, loc, projected, expected, gap)
                 if gap > 1:
                     stopped = measure(box, loc, stopped_box, stopped_ref, gap, stopped=True)
@@ -278,8 +344,9 @@ class VideoWorld:
         costs_by_label = {}
         best = {}
         for (ti, j), match in matches.items():
-            costs_by_label.setdefault(detections[j]["label"], {})[ti, j] = match.cost
-            best[j] = min(best.get(j, math.inf), match.cost)
+            cost = match.cost
+            costs_by_label.setdefault(detections[j]["label"], {})[ti, j] = cost
+            best[j] = min(best.get(j, math.inf), cost)
         assigned = {}
         for costs in costs_by_label.values():
             assigned.update(assign(costs))
@@ -328,32 +395,38 @@ class VideoWorld:
     def _pair_interactions(self, number, readings, missing_ids):
         """Compute deterministic pairwise spatial proximity, overlap, and front/back occlusion ordering."""
         interactions = []
-        by_id = {obs["id"]: obs for obs in readings}
-        ordered = sorted(readings, key=lambda o: o["id"])
-        for i in range(len(ordered)):
-            a = ordered[i]
+        visible_ids = {obs["id"] for obs in readings}
+        input_order = sorted(range(len(readings)), key=lambda i: readings[i]["id"])
+        ordered = [readings[i] for i in input_order]
+        geometry = [(center(o["box"]), max(o["box"][2:])) for o in ordered]
+        index = _BoxIndex(geometry)
+        previous = []
+        for obs in ordered:
+            path = self.tracks[obs["id"]]["path"]
+            previous.append(path[-2][1:3] if len(path) >= 2 and path[-2][0] == number - 1 else None)
+        for i, a in enumerate(ordered):
             box_a = a["box"]
-            ca = center(box_a)
+            ca, side_a = geometry[i]
             ta = self.tracks[a["id"]]
-            for j in range(i + 1, len(ordered)):
-                b = ordered[j]
-                box_b = b["box"]
-                cb = center(box_b)
-                tb = self.tracks[b["id"]]
-                overlap = iou(box_a, box_b)
+            if index.axis is None:
+                candidates = range(i + 1, len(ordered))
+            else:
+                coord = ca[index.axis]
+                candidates = index.window(coord - side_a, coord + side_a, i + 1)
+            for j in candidates:
+                cb, side_b = geometry[j]
                 dist = math.dist(ca, cb)
-                near_limit = 0.75 * (max(box_a[2:]) + max(box_b[2:]))
-                if overlap <= 0.0 and dist > near_limit:
+                # Overlap implies distance <= sum of half-diagonals, at most
+                # sqrt(2)/2 times the sum of the longer sides. Far pairs need no IoU.
+                if dist > 0.75 * (side_a + side_b):
                     continue
+                b = ordered[j]
+                tb = self.tracks[b["id"]]
+                overlap = iou(box_a, b["box"])
                 # Closing speed if both were observed on the previous frame.
                 closing = None
-                if (
-                    len(ta["path"]) >= 2
-                    and len(tb["path"]) >= 2
-                    and ta["path"][-2][0] == number - 1
-                    and tb["path"][-2][0] == number - 1
-                ):
-                    prev_dist = math.dist(ta["path"][-2][1:3], tb["path"][-2][1:3])
+                if previous[i] is not None and previous[j] is not None:
+                    prev_dist = math.dist(previous[i], previous[j])
                     closing = round(dist - prev_dist, 4)
                 if overlap > 0.02:
                     relation = "overlapping"
@@ -410,7 +483,16 @@ class VideoWorld:
                 last_box = t["box"]
                 last_loc = t["path"][-1][1:3]
                 best_occ, best_score = None, 0.0
-                for obs in readings:
+                nearby = readings
+                if index.axis is not None:
+                    axis = index.axis
+                    # Cover both the last box and the padded-center test.
+                    low = min(last_box[axis], last_loc[axis])
+                    high = max(last_box[axis] + last_box[axis + 2], last_loc[axis])
+                    # Equal scores go to the first detection, independent of track ID.
+                    positions = sorted(input_order[i] for i in index.window(low, high))
+                    nearby = (readings[i] for i in positions)
+                for obs in nearby:
                     ov = iou(last_box, obs["box"])
                     ox, oy, ow, oh = obs["box"]
                     pad = 0.25 * max(ow, oh)
@@ -428,7 +510,7 @@ class VideoWorld:
                 if best_occ is not None:
                     t["occluded_by"] = best_occ
                     occ_by = best_occ
-            if occ_by is not None and occ_by in by_id:
+            if occ_by is not None and occ_by in visible_ids:
                 interactions.append(
                     {
                         "pair": [occ_by, eid],

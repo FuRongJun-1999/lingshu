@@ -79,11 +79,18 @@ def test_acceptance_scores_one_annotation_per_frame(tmp_path, video_backend, pol
 
 
 @pytest.mark.parametrize("mode,roi", [("target", [43, 25, 17, 17]), ("native", [43, 25, 17, 17]), ("native-longterm", [43, 25, 17, 17]), ("native-verified", [43, 25, 17, 17]), ("shapes", None), ("objects", None)])
-def test_paused_and_uninterrupted_are_identical(tmp_path, mode, roi, video_backend):
+def test_paused_and_uninterrupted_are_identical(tmp_path, mode, roi, video_backend, monkeypatch):
+    import cv2
+
     path = ASSETS / "real-demo.avi" if mode == "objects" else make_demo(tmp_path / "示例.avi", 72, 8, True)
     whole = tmp_path / "whole.sqlite"
     resumed = tmp_path / "resumed.sqlite"
-    a = session.analyze(path, whole, mode, roi)
+    with monkeypatch.context() as serial:
+        if mode == "objects":
+            serial.setattr(cv2, "getNumberOfCPUs", lambda: 1)
+        a = session.analyze(path, whole, mode, roi)
+    if mode == "objects":
+        monkeypatch.setattr(cv2, "getNumberOfCPUs", lambda: 2)
     b = session.analyze(path, resumed, mode, roi, limit=53)
     assert b["last_frame"] == 52 and not b["complete"]
     if mode in session.NATIVE_MODES:
@@ -791,14 +798,26 @@ def test_pausing_on_the_last_frame_commits_progress_and_finalizes_checkpoint(tmp
         assert left.execute("SELECT checkpoint FROM session").fetchone() == right.execute("SELECT checkpoint FROM session").fetchone()
 
 
-def test_native_prefetch_keeps_pts_and_stops_at_limit(tmp_path, video_backend, monkeypatch):
+@pytest.mark.parametrize("mode,roi", [("native", [43, 25, 17, 17]), ("objects", None)])
+def test_prefetch_keeps_pts_and_stops_at_limit(tmp_path, video_backend, monkeypatch, mode, roi):
     import cv2
     from contextlib import contextmanager
     from threading import Event
 
     source = make_demo(tmp_path / "pts.avi", 5, 8, True)
     db = tmp_path / "pts.sqlite"
-    roi = [43, 25, 17, 17]
+    if mode == "objects":
+        from lingshu.world_video import perception
+
+        calls = []
+
+        class EmptyDetector:
+            def __call__(self, frame):
+                calls.append(self)
+                return []
+
+        monkeypatch.setattr(cv2, "getNumberOfCPUs", lambda: 2)
+        monkeypatch.setattr(perception, "ObjectDetector", EmptyDetector)
     millis = [0, 133, 110, 670, 795]
     ready = Event()
     reads = []
@@ -829,9 +848,11 @@ def test_native_prefetch_keeps_pts_and_stops_at_limit(tmp_path, video_backend, m
             assert ready.wait(5)
 
     monkeypatch.setattr(session, "video_reader", variable_pts)
-    assert session.analyze(source, db, "native", roi, limit=3, progress=progress)["last_frame"] == 2
+    assert session.analyze(source, db, mode, roi, limit=3, progress=progress)["last_frame"] == 2
     assert reads == [0, 1, 2]
-    assert session.analyze(source, db, "native", roi)["complete"]
+    if mode == "objects":
+        assert len(calls) == 3 and len(set(calls)) == 2
+    assert session.analyze(source, db, mode, roi)["complete"]
     times = [json.loads(record)["time"] for _, record in rows(db)]
     # The third PTS regresses. It advances from frame one's timestamp by 1/fps.
     assert times == pytest.approx([0, 0.133, 0.258, 0.670, 0.795])
@@ -974,6 +995,41 @@ def test_shape_boxes_follow_actual_resized_axes(monkeypatch, video_backend):
 
     monkeypatch.setattr(perception, "perceive_scene_hex", full_frame)
     assert perception.shape_observations(frame)[0]["box"] == [0, 0, 401, 73]
+
+
+def test_nanodet_channel_shuffle_preserves_planes():
+    onnx = pytest.importorskip("onnx")
+    tool = Path(__file__).resolve().parents[1] / "tools/world_video/prepare_assets.py"
+    make = onnx.helper.make_node
+    graph = onnx.helper.make_graph([
+        make("Reshape", ["x", "groups"], ["grouped"]),
+        make("Transpose", ["grouped"], ["interleaved"], perm=[0, 2, 1, 3, 4]),
+        make("Reshape", ["interleaved", "flat"], ["y"]),
+        make("Transpose", ["y"], ["out"], perm=[0, 2, 3, 1]),
+    ], "shuffle", [], [], [
+        onnx.numpy_helper.from_array(np.array([1, 2, 3, 4, 5], np.int64), "groups"),
+        onnx.numpy_helper.from_array(np.array([1, 6, 4, 5], np.int64), "flat"),
+    ])
+    runpy.run_path(str(tool))["_fold_channel_shuffles"](graph)
+    assert [n.op_type for n in graph.node] == ["Gather", "Transpose"]
+    gather = graph.node[0]
+    assert gather.input[0] == "x" and gather.output[0] == "y" and gather.attribute[0].i == 1
+    indices = next(t for t in graph.initializer if t.name == gather.input[1])
+    np.testing.assert_array_equal(onnx.numpy_helper.to_array(indices), [0, 3, 1, 4, 2, 5])
+
+
+@pytest.mark.parametrize("w,h", [(416, 173), (89, 416), (416, 416), (1, 416)])
+def test_detector_blob_matches_padded_rgb_input(video_backend, w, h):
+    import cv2
+    from lingshu.world_video.perception import _detector_blob, _detector_pixels
+
+    ox, oy = (416 - w) // 2, (416 - h) // 2
+    pixels = np.random.default_rng(26).integers(0, 256, (63, 91, 3), np.uint8)
+    for frame in (pixels[:, ::-1], pixels.astype(np.float32) + 0.25):
+        padded = np.zeros((416, 416, 3), np.float32)
+        padded[oy : oy + h, ox : ox + w] = cv2.resize(frame, (w, h))[:, :, ::-1]
+        expected = cv2.dnn.blobFromImage(_detector_pixels(padded))
+        np.testing.assert_array_equal(_detector_blob(frame, w, h, ox, oy), expected)
 
 
 def test_model_normalization_matches_float_reference(video_backend):
@@ -1168,6 +1224,22 @@ def test_desktop_opens_demo_and_shows_analysis_panels(video_backend):
         assert studio.number == track["peak_error"]["frame"] and studio.panel is panel
         buttons["返回观察"].invoke()
         assert studio.panel is None and studio.review_id is None
+
+        assert gui.MODES["复核6.4"] == "hex64-lite"
+        studio.visual_approach()
+        widgets = [root.children["visual_approach"]]
+        for widget in widgets:
+            widgets.extend(widget.winfo_children())
+        controls = {w["text"]: w for w in widgets
+                    if isinstance(w, (gui.tk.Button, gui.ttk.Checkbutton))}
+        status = next(w for w in widgets if isinstance(w, gui.tk.Label))
+        controls["往返移动"].invoke()
+        controls["四步相遇"].invoke()
+        for _ in range(10):
+            controls["推进一帧"].invoke()
+        assert "相机已确认相遇" in status["text"]
+        controls["四步相遇"].invoke()
+        assert "第 0 帧" in status["text"]
     finally:
         root.destroy()
 

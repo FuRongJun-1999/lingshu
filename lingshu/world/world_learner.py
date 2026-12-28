@@ -33,7 +33,7 @@ import random
 from dataclasses import dataclass, field, asdict
 from typing import Dict, List, Optional, Tuple
 
-from .motion import ObservationWindow, observed_positions, recent_direction
+from .motion import ObservationWindow, observed_positions, recent_direction, strongest_tendency
 from .coord_contract import apply_move          # 第 4 轮 #4：坐标口径唯一真源
 
 # 3D 场景模拟器实现已迁移至 AEIS——大脑保留接口，缺失时 SceneSimulator=None
@@ -205,20 +205,9 @@ class WorldLearner:
                 "max_obs_dt": detail["max_obs_dt"],
                 "long_interval_pairs": detail["long_interval_pairs"]}
         # 关系候选（趋向/远离）
+        targets = [eid for eid in eids if eid in observations.masks]
         for a in eids:
-            best_t, best_c, best_n = None, 0.0, 0
-            sufficient = False
-            motion = observations.motion(a)
-            for b in eids:
-                if a == b:
-                    continue
-                c, n, measured = observations.pair(a, b)
-                # Sparse directional evidence stays a candidate. A window of
-                # measured zero motion is contrary evidence, not missing data.
-                sufficient = (sufficient or n >= 3
-                              or (measured >= 3 and n == 0 and motion[3] is None))
-                if n >= 3 and abs(c) > abs(best_c):   # 样本不足不采信（防虚假关系）
-                    best_c, best_t, best_n = c, b, n
+            best_t, best_c, sufficient = strongest_tendency(observations, a, targets)
             if best_t is not None and abs(best_c) >= 0.5:
                 rel = "seek" if best_c > 0 else "flee"
                 model["relations"].append({"source": a, "relation": rel,

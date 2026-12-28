@@ -35,6 +35,23 @@ _DETECTOR_LUT = _detector_pixels(_PIXELS)
 _TRACKER_LUT = _tracker_pixels(_PIXELS)
 
 
+def _detector_blob(frame, w, h, ox, oy):
+    """Write normalized RGB planes directly into the letterboxed NCHW input."""
+    import cv2
+
+    image = cv2.resize(frame, (w, h))
+    blob = np.empty((1, 3, 416, 416), np.float32)
+    blob[0] = _DETECTOR_LUT[0].reshape(3, 1, 1)  # Black padding after normalization.
+    content = blob[0, :, oy : oy + h, ox : ox + w]
+    if image.dtype == np.uint8:
+        b, g, r = cv2.split(image)
+        for i, channel in enumerate((r, g, b)):
+            cv2.LUT(channel, _DETECTOR_LUT[:, 0, i], dst=content[i])
+    else:
+        content[:] = _detector_pixels(image[:, :, ::-1]).transpose(2, 0, 1)
+    return blob
+
+
 def context_side(w, h):
     """Side of the square context around a w x h box, as padded by SiamRPN."""
     pad = (w + h) * 0.5
@@ -85,11 +102,7 @@ class ObjectDetector:
         scale = min(416 / width, 416 / height)
         w, h = max(1, round(width * scale)), max(1, round(height * scale))
         ox, oy = (416 - w) // 2, (416 - h) // 2
-        byte_pixels = frame.dtype == np.uint8
-        image = np.zeros((416, 416, 3), np.uint8 if byte_pixels else np.float32)
-        image[oy : oy + h, ox : ox + w] = cv2.resize(frame, (w, h))[:, :, ::-1]
-        image = cv2.LUT(image, _DETECTOR_LUT) if byte_pixels else _detector_pixels(image)
-        self.net.setInput(cv2.dnn.blobFromImage(image))
+        self.net.setInput(_detector_blob(frame, w, h, ox, oy))
         outputs = [
             arr.reshape(-1, arr.shape[-1])
             for arr in self.net.forward(self.net.getUnconnectedOutLayersNames())

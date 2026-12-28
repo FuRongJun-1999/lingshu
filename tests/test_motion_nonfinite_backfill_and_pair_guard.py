@@ -335,6 +335,9 @@ def _check_d03_world_model_extreme_pair_stays_finite_json():
         ], tick=offset)
     pat = m.infer_patterns(window=4, force=True)
     json.dumps(pat, allow_nan=False)
+    # Retained old edges alone cannot prove that the new intervals were usable.
+    if m._pair_stats("a", "b", window=4) != (1.0, 3):
+        return False, "extreme coordinates lost their current seek evidence"
     after = {(e.source, e.relation, e.target) for e in m.edges}
     if ("a", "seek", "b") not in after:
         return False, "extreme coords erased relation: before=%r after=%r" % (before, after)
@@ -559,38 +562,8 @@ _MUTANTS = {
     "M1": (
         "lingshu/world/motion.py",
         [(
-            "            valid_frames = []\n"
-            "            for index, frame in enumerate(self.frames):\n"
-            "                if not (common & (1 << index)):\n"
-            "                    continue\n"
-            "                pa, pb = frame[a], frame[b]\n"
-            "                # #1115：每一对坐标先过 `_finite_pos`（含首帧），非有限/不可解包/\n"
-            "                # bool/超大 int 一律跳过，既不成为 `previous` 锚点，也不计 intervals\n"
-            "                # 或进 scores（与「缺观测不计」一致：后续有限对仍以此前最后有限帧为参照）。\n"
-            "                if not (_finite_pos(pa) and _finite_pos(pb)):\n"
-            "                    continue\n"
-            "                valid_frames.append((pa, pb))\n"
-            "            if not valid_frames:\n"
-            "                self._pairs[(a, b)] = self._pairs[(b, a)] = (0.0, 0, 0)\n"
-            "                return 0.0, 0, 0\n"
-            "            previous = None\n"
-            "            if self.start and len(valid_frames) < len(self.frames):",
-            "            valid_frames = [\n"
-            "                (frame[a], frame[b])\n"
-            "                for index, frame in enumerate(self.frames)\n"
-            "                if (common & (1 << index))\n"
-            "            ]\n"
-            "            previous = None\n"
-            "            if self.start and common != (1 << len(self.frames)) - 1:",
-        ), (
-            "            for pa, pb in valid_frames:\n"
-            "                if previous is not None:\n"
-            "                    intervals += 1",
-            "            for pa, pb in valid_frames:\n"
-            "                if previous is not None:\n"
-            "                    if not (_finite_pos(pa) and _finite_pos(pb)):\n"
-            "                        continue\n"
-            "                    intervals += 1",
+            "if not (_finite_pos(pa) and _finite_pos(pb)):",
+            "if valid_frames and not (_finite_pos(pa) and _finite_pos(pb)):",
         )],
         {"A01", "A02", "A03", "E02"},
     ),
@@ -599,9 +572,9 @@ _MUTANTS = {
         "lingshu/world/motion.py",
         [(
             "                        if _finite_pos(cand_a) and _finite_pos(cand_b):\n"
-            "                            previous = (cand_a, cand_b)\n"
+            "                            valid_frames.insert(0, (cand_a, cand_b))\n"
             "                            break",
-            "                        previous = (cand_a, cand_b)\n"
+            "                        valid_frames.insert(0, (cand_a, cand_b))\n"
             "                        break",
         )],
         {"B01", "B02"},

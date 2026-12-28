@@ -199,6 +199,22 @@ def run_approach(side, steps, occluded_frames=(), *, target_motion="stationary",
     return result
 
 
+def _intercept_step(row):
+    """Keep only the issued first step and its camera evidence in the goal receipt."""
+    plan = row["intercept"]
+    return {
+        "frame": row["frame"], "action": row["action"], "action_status": row["action_status"],
+        "target_position": row["target_position"], "body_position": row["body_position"],
+        "body_pixels": row["marker_evidence"].get("body_pixels"),
+        "plan": None if plan is None else {
+            "from_frame": plan["from_frame"], "target_track": plan["target_track"], "rule": plan["rule"],
+            "forecast": plan["forecasts"][0], "predicted_body": plan["predicted_body"],
+            "predicted_body_pixels": plan["body_pixels_by_action"][plan["action"]],
+            "verification": plan["verification"],
+        },
+    }
+
+
 def run_approach_goal(side, max_steps=12, occluded_frames=(), *, target_motion="stationary", policy="predictive"):
     """Run one simulated goal until the camera verifies arrival or the frame budget expires."""
     hidden = _occlusion_schedule(max_steps, occluded_frames)
@@ -211,6 +227,7 @@ def run_approach_goal(side, max_steps=12, occluded_frames=(), *, target_motion="
     unseen = []
     body_unseen = []
     unverified = []
+    intercept_steps = []
     status = "step_limit"
     for frame in range(1, max_steps + 1):
         row = demo.step(occlude=frame in hidden)
@@ -226,6 +243,7 @@ def run_approach_goal(side, max_steps=12, occluded_frames=(), *, target_motion="
             unverified.append(frame)
         prediction = row["prediction"]
         if policy == "intercept":
+            intercept_steps.append(_intercept_step(row))
             plan = row["intercept"]
             if plan is not None:
                 first = plan["forecasts"][0]
@@ -258,7 +276,7 @@ def run_approach_goal(side, max_steps=12, occluded_frames=(), *, target_motion="
     quality["group_by"] = "forecast_basis" if policy == "intercept" else "model_readiness"
     quality["frames_without_action_forecast"] = frame - quality["overall"]["issued"]
     return {"scene": "simulated_marker_plane", "units": "scene_units", "target": side,
-            **({"policy": policy} if policy == "intercept" else {}),
+            **({"policy": policy, "intercept_steps": intercept_steps} if policy == "intercept" else {}),
             "target_track": demo.target_track, "target_motion": target_motion, "status": status, "frames": frame,
             "movement_steps": movements, "last_observation": last_seen,
             "last_measured_distance": last_measured, "unobserved_frames": unseen,
@@ -267,13 +285,16 @@ def run_approach_goal(side, max_steps=12, occluded_frames=(), *, target_motion="
             "forecast_quality": quality}
 
 
-def compare_approach_goals(side, max_steps=24, occluded_frames=(), *, target_motion="stationary"):
-    """Follow two independent camera trajectories to confirmed arrival or the common budget."""
+def compare_approach_goals(side, max_steps=24, occluded_frames=(), *, target_motion="stationary",
+                           policy="predictive"):
+    """Compare the selected policy with an independent current-position camera trial."""
     hidden = _occlusion_schedule(max_steps, occluded_frames)
     trials = {}
     initial = None
-    for policy in ("predictive", "current_position"):
-        demo = VisualApproach(side, target_motion=target_motion)
+    # The baseline uses the default loop with fixed commands. The intercept planner
+    # would overwrite those commands inside step(), so never enable it on that run.
+    for trial, controller in ((policy, policy), ("current_position", "predictive")):
+        demo = VisualApproach(side, target_motion=target_motion, policy=controller)
         view = demo._goal_observation()
         if initial is None:
             initial = view
@@ -281,8 +302,9 @@ def compare_approach_goals(side, max_steps=24, occluded_frames=(), *, target_mot
             raise ValueError("policy trials require the same initial camera observation")
         actions = []
         distances = []
+        intercept_steps = []
         for frame in range(1, max_steps + 1):
-            if policy == "current_position" and view["observed_distance"] is not None:
+            if trial == "current_position" and view["observed_distance"] is not None:
                 body, target = view["body_position"], view["target_position"]
                 # Same actuator, step length and tie order as the predictive controller.
                 choice = min(ACTION_NAMES, key=lambda a: round(math.dist(
@@ -290,16 +312,20 @@ def compare_approach_goals(side, max_steps=24, occluded_frames=(), *, target_mot
                 demo.loop.configure_action(demo.body, demo.target_track, policy="fixed",
                                            fixed_action=choice, feedback_policy="qualified")
             view = demo.step(occlude=frame in hidden)
-            if policy == "current_position" and view["prediction"] is not None:
+            if trial == "current_position" and view["prediction"] is not None:
                 if view["action"] != view["prediction"]["greedy_current_choice"]:
                     raise ValueError("executed action differs from the current camera baseline")
+            if trial == "intercept":
+                intercept_steps.append(_intercept_step(view))
             actions.append(view["action"])
             distances.append(view["observed_distance"])
             if view["at_goal"]:
                 break
-        trials[policy] = {"status": "reached" if view["at_goal"] else "step_limit", "frames": frame,
-                          "movement_steps": sum(a not in (None, "stay") for a in actions),
-                          "actions": actions, "observed_distances": distances}
+        trials[trial] = {"status": "reached" if view["at_goal"] else "step_limit", "frames": frame,
+                         "movement_steps": sum(a not in (None, "stay") for a in actions),
+                         "actions": actions, "observed_distances": distances}
+        if trial == "intercept":
+            trials[trial]["intercept_steps"] = intercept_steps
     return {"scene": "simulated_marker_plane", "units": "scene_units", "target": side,
             "target_motion": target_motion, "max_steps": max_steps, "occluded_frames": sorted(hidden),
             "initial_observation": initial, "trials": trials}

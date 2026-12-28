@@ -108,6 +108,23 @@ def test_activity_period_detects_stable_silence_to_activity_fronts():
     assert result["approximate"] is False
 
 
+@pytest.mark.parametrize("window_s", [0.01, 0.1])
+def test_period_accepts_exact_tolerance_in_window_units(window_s):
+    features = _period_features([1, 6, 12, 17], window_s=window_s, pulse_windows=1)
+    result = infer_audio_activity_period(features, tolerance=0.2)
+    assert result["period_s"] == pytest.approx(5 * window_s)
+    assert result["support_interval_count"] == 3
+    assert infer_audio_activity_period(features, tolerance=0.199)["status"] == "not_periodic"
+
+
+def test_period_ignores_activity_outside_recording():
+    features = _period_features([4, 9, 14, 19], pulse_windows=1)
+    features.update(duration_s=0.14, window_ms=10)  # 浮点除法 0.14 / 0.01 略大于 14
+    result = infer_audio_activity_period(features)
+    assert result["front_count"] == 2 and result["period_s"] is None
+    assert segment_audio_events(features)["segment_count"] == 5
+
+
 def test_activity_period_returns_reasons_for_insufficient_or_unstable_evidence():
     quiet = infer_audio_activity_period(_period_features([]))
     assert quiet["period_s"] is None and quiet["reason"] == "no_activity"
@@ -249,8 +266,16 @@ def test_event_profile_validates_input_and_bounds_segments():
     }
     from lingshu.vision import format_audio_summary
     summary = format_audio_summary(features)
+    assert "活动片段 100 段、静音片段 100 段" in summary
     assert "片段序列：" in summary
     assert "其余 192 段省略" in summary
+    noisy["energy_envelope_dbfs"].append(0.0)
+    features["event_profile"] = segment_audio_events(noisy)
+    assert "活动片段 101 段、静音片段 100 段" in format_audio_summary(features)
+
+
+def test_unsigned_pcm8_maps_every_code_to_signed_value():
+    assert list(audio_module._pcm_samples(bytes(range(256)), 1)) == list(range(-128, 128))
 
 
 @pytest.mark.parametrize("width", [1, 2, 3, 4])
@@ -263,6 +288,54 @@ def test_supported_pcm_widths_are_decoded(width, tmp_path):
     assert got["sample_width_bits"] == width * 8
     assert got["peak_dbfs"] == pytest.approx(-12.04, abs=0.04)
     assert got["rms_dbfs"] == pytest.approx(got["peak_dbfs"], abs=0.02)
+
+
+@pytest.mark.parametrize("width", [1, 2, 3, 4])
+def test_pcm_extremes_in_short_final_stereo_window(width, tmp_path):
+    limit = 1 << (8 * width - 1)
+    tail = [(-limit, limit - 1), (-limit + 1, limit - 2), (-1, 1)]
+    path = _write_wav(tmp_path / "tail.wav", [(0, 0)] * 10 + tail,
+                      width=width, channels=2, rate=1000)
+    features = analyze_wav(path, window_ms=10)
+    energy = sum((x / limit) ** 2 for frame in tail for x in frame)
+    assert features["energy_envelope_dbfs"] == [-120.0, round(10 * math.log10(energy / 6), 2)]
+    assert features["rms_dbfs"] == round(10 * math.log10(energy / 26), 2)
+    assert features["peak_dbfs"] == 0.0
+    assert features["clipped_sample_ratio"] == round(2 / 26, 8)
+    assert features["silence_intervals"] == [{"start_s": 0.0, "end_s": 0.01}]
+
+
+@pytest.mark.parametrize("width", [1, 2, 3, 4])
+def test_silent_pcm_blocks_keep_last_sample_and_frame_count(width, tmp_path, monkeypatch):
+    limit = 1 << (8 * width - 1)
+    path = _write_wav(tmp_path / "impulse.wav", [(0,)] * 99 + [(-limit,)], width=width, rate=1000)
+    monkeypatch.setattr(audio_module, "_PCM_BLOCK_BYTES", 25 * width)
+    result = analyze_wav(path, window_ms=100)
+    assert result["frames"] == 100 and result["rms_dbfs"] == -20.0
+    assert result["clipped_sample_ratio"] == 0.01
+    with pytest.raises(AudioPerceptionError, match="截断"):
+        analyze_wav(path.read_bytes()[:-width])
+
+
+@pytest.mark.parametrize("width", [1, 2, 3, 4])
+def test_pcm_native_byte_order_and_block_boundaries(width, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    limit = 1 << (8 * width - 1)
+    values = [(-limit, limit - 1), (limit // 3, -1), (-limit // 7, 0)] * 37
+    path = _write_wav(tmp_path / "blocks.wav", values, width=width, channels=2, rate=100)
+    expected = analyze_wav(path, window_ms=1000)
+    # Force many non-window-aligned blocks and a short final window.
+    monkeypatch.setattr(audio_module, "_PCM_BLOCK_BYTES", 43)
+    assert analyze_wav(path, window_ms=1000) == expected
+
+    # wave.readframes swaps multi-byte samples on a big-endian host.
+    big = SimpleNamespace(byteorder="big")
+    monkeypatch.setattr(audio_module, "sys", big)
+    monkeypatch.setattr(wave, "sys", big)
+    assert analyze_wav(path, window_ms=1000) == expected
+    with pytest.raises(AudioPerceptionError, match="截断"):
+        analyze_wav(path.read_bytes()[:-1], window_ms=1000)
 
 
 def test_stereo_clipping_is_reported_without_leaking_file_path(tmp_path):
