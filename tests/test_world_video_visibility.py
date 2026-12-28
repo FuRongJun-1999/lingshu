@@ -117,6 +117,48 @@ def _records(db):
         return con.execute("SELECT record FROM frames ORDER BY n").fetchall()
 
 
+def test_65_cli_pins_single_target_and_resumes_while_withheld(tmp_path, capsys):
+    pytest.importorskip("onnxruntime")
+    from lingshu.world_video.hextrack import RELEASES
+
+    benchmark = runpy.run_path(str(SCENES))
+    frames, truth = zip(*benchmark["scene"](6301, "substitute"))
+    video = tmp_path / "one.avi"
+    benchmark["write_pair"](video, frames)
+    paused, direct = tmp_path / "paused.sqlite", tmp_path / "direct.sqlite"
+    roi, = truth[0]
+    args = ["analyze", str(video), str(paused), "--mode", "hex65-lite", "--roi", *map(str, roi)]
+    assert main([*args, "--roi", "4", "5", "16", "16"]) == 1
+    assert "仅支持单目标" in capsys.readouterr().err
+    assert not paused.exists()
+    assert main([*args, "--limit", "11"]) == 0
+    assert session.session_info(paused)["mode"] == "hex65-lite"
+    assert session.get_frame(paused, 0)["objects"][0]["tracker_backend"] == RELEASES["hex65-lite"][0]
+    filtered = session.get_frame(paused, 10)
+    assert filtered["withheld"][0]["suppressed"] == "T00001"
+    assert not filtered["objects"] and not filtered["latent"]["T00001"]["observed"]
+    with pytest.raises(ValueError, match="会话"):
+        session.analyze(video, paused, "hex64-lite", roi, limit=1)
+    assert main(["resume", str(paused), "--source", str(video)]) == 0
+    session.analyze(video, direct, "hex65-lite", [roi])
+    assert _records(paused) == _records(direct)
+
+
+def test_65_desktop_refuses_extra_box_without_clearing_current_session():
+    from types import SimpleNamespace
+    from lingshu.world_video import gui
+
+    messages = []
+    studio = SimpleNamespace(
+        anchor=(10, 10), mapping=(0, 0, 1), frame=_patch(41),
+        mode=SimpleNamespace(get=lambda: "找回6.5"), roi=BOX.copy(), db="existing",
+        status=SimpleNamespace(set=messages.append), paint=lambda: None,
+    )
+    gui.Studio.end_box(studio, SimpleNamespace(x=25, y=24, state=1))
+    assert "仅支持单目标" in messages[-1]
+    assert studio.roi == BOX and studio.db == "existing"
+
+
 def test_real_cpu_policy_resume_during_substitution_and_parallel_parity(tmp_path, monkeypatch):
     pytest.importorskip("onnxruntime")
     benchmark = runpy.run_path(str(SCENES))
@@ -211,12 +253,25 @@ def test_vot_window_breaks_on_missing_and_counts_stable_only_once():
 
 
 def test_workbench_reports_reasons_without_requiring_a_display():
-    from lingshu.world_video.gui import _withheld_text
+    from types import SimpleNamespace
+    from lingshu.world_video.gui import Studio, _withheld_text
 
     assert _withheld_text({"objects": []}) == ""
     message = _withheld_text({"withheld": [{"reason": "texture_change", "suppressed": "T00002"},
                                            {"reason": "weak_identity", "suppressed": "T00003"}]})
     assert "纹理突变" in message and "T00002" in message and "2 个目标" in message
+    assert "尚未确认原目标" in _withheld_text(
+        {"withheld": [{"reason": "unverified_identity", "suppressed": "T00001"}]}
+    )
+    messages = []
+    obj = dict(id="T00001", mode="hold", next_xy=[32, 32], radius_px=12,
+               relocalization=dict(reason="confirmed_identity", similarity=.91))
+    studio = SimpleNamespace(
+        record={"objects": [obj]}, mapping=None, canvas=SimpleNamespace(delete=lambda _: None),
+        objects=SimpleNamespace(selection=lambda: ["T00001"]), details=SimpleNamespace(set=messages.append),
+    )
+    Studio.inspect(studio)
+    assert "重新捕获" in messages[-1] and "0.91" in messages[-1]
 
 
 def test_ambiguous_peaks_and_missing_texture_cannot_locate_a_target():

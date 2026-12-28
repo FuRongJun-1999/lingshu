@@ -33,7 +33,7 @@ from .session import (
 MODES = {"常见物体": "objects", "框选跟踪": "target", "几何图形": "shapes",
          "原生框选": "native", "长时框选": "native-longterm", "遮挡核验": "native-verified",
          "轻量6.3": "hex63-lite", "回退6.2": "hex62-lite", "多图形": "shape-regions",
-         "复核6.4": "hex64-lite"}
+         "复核6.4": "hex64-lite", "找回6.5": "hex65-lite"}
 POLICIES = {
     "hold": "保持位置",
     "velocity": "速度外推",
@@ -67,6 +67,7 @@ def _withheld_text(record):
         "texture_change": "纹理突变",
         "weak_identity": "身份依据不足",
         "anchor_drift": "与初始目标不符",
+        "unverified_identity": "尚未确认原目标",
         "duplicate_texture": "纹理更符合另一目标",
         "duplicate_lock_motion_jump": "疑似重复跟踪",
     }
@@ -259,7 +260,8 @@ class Studio:
         self.selectors = []
         for column in range(3):
             segment.columnconfigure(column, weight=1, uniform="tracking-mode")
-        titles = ("物体", "ViT框选", "几何", "原生框选", "长时框选", "遮挡核验", "轻量6.3", "回退6.2", "多图形", "复核6.4")
+        titles = ("物体", "ViT框选", "几何", "原生框选", "长时框选", "遮挡核验",
+                  "轻量6.3", "回退6.2", "多图形", "复核6.4", "找回6.5")
         for index, (name, title) in enumerate(zip(MODES, titles, strict=True)):
             control = tk.Radiobutton(
                 segment,
@@ -535,10 +537,15 @@ class Studio:
             self.frame.shape[1],
             self.frame.shape[0],
         )
-        minimum = minimum_roi_side(MODES[self.mode.get()])
+        mode = MODES[self.mode.get()]
+        minimum = minimum_roi_side(mode)
         if min(box[2:]) >= minimum:
-            self.close_panel()
             append_multi = bool(getattr(e, "state", 0) & 0x0001) and bool(self.roi)
+            if append_multi and mode == "hex65-lite":
+                self.status.set("找回6.5 仅支持单目标，多目标请使用复核6.4")
+                self.paint()
+                return
+            self.close_panel()
             if append_multi:
                 existing = _iter_roi_boxes(self.roi)
                 existing.append(box)
@@ -546,7 +553,8 @@ class Studio:
                 self.status.set(f"已选定 {len(existing)} 个目标框（Shift+拖拽可继续追加）")
             else:
                 self.roi = box
-                self.status.set(f"目标框已选定  ·  {box[2]} × {box[3]} px（Shift+拖拽可追加多目标）")
+                hint = "仅单目标" if mode == "hex65-lite" else "Shift+拖拽可追加多目标"
+                self.status.set(f"目标框已选定  ·  {box[2]} × {box[3]} px（{hint}）")
             self.db = None
             self.complete = False
             self.reset_controls()
@@ -717,7 +725,9 @@ class Studio:
             if "hex_label" in shape:
                 shape_line += " · 已修正"
             relocated = obj.get("relocalization")
-            if relocated:
+            if relocated and relocated.get("reason") == "confirmed_identity":
+                shape_line += f"\n重新捕获  身份相似度 {relocated['similarity']:.2f}"
+            elif relocated:
                 shape_line += f"\n纹理重定位  与首帧相似度 {relocated['similarity']:.2f}"
             depth = obj.get("depth")
             depth_line = (

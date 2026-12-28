@@ -20,7 +20,8 @@ from .geometry import MIN_TARGET_SIDE, MIN_VERIFIED_TARGET_SIDE, center
 
 SCHEMA = 1
 NATIVE_MODES = ("native", "native-longterm", "native-verified")
-LITE_MODES = ("hex63-lite", "hex62-lite", "hex64-lite")
+GUARDED_LITE_MODES = ("hex64-lite", "hex65-lite")
+LITE_MODES = ("hex63-lite", "hex62-lite", *GUARDED_LITE_MODES)
 REGION_MODES = ("target", *NATIVE_MODES, *LITE_MODES)
 MIN_INDEXED_RESUME = 96
 
@@ -1169,6 +1170,8 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
         roi_boxes, stored_roi, is_multi = _normalize_rois(roi)
         if not roi_boxes:
             raise ValueError("框选模式需要 x,y,宽,高")
+        if mode == "hex65-lite" and is_multi:
+            raise ValueError("hex65-lite 仅支持单目标，多目标复核请使用 hex64-lite")
     else:
         roi_boxes, stored_roi, is_multi = None, (list(roi) if roi is not None else None), False
     if memory is not None and priors is None:
@@ -1260,7 +1263,7 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
                 target = RegionTracker(roi_boxes[0], data.get("region"))
         if mode in LITE_MODES:
             from .hextrack import LiteTracker
-            if mode == "hex64-lite" and is_multi:
+            if mode in GUARDED_LITE_MODES and is_multi:
                 from .target_conflicts import resolve_conflicts, separate_targets
 
             prior = data.get("regions") if is_multi else [data.get("region")]
@@ -1273,7 +1276,7 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
             ):
                 raise ValueError("轻量跟踪检查点与帧号或目标数量不符")
             active = [LiteTracker(box, mode, state) for box, state in zip(roi_boxes, prior, strict=True)]
-            if mode == "hex64-lite":
+            if mode in GUARDED_LITE_MODES:
                 by_template = {f"T{i:05d}": tracker for i, tracker in enumerate(active, 1)}
             if is_multi:
                 targets = active
@@ -1453,7 +1456,7 @@ def _analyze(source, db, mode, roi, stop, progress, limit, *, priors=None, memor
             # A withheld hypothesis is auditable, but cannot verify a forecast,
             # update a trajectory, or masquerade as a measurement after resume.
             withheld = []
-            if mode == "hex64-lite":
+            if mode in GUARDED_LITE_MODES:
                 if is_multi:
                     readings, duplicates = separate_targets(frame, readings, world.tracks, n, by_template)
                     readings, conflicts = resolve_conflicts(readings, world.tracks, n, roi_boxes)

@@ -51,7 +51,7 @@ python -m lingshu.world_video resume lite63.sqlite --source lingshu/world_video/
 
 - 命令行指定 `--roi` 而未指定模式时，使用 `hex63-lite`。没有初始框时仍默认检测常见物体。Python 的 `session.analyze` 保留原默认值，框选请传 `mode="hex63-lite"`。
 - 切换至 V6.2 时使用 `--mode hex62-lite` 和另一份 SQLite 文件。坐标是首帧原图上的整数像素，按左上角 x、y、宽、高排列。框需完整位于画面中，每条边至少 5 像素。
-- 三版共享视觉骨干与目标记忆，V6.3 对已接纳的框修正位置、尺寸和置信度。打开旧会话会依照检查点识别版本，拒绝跨版本混跑。详见[实测记录](testing/world-video-native/hextrack-lite.md)。
+- 四版共享视觉骨干与基础目标记忆，V6.3 对已接纳的框修正位置、尺寸和置信度。打开旧会话会依照检查点识别版本，拒绝跨版本混跑。详见[实测记录](testing/world-video-native/hextrack-lite.md)。
 
 更在意目标消失后仍然出框时，可以新建「复核6.4」会话。以下为源码版用法。
 
@@ -64,6 +64,17 @@ python -m lingshu.world_video resume lite64.sqlite --source lingshu/world_video/
 
 某帧暂缓采信的候选记录在 `withheld`，可查看目标编号、候选框和原因。该候选不进入 `objects`，也不用于核验上一帧预测。短时保留的 `latent` 位置是估计值。汇总里的 `withheld` 按原因统计目标帧数，没有暂缓记录时省略。多目标撞框时，如果在附近重新测到独立且唯一的纹理峰，目标记录中的 `relocalization` 会保留原框、同框目标和峰值证据，汇总里的 `relocalized` 统计重定位次数。这些目标的 `score` 是纹理相似度。此模式仍可能错过可见目标，详见[复核依据、对照结果与局限](testing/world-video-native/hextrack-visibility.md)。
 
+### 单目标长遮挡找回（实验）
+
+“找回6.5”只接受一个初始框。它保留首帧和通过复核的外观，在连续低可信或身份偏离时尝试从别处重新定位。两个连续候选通过身份和几何检查后才会改变后续搜索位置。确认帧的 `relocalization.reason` 为 `confirmed_identity`，该帧的 `score` 为外观相似度。暂缓的 `unverified_identity` 候选仍可在 `withheld` 查看。
+
+```sh
+python -m lingshu.world_video analyze lingshu/world_video/assets/demo.avi lite65.sqlite --mode hex65-lite --roi 216 126 48 48 --limit 81
+python -m lingshu.world_video resume lite65.sqlite --source lingshu/world_video/assets/demo.avi
+```
+
+首框在内部画面上短边小于 16、长边大于 128 或长短边比超过 3 时保留 V6.4 的判断。弱纹理可能无法启动额外检索。相似替身、非刚性变形和尺度突变仍可能导致持续拒绝或跟错。新版本检查点包含首框灰度缩略图，搜索期间还可能保留上一帧的缩小灰度图。请按源视频的敏感程度保管数据库。详见[逐段评测与边界](testing/world-video-native/hextrack-recovery.md)。
+
 ## 视频与会话
 
 打开视频后按需要选择模式。
@@ -72,6 +83,7 @@ python -m lingshu.world_video resume lite64.sqlite --source lingshu/world_video/
 |---|---|---|
 | 轻量6.3（首选） | 首帧框选一个或多个目标 | 双路跟踪、目标框校正与置信度 |
 | 复核6.4（可选） | 首帧框选一个或多个目标 | V6.3 候选的可见性复核、多目标冲突检查与暂缓原因 |
+| 找回6.5（实验） | 首帧框选一个目标 | 身份复核、长遮挡重定位和搜索状态更新 |
 | 回退6.2 | 兼容旧版轻量跟踪 | 同一双路跟踪器的原始输出 |
 | 物体 | 自然画面 | NanoDet 的 80 类 COCO 常见物体及检测框，跨帧关联编号 |
 | 框选 | 首帧上手动框选一个目标 | ViTTrack 的目标框、外观得分及暂时丢失状态 |

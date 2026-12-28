@@ -1,8 +1,9 @@
 """CPU HexTrack backends for first-frame ROI tracking.
 
-All three releases share the same proposal and memory tensors. V6.3 refines
+All releases share the same proposal and memory tensors. V6.3 refines
 the box and score. V6.4 additionally filters observations. Neither operation
-feeds back into the search state that will produce the next frame.
+feeds back into the search state that will produce the next frame. V6.5 can
+recenter both arms after independent multi-frame verification.
 """
 
 import hashlib
@@ -15,6 +16,7 @@ from . import _readout
 from ._codec import Decoder, manifest, read_blob
 from ._control import face, quote, read_view, region, track_type
 from ._visibility import Visibility
+from ._recovery import Recovery
 
 # The release identifiers are intentionally independent of the packaging
 # of the shared graph archive. Old portable sessions use the same IDs.
@@ -30,6 +32,7 @@ RELEASES = {
 }
 # The readout and graph weights are identical. Pin the new policy separately.
 RELEASES["hex64-lite"] = ("hextrack-v64-visibility-1", RELEASES["hex63-lite"][1])
+RELEASES["hex65-lite"] = ("hextrack-v65-recovery-1", RELEASES["hex63-lite"][1])
 PRE_RELEASE_63 = "5d8b0780922b2c32dc5f7cc023df415e30108ea1f04a7b7db9bdfe562c41d4ae"
 
 
@@ -215,8 +218,10 @@ class LiteTracker:
 
     def __init__(self, roi, mode, saved=None):
         self.version, self.digest = RELEASES[mode]
-        self.refine = mode in ("hex63-lite", "hex64-lite")
-        self.guarded = mode == "hex64-lite"
+        self.recover = mode == "hex65-lite"
+        self.recovery = None
+        self.guarded = self.recover or mode == "hex64-lite"
+        self.refine = self.guarded or mode == "hex63-lite"
         self.visibility = None
         self.rejection = None
         if self.refine:
@@ -265,6 +270,13 @@ class LiteTracker:
             elif "visibility" in saved:
                 raise ValueError("Incompatible visibility checkpoint")
 
+            if self.recover:
+                self.recovery = Recovery.restore(
+                    saved.get("recovery"), self.obj.index, self.visibility_binding, self.shape
+                )
+            elif "recovery" in saved:
+                raise ValueError("Incompatible recovery checkpoint")
+
     def dim(self, w, h):
         self.orig = [w, h]
         if self.guarded:
@@ -290,10 +302,15 @@ class LiteTracker:
 
         if self.guarded:
             state["visibility"] = self.visibility.state(self.obj.index, self.visibility_binding)
+        if self.recover:
+            state["recovery"] = self.recovery.state(self.obj.index, self.visibility_binding)
         return state
 
     def observe(self, frame):
+        if self.recover and (frame.dtype != np.uint8 or frame.ndim != 3 or frame.shape[2] != 3):
+            raise ValueError("hex65-lite requires a uint8 BGR frame")
         self.rejection = None
+        recovery = None
         original = frame
         h, w = frame.shape[:2]
         if self.obj is None:
@@ -317,20 +334,38 @@ class LiteTracker:
             s = 1.0
             if self.guarded:
                 self.visibility = Visibility(original, b)
+            if self.recover:
+                self.recovery = Recovery(frame, clip_box(self.seed, *self.shape), self.obj.a)
         else:
             rect, accept, s = self.e.step(frame, self.obj, self.refine)
             b = clip_box(rect / self.scale, w, h) if accept else None
+            reason = None
             if b is None or min(b[2:]) <= 0:
+                b = None
                 if self.guarded:
                     self.visibility.absent()
-                return []
-            if self.guarded:
+            elif self.guarded:
                 reason = self.visibility.check(original, self.roi, b, s, self.obj.policy.evidence)
-                if reason is not None:
-                    self.rejection = dict(reason, box=b, score=round(s, 6))
-                    return []
+            if self.recover:
+                recovery, hold = self.recovery.step(
+                    frame, self.obj, self.e, img, b, s, reason, self.visibility
+                )
+                if recovery is not None:
+                    rect, s = recovery
+                    b = clip_box(rect / self.scale, w, h)
+                    self.visibility.streak = self.visibility.held = 0
+                    reason = None
+                elif hold and reason is None:
+                    reason = {"reason": "unverified_identity"}
+            if b is None or min(b[2:]) <= 0:
+                return []
+            if reason is not None:
+                self.rejection = dict(reason, box=b, score=round(s, 6))
+                return []
         return [
             {
+                **({"relocalization": {"reason": "confirmed_identity", "similarity": round(s, 6)}}
+                   if recovery is not None else {}),
                 "label": "target",
                 "box": b,
                 "score": round(s, 6),
