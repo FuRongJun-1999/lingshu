@@ -285,6 +285,61 @@ def compute_visibility_grid(
     }
 
 
+def integrate_registered_depth(
+    vis_grid: Array,
+    bounds: Tuple[Sequence[float], Sequence[float]],
+    K: Array,
+    pose: Tuple[Array, Array],
+    depth_m: Array,
+    *,
+    sensor_margin_m: float = 0.01,
+) -> Array:
+    """Fuse one aligned optical-axis depth image into a copy of a static metric grid.
+
+    The camera uses +y up. Sample voxel centers in the rectified image. Nonpositive
+    or missing returns and points behind the surface supply no free-space evidence.
+    """
+    grid = _array(vis_grid, "vis_grid")
+    if grid.ndim != 3 or min(grid.shape) < 2 or grid.dtype.kind not in "iu":
+        raise VisibilityError("三态栅格的每个轴至少需要两个整数采样点")
+    if not np.isin(grid, (UNKNOWN, FREE, OCCUPIED)).all():
+        raise VisibilityError("vis_grid 包含未定义的体素状态")
+    if (not isinstance(depth_m, np.ndarray) or np.ma.isMaskedArray(depth_m)
+            or depth_m.ndim != 2 or not depth_m.size or depth_m.dtype.kind != "f"):
+        raise VisibilityError("depth_m 须为以米计的二维浮点深度图")
+    height, width = depth_m.shape
+    lower, span, intrinsics, *_ = _validate_inputs(bounds, K, (width, height), 1, 1, "march")
+    if (intrinsics[0, 1] != 0 or intrinsics[1, 0] != 0
+            or not np.array_equal(intrinsics[2], [0., 0., 1.])):
+        raise VisibilityError("需已校正、无偏斜的相机内参")
+    rotation, origin = _validate_pose(pose)
+    slack = float(_numbers(sensor_margin_m, "sensor_margin_m", ()))
+    if slack < 0:
+        raise VisibilityError("sensor_margin_m 必须非负")
+    spacing = span / (np.asarray(grid.shape) - 1)
+    margin = math.hypot(*spacing) / 2 + slack
+    if not math.isfinite(margin):
+        raise VisibilityError("体素范围超出浮点表示")
+    output = np.array(grid, dtype=np.int8, order="C", copy=True)
+    flat = output.reshape(-1)
+    # Bound projection scratch space independently of the map size.
+    for start in range(0, grid.size, 32768):
+        indices = np.arange(start, min(start + 32768, grid.size))
+        cells = np.column_stack(np.unravel_index(indices, grid.shape))
+        with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
+            x, y, z = ((lower + cells * spacing - origin) @ rotation.T).T
+            u = np.rint(intrinsics[0, 0] * (x / z) + intrinsics[0, 2])
+            v = np.rint(intrinsics[1, 2] - intrinsics[1, 1] * (y / z))
+        inside = (z > slack) & np.isfinite(z) & (u >= 0) & (u < width) & (v >= 0) & (v < height)
+        samples = depth_m[v[inside].astype(int), u[inside].astype(int)]
+        valid = np.isfinite(samples) & (samples > 0)
+        hits = indices[inside][valid]
+        gap = samples[valid] - z[inside][valid]
+        flat[hits[(gap > margin) & (flat[hits] == UNKNOWN)]] = FREE
+        flat[hits[np.abs(gap) <= margin]] = OCCUPIED
+    return output
+
+
 def score_next_best_view(
     vis_grid: Array,
     bounds: Tuple[Sequence[float], Sequence[float]],

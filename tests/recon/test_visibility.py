@@ -8,6 +8,42 @@ from lingshu.world.recon import three_view as T3
 from lingshu.world.recon.reconstruct import visibility as VIS
 
 
+def test_registered_depth_distinguishes_surface_occlusion_and_unknown_rays():
+    grid = np.full((5, 5, 7), VIS.UNKNOWN, dtype=np.int8)
+    bounds = ((-0.2, -0.2, 0.7), (0.2, 0.2, 1.3))
+    k = T3.intrinsics(10., 9., 9., principal_point=(4., 4.))
+    pose = (np.eye(3), np.zeros(3))
+    depth = np.ones((9, 9), dtype=np.float32)
+    depth[3, 4] = np.nan
+    depth[5, 4] = 0
+    result = VIS.integrate_registered_depth(grid, bounds, k, pose, depth)
+    assert np.all(grid == VIS.UNKNOWN)
+    assert result[2, 2, :].tolist() == [0, 0, 0, 1, -1, -1, -1]
+    assert result[2, 3, 3] == result[2, 1, 3] == VIS.UNKNOWN
+    depth.fill(2.0)
+    updated = VIS.integrate_registered_depth(result, bounds, k, pose, depth)
+    assert updated[2, 2, 3] == VIS.OCCUPIED
+    assert updated[2, 3, 3] == VIS.FREE
+    assert result[2, 3, 3] == VIS.UNKNOWN
+
+
+def test_registered_depth_respects_pose_and_rejects_wrong_units_or_grid():
+    grid = np.full((4, 4, 5), VIS.UNKNOWN, dtype=np.int8)
+    bounds = ((0, 0, 0.5), (0.3, 0.3, 0.9))
+    k = T3.intrinsics(10., 5., 5., principal_point=(2., 2.))
+    pose = (np.eye(3), np.array([-0.1, -0.1, 0.2]))
+    depth = np.full((5, 5), np.nan)
+    depth[2, 2] = 1.0
+    result = VIS.integrate_registered_depth(grid, bounds, k, pose, depth)
+    assert result[1, 1, 3] == VIS.OCCUPIED and result[0, 0, 3] == VIS.UNKNOWN
+    for bad in (np.zeros((1, 1), np.uint16), np.zeros((2, 2, 1)), np.ma.masked_array(depth)):
+        with pytest.raises(VIS.VisibilityError):
+            VIS.integrate_registered_depth(grid, bounds, k, pose, bad)
+    for slack in (-1, float("nan"), True):
+        with pytest.raises(VIS.VisibilityError):
+            VIS.integrate_registered_depth(grid, bounds, k, pose, depth, sensor_margin_m=slack)
+
+
 def _rot_y(deg):
     a = math.radians(deg)
     c, s = math.cos(a), math.sin(a)

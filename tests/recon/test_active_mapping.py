@@ -175,6 +175,22 @@ def divided_map(monkeypatch):
     return images, poses, K
 
 
+def test_external_grid_selects_the_same_reachable_pose_and_rejects_unknown_start(divided_map):
+    images, poses, K = divided_map
+    engine = AM.WorldReconEngine()
+    engine.ingest_sequence(images, K)
+    grid = engine.last_visibility["grid"]
+    bounds = engine.last_voxels["bounds"]
+    start = [2.2, 4., 1.5]
+    expected = engine.recommend_next_view(poses, K, (64, 64), start_world=start)
+    result = engine.recommend_view_from_grid(grid, bounds, poses, K, (64, 64), start_world=start)
+    assert result == expected
+    assert result["best_index"] == 2 and result["waypoints"][0] == start
+    assert all(point[0] < 7 for point in result["waypoints"])
+    rejected = engine.recommend_view_from_grid(grid, bounds, poses, K, (64, 64), start_world=[2., 4., 7.])
+    assert not rejected["ok"] and rejected["reason"] == "no_reachable_view"
+
+
 def test_exploration_moves_to_the_highest_gain_reachable_view(divided_map):
     images, poses, K = divided_map
     observed = []

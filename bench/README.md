@@ -1,5 +1,24 @@
 # World-model benchmark
 
+## RGB-D view selection with a held-out image
+
+Use the [TUM RGB-D Freiburg 1 XYZ recording and calibration](https://cvg.cit.tum.de/data/datasets/rgbd-dataset/download) with OpenCV, NumPy and SciPy. The archive used here has MD5 `6ff22ca27c397385dde35009c60e3f6d`. Extract the original directory with its RGB, depth and ground-truth indexes.
+
+```sh
+python bench/bench_rgbd_view_route.py /path/to/rgbd_dataset_freiburg1_xyz
+```
+
+The replay pairs images, depth and motion capture within 20 ms. It samples 12 evenly spaced starts from 796 synchronized frames. Each window uses nine depth frames up to the start and a recorded candidate pose 12 frames later. The motion-capture trajectory supplies poses for mapping, the candidate and scoring. Only an accepted route requests the held-out RGB image. SIFT matches and PnP then estimate its camera center using the original RGB-D frame. The target depth is never input to localization.
+
+The static grid uses 5 cm spacing, one voxel of obstacle inflation and strict unknown-space exclusion. `integrate_registered_depth` projects voxel centers with a rectified y-up camera, using half the voxel diagonal plus a 1 cm sensor margin. A surface takes priority over free-space evidence. Sampled free cells do not guarantee physical clearance.
+
+| Frames | SIFT/PnP inliers | Center error | Rotation error |
+| --- | ---: | ---: | ---: |
+| 24 → 36 | 292 | 7.55 mm | 0.704° |
+| 92 → 104 | 83 | 20.56 mm | 0.365° |
+
+Both accepted views met the 80 mm / 5° localization thresholds. Ten windows stopped at the starting cell without requesting a frame. All twelve occupied controls were rejected, ten already at the start and two at the endpoint. The recorded poses provide an offline replay. There is no physical movement or live acquisition in this test.
+
 ## Real multiview camera localization
 
 `bench_middlebury_views.py` replays the three TempleRing windows 1–4, 17–20 and 33–36. Run it from the repository root against the official unmodified archive. Each line of output records the image order, calibration-relative pose error, route outcome and any map-boundary or visibility diagnostics. The published camera centers supply the start position, requested viewpoint and scoring reference. SfM receives only image pixels and camera intrinsics. [Middlebury multiview data](https://vision.middlebury.edu/mview/data/)
