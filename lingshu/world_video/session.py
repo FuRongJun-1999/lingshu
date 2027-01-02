@@ -124,7 +124,7 @@ def get_frame(db, number):
         return json.loads(row[0]) if row else None
 
 
-def review_depth(db, number, image, units_per_meter):
+def review_depth(db, number, image, units_per_meter, *, audio=None):
     """Audit one committed frame with caller-aligned depth without modifying the session."""
     from .registered_depth import depth_report, measure_observations, read_depth_png
 
@@ -144,6 +144,8 @@ def review_depth(db, number, image, units_per_meter):
     measured = measure_observations(depth, record["objects"], width, height)
     result = depth_report(record, measured)
     result.update(video_sha256=info["sha256"], depth_sha256=digest, units_per_meter=units_per_meter)
+    if audio is not None:
+        result["audio"] = audio.at(record.get("time"))
     return result
 
 

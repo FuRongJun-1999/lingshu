@@ -213,6 +213,48 @@ def analyze_wav(
     }
 
 
+class TimedAudio:
+    """Analyze one explicit PCM source once and look up its retained RMS windows."""
+
+    def __init__(self, path, start_s):
+        import hashlib
+        from pathlib import Path
+
+        if type(start_s) not in (int, float) or not math.isfinite(start_s):
+            raise ValueError("音频起点须为有限秒数")
+        with Path(path).open("rb") as stream:
+            raw = stream.read(_MAX_PCM_BYTES + 1)
+        if len(raw) > _MAX_PCM_BYTES:
+            raise ValueError("WAV 文件超过 64 MiB")
+        self._features = analyze_wav(raw, window_ms=20)
+        self._digest = hashlib.sha256(raw).hexdigest()
+        self._start = start_s
+
+    def at(self, frame_time):
+        """Read one timestamp in the video clock without interpolating missing audio."""
+        from fractions import Fraction
+
+        if type(frame_time) not in (int, float) or not math.isfinite(frame_time):
+            raise ValueError("视频帧时间须为有限秒数")
+        rate = self._features["sample_rate_hz"]
+        size = self._features["analysis_window_frames"]
+        # Subtract decimal timestamps before flooring to avoid 0.3 - 0.1 landing
+        # in the preceding window. Intervals are left-closed, right-open.
+        sample = math.floor((Fraction(str(frame_time)) - Fraction(str(self._start))) * rate)
+        base = {"sha256": self._digest, "start_s": self._start,
+                "video_time_s": frame_time, "sample_rate_hz": rate}
+        if not 0 <= sample < self._features["frames"]:
+            return {**base, "status": "outside_audio"}
+        index = sample // size
+        stride = self._features["energy_envelope_stride_windows"]
+        if index % stride:
+            return {**base, "status": "not_sampled", "stride_windows": stride}
+        level = self._features["energy_envelope_dbfs"][index // stride]
+        return {**base, "status": "measured", "rms_dbfs": level,
+                "activity": level > self._features["silence_threshold_dbfs"],
+                "first_sample": index * size, "end_sample": min((index + 1) * size, self._features["frames"])}
+
+
 _MAX_COMPRESSED_INPUT_BYTES = 64 * 1024 * 1024
 _MAX_DECODED_PCM_BYTES = 64 * 1024 * 1024
 # Force a known demuxer. Besides producing predictable decoding, this avoids letting
