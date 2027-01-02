@@ -39,5 +39,34 @@ def approach_target(
     return run(target, max_steps, occluded_frames or (), target_motion=target_motion)
 
 
+def enable_experience(memory):
+    """Bind one operator-selected memory path. MCP clients cannot choose files or teach."""
+    from lingshu.world_video.approach import approach_with_experience
+    from lingshu.world_video.session import ApproachMemory
+
+    history = ApproachMemory(memory)
+
+    @server.tool(annotations=ToolAnnotations(openWorldHint=False))
+    def approach_from_experience(
+        target: Literal["left", "right"],
+        max_steps: Frame = 24,
+        occluded_frames: Annotated[list[Frame], Field(max_length=120)] | None = None,
+        target_motion: Literal["stationary", "patrol"] = "stationary",
+    ) -> dict[str, Any]:
+        """Run a simulated approach using prior camera-confirmed comparisons after two observed steps."""
+        return approach_with_experience(history, target, max_steps, occluded_frames or (),
+                                        target_motion=target_motion)
+
+
 if __name__ == "__main__":
+    import argparse
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--experience", type=Path, help="本地模拟策略记忆库")
+    options = parser.parse_args()
+    if options.experience is not None:
+        if not options.experience.is_file():
+            parser.error("请先用 practice --learn 生成策略记忆库")
+        enable_experience(options.experience.resolve())
     server.run(transport="stdio")

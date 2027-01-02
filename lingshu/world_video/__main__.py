@@ -11,6 +11,13 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="world-video", description="灵枢视频世界模型")
     sub = p.add_subparsers(dest="command")
     sub.add_parser("gui", help="打开桌面工作台")
+    practice = sub.add_parser("practice", help="在标定模拟平面记录策略对照，或按前两步观测复用经验")
+    practice.add_argument("memory", type=Path, help="本地时空记忆库")
+    practice.add_argument("--learn", action="store_true", help="独立实跑两种策略，记录到达帧数不同的有效对照")
+    practice.add_argument("--target", choices=("left", "right"), default="right")
+    practice.add_argument("--target-motion", choices=("stationary", "patrol"), default="stationary")
+    practice.add_argument("--steps", type=int, default=24)
+    practice.add_argument("--occlude", type=int, nargs="+", default=[], metavar="FRAME")
     run = sub.add_parser("analyze", help="分析视频或继续已有会话")
     run.add_argument("source", type=Path)
     run.add_argument("session", type=Path)
@@ -92,6 +99,12 @@ def main(argv=None):
             result = run_approach(args.target, args.steps, args.occlude,
                                   target_motion=args.target_motion, photometry=args.photometry,
                                   policy=args.policy)
+        elif args.command == "practice":
+            from .approach import approach_with_experience
+            from .session import ApproachMemory
+
+            result = approach_with_experience(ApproachMemory(args.memory), args.target, args.steps, args.occlude,
+                                              target_motion=args.target_motion, learn=args.learn)
         elif args.command == "analyze":
             if args.limit is not None and args.limit < 1:
                 p.error("--limit 至少为 1")
