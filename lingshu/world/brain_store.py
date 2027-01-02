@@ -828,7 +828,10 @@ class BrainStore:
         want = max(1, limit)
         k = want
         while True:
-            args = {"op": "read", "query": self.seed_query if seed_query is None else seed_query, "k": k}
+            # Reconstruction needs both fresh candidates and complete spatial metadata.
+            # The hot snapshot can predate a write even when requested in full.
+            args = {"op": "read", "query": self.seed_query if seed_query is None else seed_query,
+                    "k": k, "hot_first": False, "detail": "full"}
             if view is not None:
                 args["view"] = view
             resp = self.client.call("cg", args)

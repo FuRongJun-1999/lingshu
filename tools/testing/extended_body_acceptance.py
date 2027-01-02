@@ -25,6 +25,12 @@ import zipfile
 
 BASE_COMMIT = "124ea433fe9a2ad2fd66a7360df85f6d61bab793"
 BASE_TREE = "fb2cefe048c0c4798c9016afd7256d86f0e664b8"
+# One gate can skip a missing upstream checkout. The explicit --fetch-baseline
+# acceptance requires executed round trips on both immutable references.
+BRAIN_REVISIONS = {
+    "legacy": "98d6b899533a82fb1047f952987229c62a9929fb",
+    "hot-cache": "674389603a92deb390f6d34eb0eac26df6b19af9",
+}
 PHYSICS_NAMES = (
     "test_G2_no_env_is_field_identical_to_legacy",
     "test_G6_mutation_new_kinds_in_first_pass_turns_red",
@@ -217,6 +223,24 @@ def export_baseline(runner, fetch):
     return destination, expected
 
 
+def check_brain_scene(runner, label, revision):
+    name = "brain-" + label
+    brain = runner.output / name
+    runner.run(name + "-init", ["git", "init", "-q", str(brain)])
+    runner.run(name + "-fetch", ["git", "-C", str(brain), "fetch", "--no-tags", "--depth=1",
+                                "https://github.com/FuRongJun-1999/dsh-memory.git", revision], timeout=120)
+    runner.run(name + "-checkout", ["git", "-C", str(brain), "checkout", "-q", "--detach", revision])
+    require(git(brain, "rev-parse", "HEAD").decode().strip() == revision, "wrong brain revision")
+    junit = runner.output / (name + ".xml")
+    env = dict(runner.env, MDCG_BRAIN_PYTHONPATH=str(brain))
+    runner.run(name, [sys.executable, "-B", "-X", "utf8", "-m", "pytest", "-q", "-rs",
+                      "tests/test_brain_store.py", "-p", "no:cacheprovider", "--junitxml=" + str(junit)],
+               env=env, timeout=120)
+    evidence = validate_junit(junit, {"tests.test_brain_store::test_brain_store_m1_m2_loop"})
+    runner.report[name] = dict(evidence, revision=revision)
+    runner.save()
+
+
 def contracts(runner, fetch):
     baseline, expected = export_baseline(runner, fetch)
     env = dict(runner.env, LINGSHU_BASE_TREE=str(baseline), PYTHONPATH=str(runner.repo))
@@ -238,6 +262,9 @@ def contracts(runner, fetch):
                env=env)
     runner.report["sparse"] = validate_junit(junit, required)
     runner.save()
+    if fetch:
+        for label, revision in BRAIN_REVISIONS.items():
+            check_brain_scene(runner, label, revision)
 
 
 def venv_python(path):
