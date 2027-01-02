@@ -78,7 +78,7 @@
 | `lingshu/nn/noisy_shapes.py` | `nn` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/nn/hex_hier.py`） | 0 |
 | `lingshu/nn/rust_bridge.py` | `nn` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |
 | `lingshu/nn/stcnn.py` | `nn` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |
-| `lingshu/vision/audio.py` | `vision` | `main_chain`（核心主入口可达） | core.py | 1（`lingshu/core/core.py`） | 0 |
+| `lingshu/vision/audio.py` | `vision` | `main_chain`（核心主入口可达） | core.py | 2（`lingshu/core/core.py`, `lingshu/world_video/__main__.py`） | 0 |
 | `lingshu/vision/image_stats.py` | `vision` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |
 | `lingshu/vision/lineart.py` | `vision` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |
 | `lingshu/vision/mask_geometry.py` | `vision` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world_video/marker_sensor.py`） | 0 |
@@ -198,7 +198,7 @@
 | `lingshu/world/world_learner.py` | `world` | `main_chain`（核心主入口可达） | core.py | 3（`lingshu/core/core.py`, `lingshu/world/curiosity_explorer.py`, `lingshu/world/response_probe.py`） | 4 |
 | `lingshu/world/world_model.py` | `world` | `main_chain`（核心主入口可达） | core.py, WorldModel | 4（`lingshu/core/core.py`, `lingshu/world/physics_predict.py`, `lingshu/world/wm_simloop.py`, `lingshu/world_video/engine.py`） | 5 |
 | `lingshu/world/world_process.py` | `world` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world/__init__.py`, `lingshu/world/process_ops.py`） | 0 |
-| `lingshu/world_video/__main__.py` | `world_video` | `standalone_leaf`（独立原型叶模块） | — | 0 | 3 |
+| `lingshu/world_video/__main__.py` | `world_video` | `standalone_leaf`（独立原型叶模块） | — | 0 | 4 |
 | `lingshu/world_video/approach.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 2（`lingshu/world_video/__main__.py`, `lingshu/world_video/gui.py`） | 8 |
 | `lingshu/world_video/association.py` | `world_video` | `subgraph_only`（包内子图互调） | — | 1（`lingshu/world_video/engine.py`） | 1 |
 | `lingshu/world_video/demo.py` | `world_video` | `standalone_leaf`（独立原型叶模块） | — | 0 | 0 |

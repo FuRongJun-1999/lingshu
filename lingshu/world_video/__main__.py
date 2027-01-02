@@ -37,6 +37,8 @@ def main(argv=None):
     depth.add_argument("image", type=Path, help="与本帧同尺寸、已配准的单通道 16 位 PNG")
     depth.add_argument("--frame", type=int, required=True, help="对应视频帧，从 0 开始")
     depth.add_argument("--units-per-meter", type=float, required=True, help="一米对应的像素值，如毫米图填 1000")
+    depth.add_argument("--audio", type=Path, help="可选的同步 PCM WAV")
+    depth.add_argument("--audio-start", type=float, help="WAV 第一采样点在视频时间轴上的秒数")
     review = sub.add_parser("review", help="按目标复盘未观测区间和最大预测误差")
     review.add_argument("session", type=Path)
     review.add_argument("--track", help="仅查看指定目标编号")
@@ -123,7 +125,14 @@ def main(argv=None):
         elif args.command == "depth":
             from .session import review_depth
 
-            result = review_depth(args.session, args.frame, args.image, args.units_per_meter)
+            if (args.audio is None) != (args.audio_start is None):
+                raise ValueError("音频核验须同时指定 WAV 和音频起点秒数")
+            audio = None
+            if args.audio is not None:
+                from lingshu.vision.audio import TimedAudio
+
+                audio = TimedAudio(args.audio, args.audio_start)
+            result = review_depth(args.session, args.frame, args.image, args.units_per_meter, audio=audio)
         elif args.command == "review":
             from .session import review_tracks
 

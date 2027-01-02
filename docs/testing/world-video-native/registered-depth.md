@@ -1,5 +1,17 @@
 # 用已配准的深度复核表面远近
 
+## 按视频时刻同时核对音频
+
+向 `depth` 提供 PCM WAV 和首个采样点在视频时间轴上的秒数。音频先于视频开始时，起点可以为负数。
+
+```sh
+python -m lingshu.world_video depth scene.sqlite depth.png --frame 12 --units-per-meter 1000 --audio sensor.wav --audio-start 0.1
+```
+
+音频按会话保存的帧时间定位，使用左闭右开的采样区间。回执保留 WAV 摘要、采样率、20 毫秒窗口的样本范围、均方根电平和活动判断。录音之外返回 `outside_audio`，长录音包络降采样时未保留的窗口返回 `not_sampled`。这两种情况都没有静音结论。输入限 64 MiB、300 秒。
+
+时间对齐由调用方提供。该读数只能说明同一时刻的声音活动，不能识别声源或改变视觉跟踪和遮挡判断。复跑 `python -m pytest -q tests/test_video_audio_alignment.py` 可检查合成音频边界、深度量纲、缺测与 SQLite 只读行为。
+
 一个检测框可能同时包括目标、桌面和遮挡物。即使深度图与彩色图完全对齐，框中心也可能落在另一件东西上。本功能估计的是框内有支持的**可见表面前向深度 Z**。它不能证明像素属于某个物体，不能直接给出物体中心、欧氏距离或遮挡因果。
 
 [DS-KCF](https://link.springer.com/article/10.1007/s11554-016-0654-3) 用深度分布辅助分割和处理遮挡，[加权中位数滤波](https://openaccess.thecvf.com/content_cvpr_2014/papers/Zhang_100_Times_Faster_2014_CVPR_paper.pdf) 提供了按位置和证据聚合的思路。这里用有界的框内采样、排除共享像素和中心冲突检查，不引入跟踪器或额外模型。
