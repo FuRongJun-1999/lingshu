@@ -40,9 +40,14 @@ def main(argv=None):
     review = sub.add_parser("review", help="按目标复盘未观测区间和最大预测误差")
     review.add_argument("session", type=Path)
     review.add_argument("--track", help="仅查看指定目标编号")
-    forecasts = sub.add_parser("forecasts", help="按预测模式比较下一帧误差和原地基线")
+    forecasts = sub.add_parser("forecasts", help="按预测时距比较位置误差和原地基线")
     forecasts.add_argument("session", type=Path)
     forecasts.add_argument("--track", help="仅评估指定目标编号")
+    forecasts.add_argument("--horizon", type=int, choices=(1, 3, 5), default=1)
+    prediction = sub.add_parser("prediction", help="核验一帧发出的 1、3、5 帧预测")
+    prediction.add_argument("session", type=Path)
+    prediction.add_argument("frame", type=int)
+    prediction.add_argument("track")
     forecasts.add_argument("--start", type=int, default=0, help="首个发出预测的帧号")
     forecasts.add_argument("--end", type=int, help="最后一个发出预测的帧号，含该帧")
     phys = sub.add_parser("physics", help="使用 lingshu.world.physics 对视频轨迹做相机补偿物理定律拟合与外推")
@@ -131,7 +136,11 @@ def main(argv=None):
         elif args.command == "forecasts":
             from .session import review_forecasts
 
-            result = review_forecasts(args.session, args.track, start=args.start, end=args.end)
+            result = review_forecasts(args.session, args.track, start=args.start, end=args.end, horizon=args.horizon)
+        elif args.command == "prediction":
+            from .session import forecast_at
+
+            result = forecast_at(args.session, args.frame, args.track)
         elif args.command == "physics":
             from .session import review_physics
 

@@ -149,6 +149,7 @@ def _validate_priors(priors):
 
 
 class VideoWorld:
+    FORECAST_LEADS = (1, 3, 5)
     EPOCH = 48
     MAX_GAP = 12
 
@@ -441,6 +442,44 @@ class VideoWorld:
                 )
         return interactions
 
+    def _issue_leads(self, track):
+        """Limit the current displacement using only previously matured, uninterrupted forecasts."""
+        path = track["path"]
+        frame, x, y, _ = path[-1]
+        if len(path) == 1:
+            track.pop("lead_history", None)
+        history = track.setdefault("lead_history", [])
+        origin = [x, y]
+        velocity = [a - b for a, b in zip(track["forecast"], origin)]
+        tolerance = max(2.0, min(track["box"][2:]) / 2)
+        recent = [[b[j] - a[j] for j in (1, 2)] for a, b in zip(path[-3:-1], path[-2:])]
+        # All raw projections mature, including ones we did not recommend. Otherwise
+        # the controller could never recover from a conservative decision.
+        for old in history:
+            key = str(frame - old["frame"])
+            if key in old["points"]:
+                error = math.dist(old["points"][key], origin)
+                old["scores"][key] = [error, error - math.dist(old["origin"], origin)]
+
+        points = {}
+        issued = {}
+        lead = 1
+        for index, horizon in enumerate(self.FORECAST_LEADS):
+            key = str(horizon)
+            projected = _clamp_point([v + horizon * d for v, d in zip(origin, velocity)], self.width, self.height)
+            points[key] = projected
+            scores = [old["scores"][key] for old in history if key in old["scores"]][-8:]
+            if index and lead == self.FORECAST_LEADS[index - 1] and len(scores) >= 3 and len(recent) == 2:
+                steady = all(math.dist(move, velocity) * horizon <= tolerance for move in recent)
+                if steady and median(s[0] for s in scores) <= tolerance and median(s[1] for s in scores) <= 0:
+                    lead = horizon
+            if horizon > 1:
+                issued[key] = {"target_frame": frame + horizon, "xy": list(points[str(lead)]),
+                               "projected_xy": list(projected), "verified_samples": len(scores)}
+        history.append({"frame": frame, "origin": origin, "points": points, "scores": {}})
+        del history[:-(max(self.FORECAST_LEADS) + 8)]
+        return issued, lead
+
     def step(self, number, pts, detections, *, camera_motion=None, depth_m=None):
         """Optionally audit same-frame optical-axis depth registered to the RGB grid."""
         if depth_m is not None:
@@ -646,6 +685,7 @@ class VideoWorld:
                 native_next_xy=prop["world"],
                 depth=depth_info,
             )
+            obs["forecasts"], obs["recommended_horizon"] = self._issue_leads(t)
             if cam_valid:
                 obs["ego_velocity_px"] = [round(ego_vel[0], 4), round(ego_vel[1], 4)]
 
