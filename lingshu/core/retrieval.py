@@ -24,7 +24,7 @@
     误判为重复；
   - 排序主要由 BM25 决定（IDF 抑制「什么/为什」等高频二元组，长度归一化温和）。
 
-开关：环境变量 ``LINGSHU_FTS=1``（默认关闭）。关闭时若库里残留本模块的触发器，
+开关：环境变量 ``LINGSHU_FTS=1``（全量）或 ``auto``（按查询选路），默认关闭。关闭时若库里残留本模块的触发器，
 启动即移除（派生数据，可随时重建），保证默认写路径与原实现逐字节一致。
 """
 from __future__ import annotations
@@ -48,7 +48,7 @@ _TRIGGERS = ("nodes_fts_ai", "nodes_fts_au", "nodes_fts_ad")
 
 
 def enabled() -> bool:
-    return os.environ.get(ENV_FLAG, "").strip() == "1"
+    return os.environ.get(ENV_FLAG, "").strip() in ("1", "auto")
 
 
 # ---------- 语境扩展（LINGSHU_FTS_CONTEXT=1，须同时开 LINGSHU_FTS；默认关闭） ----------
@@ -227,6 +227,20 @@ class FTSIndex:
 
     def __init__(self, store):
         self.store = store
+        self.auto_route = os.environ.get(ENV_FLAG, "").strip() == "auto"
+
+    def _prefer_index(self, terms: Sequence[str]) -> bool:
+        """Use a bounded existence probe at the original LIKE candidate ceiling."""
+        if context_enabled():
+            return True
+        query = (terms if isinstance(terms, str) else terms[0]).strip()
+        # A single character has no bigram within a longer word. Keep literal
+        # matching available regardless of the number of stored memories.
+        if not any(len(segment) >= 2 for segment in _SEG.findall(query.lower())):
+            return False
+        if query.endswith(("?", "？")) or any(word in query for word in ("现在", "当前", "最新", "目前")):
+            return True
+        return self.store.conn.execute("SELECT 1 FROM nodes LIMIT 1 OFFSET 300").fetchone() is not None
 
     # ---------- 建立 / 拆除 ----------
     @classmethod
@@ -357,6 +371,8 @@ class FTSIndex:
                     seen.add(g)
                     toks.append(g)
         if not toks:
+            return None
+        if self.auto_route and want != 0 and not self._prefer_index(query_terms):
             return None
         toks = toks[:MAX_QUERY_GRAMS]
         epoch = self._tracking_epoch()

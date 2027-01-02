@@ -67,6 +67,53 @@ def test_turning_off_drops_triggers(tmp_path, monkeypatch):
     assert hits and "议会改选" in hits[0][0].content
 
 
+def test_auto_routes_questions_and_large_pools_but_keeps_single_character_search(monkeypatch):
+    monkeypatch.setenv("LINGSHU_FTS", "auto")
+    engine = SpacetimeMemoryEngine(":memory:")
+    try:
+        index = engine.store._fts
+        assert index is not None
+        note = engine.add_perception("林晓的工位在蜂巢大厦", skip_dedup=True)
+        assert index.candidates("蜂巢") is None
+        assert index.candidates("蜂巢", k=0) == []
+        question = "林晓的工位在哪里？"
+        assert index.candidates(question)
+        assert index.candidates(question) == index.candidates([question])
+        assert index.candidates("林晓目前的工位")
+        _fill(engine, 301)
+        assert index.candidates("蜂巢")
+        assert index.candidates("蜂") is None
+        assert engine.store.search_content("蜂", limit=1)[0][0].id == note.id
+        engine.store.conn.execute("DELETE FROM nodes WHERE id != ?", (note.id,))
+        assert index.candidates("蜂巢") is None
+    finally:
+        engine.close()
+
+
+def test_auto_recall_finds_the_current_fact_after_rereading_an_old_one(monkeypatch, tmp_path):
+    monkeypatch.setenv("LINGSHU_FTS", "auto")
+    path = str(tmp_path / "reopen.sqlite")
+    engine = SpacetimeMemoryEngine(path)
+    try:
+        old = engine.add_perception("林晓的办公地点是南楼", skip_dedup=True)
+        _fill(engine, 510)
+        engine.store.conn.execute("UPDATE nodes SET created_at=1, last_access=1")
+        engine.store.conn.commit()
+        engine.recall("林晓的办公地点是什么？")
+        new = engine.add_perception("林晓的办公地点是北楼", skip_dedup=True)
+    finally:
+        engine.close()
+    reopened = SpacetimeMemoryEngine(path)
+    try:
+        hits = reopened.recall("林晓现在的办公地点是什么？")
+        assert hits[0][0].id == new.id
+        assert old.id in {node.id for node, _ in hits}
+        assert reopened.store.conn.execute(
+            "SELECT last_access FROM nodes WHERE id=?", (old.id,)).fetchone()[0] == 1
+    finally:
+        reopened.close()
+
+
 def test_reachability_beyond_500(fts_on):
     e = SpacetimeMemoryEngine(":memory:")
     _fill(e, 600)
