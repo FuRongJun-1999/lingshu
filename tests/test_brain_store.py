@@ -84,8 +84,9 @@ def main() -> int:
         # ④ 状态更新 → 重载现值（投影查询时现算，无缓存）
         ingest_scene_to_brain(agent, "肥鱼|fatfish|0,0.85,5|happy")
         wm2 = load_world_from_brain(agent)
-        ok(wm2.entities["肥鱼"].state == "happy",
-           "S8 状态更新后重载取新值", wm2.entities["肥鱼"].state)
+        latest = {name: entity.state for name, entity in wm2.entities.items()}
+        ok(latest == {"肥鱼": "happy", "桌子": "neutral", "树": "neutral"},
+           "S8 状态更新后重载取新值并保留其他实体", latest)
 
         # ⑤ tag 过滤在适配器侧（裁定三）：无 spatial 标签的同型内容不进世界
         r = agent.store.client.call("mdcg_remember", {

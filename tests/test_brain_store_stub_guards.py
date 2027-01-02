@@ -59,6 +59,29 @@ def _node(i, ent, z):
                                                               "z": z}}}}}
 
 
+def test_scene_reads_request_current_coordinates_even_when_widening_candidates():
+    from lingshu.world.brain_store import BrainStore
+
+    class SnapshotClient:
+        def call(self, name, arguments):
+            if name == "stg":
+                return {"items": []}
+            assert name == "cg" and arguments["op"] == "read"
+            assert arguments["query"] == "room" and arguments["view"] == "anchors"
+            if arguments["k"] == 1:
+                return {"results": [], "meta": {"pre_cap": 2}}
+            assert arguments["k"] == 2
+            z = 4 if arguments.get("hot_first", True) else 7
+            row = _node("chair", "椅子", z)
+            if arguments.get("detail") != "full":
+                del row["node"]["frontmatter"]["spatial"]
+            return {"results": [row]}
+
+    store = BrainStore(SnapshotClient())
+    nodes = store.get_nodes_by_tag("spatial", limit=1, seed_query="room", view="anchors")
+    assert [n.spatial_coordinates for n in nodes] == [{"x": 0.0, "y": 0.0, "z": 7.0}]
+
+
 def test_364_add_perception_passes_sensitivity_role_condition_space():
     """#364：密级/来源/条件空间必须原样进 mdcg_remember args（不得被 **_kw 静默吞）。
 
