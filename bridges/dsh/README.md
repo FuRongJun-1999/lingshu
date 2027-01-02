@@ -1,5 +1,21 @@
 # DSH 直接驱动视觉行动
 
+## 在新会话复用已验证的相遇策略
+
+先用独立的本地模拟记忆库做一次配对练习，再从另一个进程靠近左侧目标。
+
+```sh
+python -m lingshu.world_video practice marker.sqlite --target right --target-motion patrol --learn
+python -m lingshu.world_video practice marker.sqlite --target left --target-motion patrol
+python -m bridges.dsh.visual_approach --experience marker.sqlite
+```
+
+第三条命令供 MCP 宿主启动。仅在启动时指定已有库才会注册 `approach_from_experience`。客户端可选目标、模拟运动、遮挡帧和步数，库路径由启动方指定。写入只在命令行显式使用 `--learn` 时发生。
+
+两次独立模拟先执行相同的两步，核对相机观测前缀后分别运行单步预测和四步相遇。只有两次均经相机确认到达、帧数有区别的对照才保存。重试相同回执返回原节点。选择依据是初始距离和前两次可见位移，使用最近匹配到的最多 50 条记录。证据冲突、前缀缺测或历史用时超出本次预算时沿用单步预测。
+
+在标定平面上，右侧巡逻的配对读数为 22 和 10 帧。重新打开数据库后，左侧巡逻由 22 帧缩短为 10 帧。静止目标仍需 6 帧。收益来自复用已验证的策略。两次配对练习本身有额外开销，镜像场景不能证明实机泛化。
+
 在 DSH 里说“靠近右边的目标”，智能体可调用 `mcp__lingshu__approach_target`。每次调用从同一个标定模拟场景重新开始。七层循环自行选动作，通过相机的新画面核验距离，到达目标或用尽帧数后返回。
 
 在仓库根目录用 Python 3.12 或 3.13 的虚拟环境安装身体库和 MCP SDK。

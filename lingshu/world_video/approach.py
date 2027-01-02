@@ -1,5 +1,7 @@
 """Visually guided approach on a calibrated, simulated marker plane."""
 
+import hashlib
+import json
 import math
 
 import numpy as np
@@ -185,6 +187,118 @@ def _occlusion_schedule(steps, occluded_frames):
             raise ValueError("occluded frames must be integers between 1 and steps")
         hidden.add(n)
     return hidden
+
+
+def _observe_prefix(side, motion, budget, hidden):
+    """Both policies start with the very same two camera-guided steps."""
+    demo = VisualApproach(side, target_motion=motion)
+    start = demo._goal_observation()
+    rows = [demo.step(occlude=n in hidden) for n in range(1, min(2, budget) + 1)]
+    observations = [start, *rows]
+    if len(rows) < 2 or any(row["observed_distance"] is None for row in observations):
+        return demo, rows, None
+    # Mirror symmetry is valid on this fixed plane. Input comes from the camera,
+    # not the simulator's motion setting or the future visibility schedule.
+    positions = [row["target_position"] for row in observations]
+    deltas = [[round(b[j] - a[j], 4) for j in (0, 2)] for a, b in zip(positions, positions[1:])]
+    context = [start["observed_distance"], *deltas]
+    return demo, rows, "marker-policy-v1:" + json.dumps(context, separators=(",", ":"))
+
+
+def _finish_trial(demo, rows, policy, budget, hidden):
+    if policy == "intercept":
+        demo.loop.configure_action(demo.body, demo.target_track, policy="fixed",
+                                   fixed_action="stay", feedback_policy="qualified")
+        demo.policy = policy
+    for frame in range(len(rows) + 1, budget + 1):
+        if rows[-1]["at_goal"]:
+            break
+        rows.append(demo.step(occlude=frame in hidden))
+    return {"policy": policy, "reached": rows[-1]["at_goal"] is True, "frames": len(rows),
+            "actions": [r["action"] for r in rows],
+            "observed_distances": [r["observed_distance"] for r in rows]}
+
+
+def _policy_votes(nodes, key, budget):
+    """Only verified, comparable pairs in the same observation context can vote."""
+    evidence = {}
+    for node in nodes:
+        pair = node.spatial_coordinates
+        if not isinstance(pair, dict) or pair.get("context") != key:
+            continue
+        steps = [pair.get(name) for name in ("predictive", "intercept")]
+        if not all(type(n) is int and 2 < n <= budget for n in steps):
+            continue
+        if not _matches_receipt(node, key, pair):
+            continue
+        if steps[0] != steps[1]:
+            evidence[node.id] = "intercept" if steps[1] < steps[0] else "predictive"
+    return evidence
+
+
+def _matches_receipt(node, key, pair):
+    if not isinstance(node.content, str) or _receipt_tag(node.content) not in (node.tags or ()):
+        return False
+    try:
+        packet = json.loads(node.content)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(packet, dict) or packet.get("scene") != "simulated_marker_plane" or packet.get("context") != key:
+        return False
+    trials = packet.get("trials")
+    if not isinstance(trials, list) or len(trials) != 2:
+        return False
+    for trial, policy in zip(trials, ("predictive", "intercept")):
+        if not isinstance(trial, dict) or trial.get("policy") != policy or trial.get("reached") is not True:
+            return False
+        distances = trial.get("observed_distances")
+        if not isinstance(distances, list) or len(distances) != pair[policy] or distances[-1] != 0:
+            return False
+    return True
+
+
+def _receipt_tag(packet):
+    return "marker-receipt:" + hashlib.sha256(packet.encode()).hexdigest()
+
+
+def approach_with_experience(memory, side, max_steps=24, occluded_frames=(), *,
+                             target_motion="stationary", learn=False):
+    """Learn from paired simulator runs or reuse earlier, verified choices after reopening."""
+    hidden = _occlusion_schedule(max_steps, occluded_frames)
+    demo, rows, key = _observe_prefix(side, target_motion, max_steps, hidden)
+    result = {"scene": "simulated_marker_plane", "units": "scene_units", "context": key,
+              "target": side, "max_steps": max_steps, "occluded_frames": sorted(hidden)}
+    if key is None or max_steps <= 2:
+        return {**result, "reason": "insufficient_observation",
+                "trial": _finish_trial(demo, rows, "predictive", max_steps, hidden)}
+    if not learn:
+        evidence = _policy_votes(memory.records(key), key, max_steps)
+        choices = set(evidence.values())
+        policy = "predictive"
+        reason = "no_evidence"
+        if len(choices) == 1:
+            policy = choices.pop()
+            reason = "verified_pair"
+        elif choices:
+            reason = "conflicting_evidence"
+        return {**result, "reason": reason, "evidence": evidence,
+                "trial": _finish_trial(demo, rows, policy, max_steps, hidden)}
+
+    other, other_rows, other_key = _observe_prefix(side, target_motion, max_steps, hidden)
+    if key != other_key or rows != other_rows:
+        raise ValueError("两次相机观测前缀不同，无法比较策略")
+    trials = [_finish_trial(demo, rows, "predictive", max_steps, hidden),
+              _finish_trial(other, other_rows, "intercept", max_steps, hidden)]
+    result["trials"] = trials
+    if not all(trial["reached"] for trial in trials):
+        return {**result, "reason": "unconfirmed_arrival"}
+    if trials[0]["frames"] == trials[1]["frames"]:
+        return {**result, "reason": "tie"}
+    packet = json.dumps(result, sort_keys=True, allow_nan=False, separators=(",", ":"))
+    tag = _receipt_tag(packet)
+    pair = {trial["policy"]: trial["frames"] for trial in trials}
+    node_id, created = memory.record(key, tag, packet, pair)
+    return {**result, "reason": "recorded" if created else "already_recorded", "node_id": node_id}
 
 
 def run_approach(side, steps, occluded_frames=(), *, target_motion="stationary", photometry="exact",

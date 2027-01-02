@@ -720,6 +720,32 @@ def _normalize_rois(roi):
     raise ValueError("框选模式需要 x,y,宽,高")
 
 
+class ApproachMemory:
+    """Store only confirmed comparisons and open the database for the shortest necessary time."""
+
+    def __init__(self, path):
+        self.path = Path(path).resolve()
+
+    def records(self, context):
+        if not self.path.exists():
+            return []
+        engine, _ = _resolve_memory_engine(self.path)
+        with closing(engine):
+            return engine.store.get_nodes_by_tag(context, limit=50)
+
+    def record(self, context, tag, packet, pair):
+        with writer_lock(self.path):
+            engine, _ = _resolve_memory_engine(self.path)
+            with closing(engine):
+                existing = engine.store.get_nodes_by_tag(tag, limit=1)
+                if existing:
+                    return existing[0].id, False
+                node = engine.add_perception(
+                    content=packet, tags=[context, tag, "simulated_marker_policy"], skip_dedup=True,
+                    source="world_video", spatial_coordinates={"context": context, **pair})
+                return node.id, True
+
+
 def _resolve_memory_engine(memory):
     """Accept an active SpacetimeMemoryEngine or open a SQLite path cleanly."""
     if isinstance(memory, (str, Path)):
