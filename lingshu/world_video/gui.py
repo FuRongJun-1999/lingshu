@@ -20,6 +20,7 @@ from .session import (
     REGION_MODES,
     analyze,
     export,
+    forecast_at,
     get_frames,
     minimum_roi_side,
     review_physics,
@@ -299,6 +300,8 @@ class Studio:
         self.stats_button.pack(side="left", expand=True, fill="x", padx=(0, 2))
         self.review_button = self.button(reports, "轨迹复盘", self.open_review)
         self.review_button.pack(side="left", expand=True, fill="x", padx=(2, 0))
+        self.forecast_button = self.button(reports, "预测核验", self.inspect_forecasts)
+        self.forecast_button.pack(side="left", expand=True, fill="x", padx=(2, 0))
         left = tk.Frame(body, bg="#202620", padx=10, pady=9)
         left.pack(side="left", fill="both", expand=True)
         tk.Label(
@@ -449,6 +452,7 @@ class Studio:
         finished = self.complete
         self.stats_button.configure(state="normal" if self.db and not self.busy else "disabled")
         self.review_button.configure(state="normal" if self.db and not self.busy else "disabled")
+        self.forecast_button.configure(state="normal" if self.db and not self.busy else "disabled")
         self.runbutton.configure(
             text="暂停并保存"
             if self.busy
@@ -746,6 +750,32 @@ class Studio:
                         self.details.set(f"轮廓一圈呈现 {disk['harmonic']} 次起伏，暂不确认为圆")
                 else:
                     self.details.set("本帧没有观察" if self.record else "等待分析")
+
+    def inspect_forecasts(self):
+        selection = self.objects.selection()
+        if self.busy or not self.db or not selection:
+            self.status.set("请先在当前帧选择一个目标")
+            return
+        try:
+            result = forecast_at(self.db, self.number, selection[0])
+        except (ValueError, sqlite3.Error) as exc:
+            self.fail(exc)
+            return
+        labels = {"not_recorded": "该会话未记录", "unobserved": "观测中断",
+                  "pending": "等待后续帧", "beyond_end": "超出片尾"}
+        lead = result["recommended_horizon"]
+        lines = [f"第 {self.number} 帧 · {selection[0]}",
+                 f"建议外推 {lead} 帧" if lead is not None else "未记录建议时长"]
+        for item in result["forecasts"].values():
+            point = item.get("xy")
+            forecast = f"预测 ({point[0]:.1f}, {point[1]:.1f})" if point else ""
+            if item["status"] == "observed":
+                x, y = item["observed_xy"]
+                verdict = f"实测 ({x:.1f}, {y:.1f})，误差 {item['error_px']:.1f} px"
+            else:
+                verdict = labels[item["status"]]
+            lines.append(f"第 {item['target_frame']} 帧  {forecast}  {verdict}")
+        messagebox.showinfo("预测核验", "\n".join(lines), parent=self.root)
 
     def paint(self):
         if self.frame is None:

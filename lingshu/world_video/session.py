@@ -217,12 +217,16 @@ def _review_tracks(con, track_id=None, *, stop=None):
     return dict(last_frame=last_frame, tracks=tracks)
 
 
-def review_forecasts(db, track_id=None, *, start=0, end=None):
-    """Compare stored forecasts issued in [start, end] to the next committed exposure."""
+def review_forecasts(db, track_id=None, *, start=0, end=None, horizon=1):
+    """Compare forecasts issued in [start, end] to their exact due exposures."""
+    if type(horizon) is not int or horizon not in VideoWorld.FORECAST_LEADS:
+        raise ValueError("预测时距必须为 1、3 或 5 帧")
     if type(start) is not int or start < 0 or (end is not None and (type(end) is not int or end < start)):
         raise ValueError("预测起止帧必须是递增或相等的非负整数")
     with closing(connect(db, True)) as con:
         con.execute("BEGIN")
+        if horizon > 1:
+            return _review_leads(con, _session_info(con), track_id, start, end, horizon)
         return _review_forecasts(con, _session_info(con), track_id, start=start, end=end)
 
 
@@ -263,6 +267,50 @@ def _review_forecasts(con, info, track_id=None, *, start=0, end=None):
         raise ValueError(f"指定预测区间内没有目标 {track_id}")
     return {"start_frame": start, "end_frame": end, "last_frame": last, "complete": info["complete"],
             "track": track_id, "group_by": "forecast_mode", **scores.report()}
+
+
+def _review_leads(con, info, track_id, start, end, horizon):
+    last = info["last_frame"]
+    if end is None:
+        end = last
+    if end > last or (start > last and not (start == 0 and last == -1)):
+        raise ValueError("预测区间超出已提交的视频帧")
+    scores = ForecastComparison("pixels")
+    not_recorded = 0
+    frames = {}
+
+    def score(source):
+        nonlocal not_recorded
+        for eid, obj in frames[source].items():
+            item = obj.get("forecasts", {}).get(str(horizon))
+            if item is None:
+                not_recorded += 1
+                continue
+            target = source + horizon
+            if item["target_frame"] != target:
+                raise ValueError("预测目标帧与时距不一致")
+            if target > last:
+                scores.miss(obj["mode"], "beyond_end" if info["complete"] else "pending")
+            elif any(eid not in frames.get(n, {}) for n in range(source + 1, target + 1)):
+                scores.miss(obj["mode"], "unobserved")
+            else:
+                scores.verify(obj["mode"], item["xy"], center(obj["box"]), center(frames[target][eid]["box"]))
+
+    # Keep at most horizon + 1 frames, including lookahead outside the source window.
+    query = "SELECT n,record FROM frames WHERE n BETWEEN ? AND ? ORDER BY n"
+    for n, record in con.execute(query, (start, min(end + horizon, last))):
+        frames[n] = {o["id"]: o for o in json.loads(record)["objects"] if track_id is None or o["id"] == track_id}
+        while frames and (source := next(iter(frames))) <= n - horizon:
+            score(source)
+            del frames[source]
+    for source in frames:
+        if source <= end:
+            score(source)
+    if track_id is not None and not scores.groups and not not_recorded:
+        raise ValueError(f"指定预测区间内没有目标 {track_id}")
+    return {**scores.report(), "horizon_frames": horizon, "start_frame": start, "end_frame": end,
+            "last_frame": last, "complete": info["complete"], "track": track_id,
+            "group_by": "forecast_mode", "not_recorded": not_recorded}
 
 
 def _invert_affine_2x3(mat):
@@ -600,6 +648,35 @@ def _future_observation(con, number, end, source_id, info):
             return {"status": "observed", "observed_xy": center(actor["box"])}
         expected += 1
     return {"status": "unobserved", "missing_frame": expected}
+
+
+def forecast_at(db, source, track):
+    """Read stored forecasts and their later evidence in one snapshot, including legacy sessions."""
+    with closing(connect(db, True)) as con:
+        con.execute("BEGIN")
+        info = _session_info(con)
+        row = con.execute("SELECT record FROM frames WHERE n=?", (source,)).fetchone()
+        record = json.loads(row[0]) if row else {}
+        obj = next((o for o in record.get("objects", []) if o["id"] == track), None)
+        if not obj:
+            raise ValueError(f"第 {source} 帧没有目标 {track}")
+        report = {}
+        for lead in VideoWorld.FORECAST_LEADS:
+            target = source + lead
+            item = obj.get("forecasts", {}).get(str(lead))
+            if lead == 1:
+                item = {"xy": obj["next_xy"], "target_frame": target}
+            if item is None:
+                report[str(lead)] = {"target_frame": target, "status": "not_recorded"}
+                continue
+            if item["target_frame"] != target:
+                raise ValueError("预测目标帧与时距不一致")
+            outcome = _future_observation(con, source, target, track, info)
+            if outcome["status"] == "observed":
+                outcome["error_px"] = math.dist(item["xy"], outcome["observed_xy"])
+            report[str(lead)] = {**item, **outcome}
+        return {"source_frame": source, "source_time": record.get("time"), "track": track,
+                "mode": obj["mode"], "recommended_horizon": obj.get("recommended_horizon"), "forecasts": report}
 
 
 def simulate(db, number, source_id, target_id, relation, horizon=5):
